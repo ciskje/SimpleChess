@@ -1186,6 +1186,9 @@ impl App {
         self.coach_message = Some(msg);
     }
 
+    // Test-only helper since the Best moves panel (its last caller)
+    // was removed; keep the release build warning-free.
+    #[cfg(test)]
     fn try_move_uci(&mut self, uci: &str) -> bool {
         let Some(m) = self.board.legal_moves().into_iter().find(|m| m.uci == uci) else {
             return false;
@@ -3858,54 +3861,10 @@ impl eframe::App for App {
                         caps_text
                     ));
                 }
-                ui.separator();
-                ui.heading(self.tr("app.best_moves", &[]));
-                let clickable = self.can_user_move();
-                let best_moves: Vec<Candidate> = self.candidates.iter().take(3).cloned().collect();
-                for cand in best_moves {
-                    let san = self
-                        .board
-                        .legal_moves()
-                        .into_iter()
-                        .find(|m| m.uci == cand.move_uci)
-                        .map(|m| self.board.san_of(&m))
-                        .unwrap_or_else(|| cand.move_uci.clone());
-                    let label = format!("{}. {} {}", cand.rank, san, cand.score.format());
-                    if ui.add_enabled(clickable, egui::Button::new(label)).clicked() {
-                        let _ = self.try_move_uci(&cand.move_uci.clone());
-                    }
-                }
-                if let Some(first) = self.candidates.first() {
-                    ui.label(format!("line: {}", first.pv.join(" ")));
-                }
-
                 if let Some(msg) = &self.coach_message {
                     ui.separator();
                     ui.heading(self.tr("view.coach", &[]));
                     ui.label(msg.clone());
-                }
-
-                ui.separator();
-                ui.heading(self.tr("app.hanging", &[]));
-                if self.hanging.is_empty() {
-                    ui.label(self.tr("app.none", &[]));
-                } else {
-                    let clickable = self.can_user_move();
-                    for h in self.hanging.clone() {
-                        let label = format!(
-                            "{} {} — {}",
-                            h.kind.letter(),
-                            h.square.to_uci(),
-                            h.attacker.letter()
-                        );
-                        if ui
-                            .add_enabled(clickable, egui::Button::new(label))
-                            .clicked()
-                        {
-                            self.selected = Some(h.square);
-                            self.targets = self.board.legal_from(h.square);
-                        }
-                    }
                 }
 
                 // Live engine thinking: who is searching, how deep, how

@@ -7,6 +7,12 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.6.0.0 in development
 
+- Removed the Best moves and Hanging pieces side-panel sections
+  (owner request) with their l10n keys; the red hanging markers on
+  the board remain, as do the snapshot data, coach, material and the
+  Thinking panel (which still shows best move + PV). Verified:
+  `cargo test --release` 126 passed with 0 warnings, gate OK.
+
 - Qwen4 engine fixed by its author (engine v0.1.0 → v0.1.1, file not
   edited by the integrator): `rank_candidates` used to sort by
   White-perspective value alone, so as Black Qwen4 played White's best

@@ -103,13 +103,6 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Motor de análisis",
         ],
         "app.hint" => ["Hint", "Indice", "Suggerimento", "Tipp", "Sugerencia"],
-        "app.best_moves" => [
-            "Best moves",
-            "Meilleurs coups",
-            "Mosse migliori",
-            "Beste Züge",
-            "Mejores jugadas",
-        ],
         "app.engine_thinking" => [
             "Engine thinking — depth {0}…",
             "Le moteur réfléchit — profondeur {0}…",
@@ -486,13 +479,6 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
         "piece.bishop" => ["bishop", "fou", "alfiere", "Läufer", "alfil"],
         "piece.rook" => ["rook", "tour", "torre", "Turm", "torre"],
         "piece.queen" => ["queen", "dame", "donna", "Dame", "dama"],
-        "app.hanging" => [
-            "Hanging pieces",
-            "Pièces en prise",
-            "Pezzi appesi",
-            "Gefährdete Figuren",
-            "Piezas colgando",
-        ],
         "app.material" => ["Material", "Matériel", "Materiale", "Material", "Material"],
         "opening.kings_pawn" => [
             "King's Pawn Opening",
@@ -684,7 +670,6 @@ pub const KEYS: &[&str] = &[
     "app.opponent_engine",
     "app.analysis_engine",
     "app.hint",
-    "app.best_moves",
     "app.engine_thinking",
     "app.start_match",
     "app.stop_match",
@@ -773,7 +758,6 @@ pub const KEYS: &[&str] = &[
     "piece.bishop",
     "piece.rook",
     "piece.queen",
-    "app.hanging",
     "app.material",
     "opening.kings_pawn",
     "opening.ruy_lopez",

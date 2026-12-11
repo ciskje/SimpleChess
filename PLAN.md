@@ -980,14 +980,9 @@ Initial window 1150×760. Layout:
 │  bar     │      8×8 BOARD                    │  Opening: ...  │
 │ (vert.)  │      (coordinates a–h, 1–8)       │  Material: +1  │
 │          │                                   │                │
-│          │                                   │  Best moves    │
-│          │                                   │  (depth 4):    │
-│          │                                   │  1. e4  +0.35  │
-│          │                                   │  2. Nf3 +0.20  │
-│          │                                   │  3. c4  +0.18  │
-│          │                                   │                │
 │          │                                   │  Coach:…       │
-│          │                                   │  Hanging:…     │
+│          │                                   │                │
+│          │                                   │  Thinking:…     │
 │          │                                   │                │
 │          │                                   │  Moves:        │
 │          │                                   │  1. e4 e5      │
@@ -1056,15 +1051,11 @@ View ▸ Theme radio submenu; `System` follows the OS theme live via egui
 - **Material**: material difference in pawns in White's favor
   (e.g. `+1`), plus captured pieces as small letters (White's
   captures and Black's captures on two rows).
-- **Best moves** (top 3): readable move, score, and the continuation
-  (PV) — pick exactly one variant, the simplest to implement: under
-  the top-3, one line `line: e4 e5 Nf3 …` for candidate 1. For
-  notation use **SAN** if shakmaty provides it easily; otherwise UCI
-  (`e2e4`). SAN preferred. Clicking plays it (in Analysis always;
-  against the engine only if it is your turn and the move is your color).
 - **Coach**: the coach's latest sentence (§7.2).
-- **Hanging pieces**: list (§7.3); clicking an entry selects that
-  piece on the board.
+- (Removed by owner request, 2026-12-11: the **Best moves** top-3
+  section and the **Hanging pieces** list section. The current best
+  move + PV remain visible in Engine thinking below; hanging pieces
+  remain marked on the board (§6.1) and in the snapshot.)
 - **Played moves**: two-column list (`1. e4 e5`) in SAN, read-only,
   scrollable with auto-scroll to the last move (latest move bold).
 - **Engine thinking**: live panel while a search runs (and a summary of

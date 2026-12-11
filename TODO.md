@@ -12,6 +12,13 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: remove the Best moves and Hanging pieces panel sections
+      (owner request) — panel blocks and their l10n keys only; the
+      board hanging markers stay (owner clarification), hanging data
+      stays in the snapshot, coach/material/thinking unchanged — done:
+      Verified: `cargo test --release` 126 passed, release build
+      0 warnings (`try_move_uci` now test-only), gate OK, GUI smoke
+      (2026-12-11)
 - [x] `menus`: mode selection in the egui Game menu was a nested
       dropdown submenu — flattened to direct round radio rows in the
       menu itself (native macOS menu keeps its Mode submenu, muda has
