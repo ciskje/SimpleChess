@@ -46,7 +46,7 @@ Two normative documents:
 
 ```text
 SimpleChess/
-  AGENTS.md PLAN.md README.md CHANGELOG.md TODO.md QUESTIONS.md
+  AGENTS.md PLAN.md README.md CHANGELOG.md TODO.md QUESTIONS.md LICENSE
   Cargo.toml                 // version mirrors src/version.rs X.Y.Z
   build.rs build-counter.txt // per-compilation BUILD counter (§Versioning)
   .gitignore .gitattributes

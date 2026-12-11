@@ -1,105 +1,135 @@
 # SimpleChess
 
-Offline Rust chess program (eframe/egui + shakmaty). Play against a
-built-in engine (mouse, trackpad click or drag), study positions with
-hints and live engine thinking, or pit two engines written by
-different AIs against each other — everything runs locally, with no
-external engine and no internet (the only socket is the local/LAN
-feedback command port, see below).
+An offline desktop chess program written in Rust (eframe/egui + shakmaty).
+Play against the built-in engines, study positions with a coach and live
+analysis, or pit two engines written by different AIs against each other
+in matches — everything runs locally: no external engine, no internet
+(the only socket is the optional local feedback command port, below).
 
-Built-in engines (registered in `src/engines/`):
+![SimpleChess main window](screenshots/main-window.png)
+
+## What it does
+
+- **Play vs engine** — 5 difficulty levels; click/tap or drag to move
+  (mouse and trackpad), promotion picker, undo, board flip, FEN load,
+  save/load games (File menu).
+- **Engine vs engine matches** — pick a pair of engines and a length
+  (2/4/8/16 games), depth or time budget; colors alternate every game
+  (shown in the panel), each game starts from a seeded opening-book line
+  so deterministic engines don't replay identical games, a green arrow
+  marks the move just played, and the panel shows live standings plus a
+  cumulative score-by-game chart. Exportable PGN with engine ids/versions,
+  seed and budget in the headers.
+- **Study aids** — evaluation bar beside the board, top-3 lines with live
+  engine thinking, Hint arrow, automatic analysis, and a coach that
+  classifies your moves (Best/Good/Inaccuracy/Mistake/Blunder, naming the
+  best move and facts like captures and checks), hanging-piece markers
+  with a clickable list, opening names and material/captures summary.
+- **Analysis & two-player modes**, native macOS menu bar (egui menu bar
+  elsewhere), shortcuts (Cmd/Ctrl+N/O/S/Shift+S/Z, F1 About), status bar,
+  and a five-language interface (English, Français, Italiano, Deutsch,
+  Español) selectable live in View → Language.
+- **100% offline at runtime** — engines run in-process; the single
+  allowed socket is the feedback command port (localhost by default).
+
+## Engines
+
+Built-in engines are registered in `src/engines/` behind one trait
+(`ChessEngine`); runs are identical-budget and reproducible from the
+match seed:
 
 | id | Engine | Notes |
 |---|---|---|
 | `ember` | Ember (Muse Ember) | Baseline alpha-beta + quiescence + piece-square tables |
-| `qwen4` | Qwen4 | Own alpha-beta + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) (isolation rules there: no reading other engines' implementations) |
+| `qwen4` | Qwen4 | Own alpha-beta + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) (that spec file forbids reading other engines' implementations) |
 | `random` | Random | Seeded random legal moves, for tests/smoke matches |
 
-## Build and run
+New AI-authored engines follow the same path: write the module from
+`ENGINE_SPEC.md` (blind), the integrator registers it and the conformance
+loop covers it automatically. Illegal engine output (illegal/duplicate
+move, broken PV, panic) forfeits the game with a prominent dialog.
+
+## Download and run
+
+**macOS** — build or download the disk image
+`dist/SimpleChess-<version>-macos-arm64.dmg`, open it, and run
+`SimpleChess.app` (drag it to Applications if you like). The build is
+unsigned/local: copies downloaded from a browser may need a
+right-click → Open the first time.
+
+**From source** — prerequisites: [Rust](https://rustup.rs) (stable).
+The repo lives well on any volume; launchers redirect the cargo target
+directory to SSD scratch:
 
 ```sh
-./run.sh           # launch (release build on SSD scratch, args forwarded)
-./run.sh --selfcheck
-./run.sh --match ember random --games 2 --depth 3
-
+./run.sh           # launch (release build, args forwarded)
+./run.bat          # Windows equivalent (needs MSVC linker tools)
 cargo build        # dev build
-cargo run          # opens the window (play vs the selected engine)
-cargo test         # unit suite
+cargo run          # opens the window
+cargo test         # unit suite (release profile recommended)
 ```
 
-## Windows
-
-Rust-only prerequisites on a Windows machine: [rustup](https://rustup.rs)
-and the Microsoft C++ Build Tools (MSVC linker). Then:
-
-```bat
-run.bat                 :: opens the window
-run.bat --selfcheck     :: headless checks
-run.bat --match ember random --games 2 --depth 3
-```
-
-The native system menu bar is macOS-only (muda); Windows uses the
-in-window egui menu bar. Cross-checked from macOS with
-`cargo check --target x86_64-pc-windows-msvc` (0 warnings); linking
-and running on a real Windows machine is still pending — the first
-`run.bat` there is the check.
-
-## Feedback port (inspect a running game)
-
-While the window is open, the program continuously exposes its state
-for external analysis — all local (files plus the LAN socket below),
-never the internet:
-
-- **State snapshot** — `<data-dir>/state.json`, rewritten on every
-  change (macOS: `~/Library/Application Support/SimpleChess/state.json`):
-  FEN, mode, history, candidates/eval/depth, pending searches, match
-  standings, settings.
-- **Saved games** — File → Save game… / Load game… (Cmd/Ctrl+Shift+S)
-  stores JSON games in `<data-dir>/games/` (start FEN + move history +
-  settings; loading rebuilds the board and the undo stack).
-- **Log file** — `<data-dir>/logs/simplechess-YYYY-MM-DD.log`: startup,
-  moves (UCI+FEN), engine choices, analysis results, match results,
-  errors. Tail it live to follow a game.
-- **Console** — `./run.sh --console` accepts stdin commands printed
-  back on stdout: `state`, `fen`, `board`, `moves`, `eval`, `engines`,
-  `settings`, `log`, `new`, `undo`, `hint`, `mode vs`, `load <FEN>`,
-  `matchengines ember random`, `startmatch`, `stopmatch`, `quit`.
-- **TCP command port** — GUI launches listen on `127.0.0.1:8765` by
-  default (localhost only; same commands, `SimpleChess> ` prompt).
-  Expose it on your LAN explicitly with `--port 0.0.0.0:8765`:
-
-  ```sh
-  nc <this-machine-ip> 8765
-  SimpleChess> fen
-  rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1
-  SimpleChess> state
-  ```
-
-  Anyone who can reach the port can drive the app — localhost is the
-  default; LAN binding is opt-in (`--port 0.0.0.0:8765`), and
-  `./run.sh --port off` disables it entirely. A port already taken
-  (e.g. a second instance) shows an error dialog at startup.
-
-Overrides: `SIMPLECHESS_LOG=off|stderr|path`, `SIMPLECHESS_STATE_FILE=off|path`.
+Windows uses the in-window egui menu bar (the native system menu is
+macOS-only via muda). `cargo check --target x86_64-pc-windows-msvc` is
+green from macOS; linking/running on a real Windows machine is still
+pending the first `run.bat` there.
 
 ## Headless CLI
 
+No window needed for checks, benches and matches:
+
 ```sh
-cargo run --release -- --selfcheck
-cargo run --release -- --diag                       # per-engine bench (depth 3)
-cargo run --release -- --match ember random --games 2 --depth 3
-cargo run --release -- --match random ember --games 1 --depth 1 --out match.pgn
+./run.sh --selfcheck                                  # spot checks + per-engine conformance, exit 1 on failure
+./run.sh --diag                                       # per-engine depth-3 bench (nodes/ms/nps, best move)
+./run.sh --bench                                      # host CPU benchmark (int/float/memory + perft rate)
+./run.sh --match ember qwen4 --games 4 --depth 3      # engine clash, standings + PGN on stdout
+./run.sh --match random ember --games 1 --depth 1 --out match.pgn
 ```
 
-`--match` plays both colors in alternating games under identical
-budgets, prints standings, and emits PGN (engine ids+versions, seed
-and budget in the headers).
+`--diag` fixed positions (startpos, Kiwipete) at depth 3 are how engine
+speed is compared; `--bench` measures the machine itself so those numbers
+can be read in context. Both follow the house rule: performance claims
+only from `--release` builds.
 
-## Docs
+## Inspecting a running game (feedback interface)
 
-- `PLAN.md` — product blueprint (behavior, engine, match runner)
-- `AGENTS.md` — development rules (menus, EFIGS languages, X.Y.Z.B
-  versioning, tests, feedback loop)
+While the window is open the program continuously exposes its state,
+locally only:
+
+- **State snapshot** — `<data-dir>/state.json` rewritten on every change
+  (macOS: `~/Library/Application Support/SimpleChess/state.json`):
+  FEN, mode, history, candidates/eval/depth, pending searches, match
+  standings, settings.
+- **Saved games** — File → Save game… / Load game… in `<data-dir>/games/`
+  (JSON: start FEN + UCI history + settings; undo stack rebuilt on load).
+- **Log file** — `<data-dir>/logs/simplechess-YYYY-MM-DD.log`: startup,
+  moves, engine choices, analysis results, match results, errors.
+  `tail -f` it while someone plays.
+- **Console** — `./run.sh --console` reads stdin commands and prints
+  replies: `state`, `fen`, `board`, `moves`, `eval`, `engines`,
+  `settings`, `log`, `new`, `undo`, `hint`, `mode vs`, `load <FEN>`,
+  `matchengines ember random`, `startmatch`, `stopmatch`, `quit`.
+- **TCP command port** — GUI launches listen on `127.0.0.1:8765` by
+  default (localhost only, same commands, `SimpleChess> ` prompt).
+  LAN exposure is an explicit opt-in (`./run.sh --port 0.0.0.0:8765`);
+  `./run.sh --port off` disables it. Anyone who can reach the port can
+  drive the app — never expose it beyond a trusted LAN.
+
+Overrides: `SIMPLECHESS_LOG=off|stderr|path`,
+`SIMPLECHESS_STATE_FILE=off|path`, `SIMPLECHESS_GAMES_DIR=path`.
+
+## Development docs
+
+- `PLAN.md` — product blueprint (behavior, engines, match runner, tests)
+- `AGENTS.md` — development rules (menus, languages, versioning, tests, feedback loop)
+- `ENGINE_SPEC.md` — blind assignment template for new AI-authored engines
 - `TODO.md` / `CHANGELOG.md` / `QUESTIONS.md` — change tracking
 
-Current version: `0.4.0.0` (in development). See `src/version.rs`.
+Versioning is X.Y.Z.B: X.Y = function set, X.Y.Z = interface, B = build
+counter that increments on every compilation (so About/`--diag` always
+show the exact build; the window title shows X.Y). Current line:
+`0.4.0.x` in development — see `src/version.rs`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

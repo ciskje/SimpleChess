@@ -20,6 +20,13 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `docs`: MIT `LICENSE` added (text downloaded from the choosealicense
+      MIT template, © 2026 Francesco Ferrara), `README.md` rewritten
+      (features, engines, DMG/source run, CLI, feedback interface,
+      versioning) with a real captured GUI screenshot
+      (`screenshots/main-window.png`, Kiwipete loaded via the feedback
+      port) — Verified: gate OK, screenshot visually inspected
+      (2026-12-11)
 - [x] `build`: `dist/` keeps only the last 2 artifacts —
       `make_dist.sh` prunes older `SimpleChess-*` after each packaging
       run (git tags unaffected; only `simplechess-v0.3.0.0` exists) —
