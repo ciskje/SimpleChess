@@ -133,11 +133,9 @@ pub struct App {
     match_seed: u64,
     match_white_id: EngineId,
     match_black_id: EngineId,
-    /// Designated evaluation engine for matches (fixed at match start):
-    /// the analysis engine if it is in the pair, else the first engine.
-    match_eval_id: EngineId,
-    /// First engine of the current match pair (stable fallback evaluator).
-    match_engine_a: EngineId,
+    /// Shared designated match evaluator (user-selected; the runner
+    /// reads it before every evaluation search).
+    match_eval_engine: Option<std::sync::Arc<std::sync::Mutex<EngineId>>>,
     press_square: Option<Square>,
     // Menu/dialog state.
     fen_input: String,
@@ -323,8 +321,7 @@ impl App {
             match_seed: 1,
             match_white_id: "ember",
             match_black_id: "random",
-            match_eval_id: "ember",
-            match_engine_a: "ember",
+            match_eval_engine: None,
             press_square: None,
             fen_input: String::new(),
             fen_focus_pending: false,
@@ -1333,8 +1330,10 @@ impl App {
         self.match_seed = seed;
         self.match_white_id = static_engine_id(&self.settings.match_white.clone());
         self.match_black_id = static_engine_id(&self.settings.match_black.clone());
-        self.match_engine_a = self.match_white_id;
-        self.recompute_match_eval_id();
+        let eval_engine = std::sync::Arc::new(std::sync::Mutex::new(static_engine_id(
+            &self.settings.analysis_engine.clone(),
+        )));
+        self.match_eval_engine = Some(eval_engine.clone());
         let pause = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.match_pause = Some(pause.clone());
         let req = crate::r#match::MatchRequest {
@@ -1348,6 +1347,7 @@ impl App {
             seed,
             delay_ms: self.match_delay_ms,
             pause,
+            eval_engine,
         };
         crate::log::add(&format!(
             "match start {} vs {} games={} budget={}",
@@ -1696,26 +1696,17 @@ impl App {
         engine_id == static_engine_id(&self.settings.analysis_engine.clone())
     }
 
-    /// Designated match evaluation engine: the analysis engine when it
-    /// is one of the match pair, otherwise the first match engine.
-    fn recompute_match_eval_id(&mut self) {
-        let analysis_id = static_engine_id(&self.settings.analysis_engine.clone());
-        self.match_eval_id = if analysis_id == self.match_white_id
-            || analysis_id == self.match_black_id
-        {
-            analysis_id
-        } else {
-            self.match_engine_a
-        };
-    }
-
     /// Persist a changed analysis/evaluation engine and refresh the
-    /// displayed evaluation source (match: re-designate and reset the
-    /// trace; human modes: re-run the position-change searches).
+    /// displayed evaluation source (match: point the runner's shared
+    /// evaluator at the selection and reset the trace; human modes:
+    /// re-run the position-change searches).
     fn on_eval_engine_changed(&mut self) {
         self.save_settings();
         if self.mode == Mode::EngineMatch {
-            self.recompute_match_eval_id();
+            if let Some(shared) = &self.match_eval_engine {
+                *shared.lock().unwrap_or_else(|e| e.into_inner()) =
+                    static_engine_id(&self.settings.analysis_engine.clone());
+            }
             self.match_eval = None;
             self.eval_trace.clear();
         } else {
@@ -1916,14 +1907,12 @@ impl App {
                     });
                     self.thinking_nodes = nodes;
                     self.book_active = book;
-                    // Eval bar/trace follow only the designated match
-                    // evaluation engine, never both engines' scores.
-                    if engine_id == self.match_eval_id {
-                        self.match_eval = Some(score);
-                        if !book {
-                            self.eval_trace
-                                .push(score.white_value().clamp(-1500, 1500));
-                        }
+                    // Score already comes from the designated eval
+                    // engine (runner-side); book plies carry Cp(0).
+                    self.match_eval = Some(score);
+                    if !book {
+                        self.eval_trace
+                            .push(score.white_value().clamp(-1500, 1500));
                     }
                     self.thinking_started = Some(Instant::now());
                 }
@@ -4599,21 +4588,7 @@ mod tests {
             score: Score::Cp(-300),
             book: false,
         });
-        assert!(
-            app.eval_white_share() > 0.5,
-            "the other engine's score must not move the bar (single eval engine)"
-        );
-        app.on_engine_event(EngineEvent::MatchMove {
-            match_id: 3,
-            game_index: 0,
-            ply: 3,
-            uci: "g1f3".into(),
-            engine_id: "ember",
-            nodes: 10,
-            score: Score::Cp(-300),
-            book: false,
-        });
-        assert!(app.eval_white_share() < 0.5, "the eval engine's score moves the bar");
+        assert!(app.eval_white_share() < 0.5, "black advantage must shrink it");
     }
 
     #[test]
@@ -4866,7 +4841,7 @@ mod tests {
             game_index: 0,
             ply: 2,
             uci: "e7e5".into(),
-            engine_id: "ember",
+            engine_id: "random",
             nodes: 10,
             score: Score::Cp(150),
             book: false,
@@ -4941,30 +4916,30 @@ mod tests {
     }
 
     #[test]
-    fn eval_engine_selection_drives_designation() {
+    fn eval_engine_selection_updates_shared_match_evaluator() {
         let mut app = App::new_headless();
         assert!(app.is_eval_engine("ember"), "default analysis engine is ember");
-        assert!(!app.is_eval_engine("argon"));
-        app.settings.analysis_engine = "argon".into();
-        assert!(app.is_eval_engine("argon"));
-        assert!(!app.is_eval_engine("ember"));
-
         app.set_mode(Mode::EngineMatch);
-        app.match_white_id = "ember";
-        app.match_black_id = "qwen4";
-        app.match_engine_a = "ember";
-        app.settings.analysis_engine = "deepseek".into();
-        app.recompute_match_eval_id();
+        app.start_match();
+        let shared = app
+            .match_eval_engine
+            .clone()
+            .expect("match evaluator created at start");
+        assert_eq!(*shared.lock().unwrap(), "ember");
+        app.eval_trace = vec![42];
+        app.match_eval = Some(Score::Cp(10));
+        app.settings.analysis_engine = "argon".into();
+        app.on_eval_engine_changed();
         assert_eq!(
-            app.match_eval_id, "ember",
-            "analysis engine outside the pair falls back to the first match engine"
+            *shared.lock().unwrap(),
+            "argon",
+            "the runner's evaluator follows the user's selection, even outside the pair"
         );
-        app.settings.analysis_engine = "qwen4".into();
-        app.recompute_match_eval_id();
-        assert_eq!(
-            app.match_eval_id, "qwen4",
-            "analysis engine inside the pair becomes the match evaluator"
+        assert!(
+            app.eval_trace.is_empty() && app.match_eval.is_none(),
+            "switching evaluator resets the trace"
         );
+        assert!(app.is_eval_engine("argon"));
     }
 
     #[test]

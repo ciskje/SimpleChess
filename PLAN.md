@@ -1139,7 +1139,8 @@ end). Transport controls are Play/Pause/Stop; Pause freezes the runner
 between moves (a search already running finishes its current move first).
 Displayed evaluations always come from one designated engine (the
 analysis engine in human modes; in matches the analysis engine if it is
-in the pair, otherwise the first match engine). The evaluation engine is selectable
+in the pair, even when it is not one of the two playing (the runner runs extra
+evaluation searches with it; played moves are unaffected). The evaluation engine is selectable
 in the pinned panel selector (and the Analysis engine menus).
 Types:
 
@@ -1156,6 +1157,7 @@ pub struct MatchRequest {
     pub seed: u64,                                   // for PRNG moves; recorded in PGN
     pub delay_ms: u64,                               // 0 = as fast as possible
     pub pause: Arc<AtomicBool>,                      // GUI transport pause (shared)
+    pub eval_engine: Arc<Mutex<EngineId>>,           // designated evaluator (shared, switchable)
 }
 
 #[derive(Clone, PartialEq)]

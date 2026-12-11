@@ -51,6 +51,11 @@ pub struct MatchRequest {
     /// waits between moves (a search already running finishes first).
     /// CLI/tests leave it cleared.
     pub pause: Arc<AtomicBool>,
+    /// Designated evaluation engine (shared with the GUI selector, so it
+    /// can be switched mid-match): the runner searches the position
+    /// after every played move with this engine and reports only its
+    /// score. Evaluation searches never affect the moves played.
+    pub eval_engine: Arc<std::sync::Mutex<EngineId>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,6 +359,39 @@ fn wait_while_paused(pause: &AtomicBool, cancel: &AtomicBool) {
     }
 }
 
+/// One evaluation search with the designated eval engine on the
+/// position after a played move; returns its best score (White
+/// perspective) or None on abort/panic/empty output (caller falls back
+/// to the mover's score).
+fn eval_score_after(
+    board: &Board,
+    engine: &mut dyn crate::engine::ChessEngine,
+    eval_id: EngineId,
+    seed: u64,
+    max_depth: u32,
+    time_ms: u64,
+    cancel: &AtomicBool,
+) -> Option<Score> {
+    let req = SearchRequest {
+        engine_id: eval_id,
+        fen: board.to_fen(),
+        request_id: 0,
+        purpose: SearchPurpose::Analysis,
+        multipv: 1,
+        max_depth,
+        time_ms,
+        seed,
+    };
+    let deadline = Instant::now() + Duration::from_millis(time_ms);
+    let mut ctx = SearchContext::new(deadline, cancel);
+    let searched =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.search(board, &req, &mut ctx)));
+    match searched {
+        Ok(Some(out)) => out.ranked.first().map(|c| c.score),
+        _ => None,
+    }
+}
+
 /// Play the whole match synchronously with the registry engines.
 /// Returns completed game records; a game interrupted by cancellation
 /// is discarded (not recorded). Illegal engine output forfeits the game.
@@ -438,6 +476,7 @@ where
             }
         }
 
+        let mut eval_cache: Option<(EngineId, Box<dyn crate::engine::ChessEngine>)> = None;
         let mut fault: Option<(EngineId, String, String)> = None;
         let finished: Option<(&'static str, EndReason)> = loop {
             if cancel.load(Ordering::Relaxed) {
@@ -513,16 +552,40 @@ where
             let fen_after = board.to_fen();
             *position_counts.entry(fen_key(&fen_after)).or_insert(0) += 1;
             history.push(fen_after.clone());
+            // Reported score always comes from the single designated
+            // evaluation engine: reuse the mover's score when it is that
+            // engine, otherwise search the resulting position with it
+            // (evaluation only — played moves are unaffected).
+            let mover_id = if turn == Color::White { white_id } else { black_id };
+            let eval_id = *req.eval_engine.lock().unwrap_or_else(|e| e.into_inner());
+            let score = if eval_id == mover_id {
+                chosen.score
+            } else {
+                let stale = eval_cache.as_ref().map_or(true, |(id, _)| *id != eval_id);
+                if stale {
+                    eval_cache = factory(eval_id).map(|e| (eval_id, e));
+                }
+                match eval_cache.as_mut() {
+                    Some((_, eng)) => eval_score_after(
+                        &board,
+                        &mut **eng,
+                        eval_id,
+                        seed ^ 0xE7A1_000D,
+                        max_depth,
+                        time_ms,
+                        cancel,
+                    )
+                    .unwrap_or(chosen.score),
+                    None => chosen.score,
+                }
+            };
             on_progress(MatchProgress::MovePlayed {
                 game_index,
                 ply: moves.len() as u32,
                 uci,
                 engine_id: if turn == Color::White { white_id } else { black_id },
                 nodes: out.nodes,
-                // The chosen move's search score (White perspective): the
-                // GUI eval bar has no candidates during matches, so the
-                // runner reports the evaluation with the move.
-                score: chosen.score,
+                score,
                 book: false,
             });
             if req.delay_ms > 0 {
@@ -638,6 +701,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
+            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
         };
         let records = run_match(&req, &cancel, |_| {});
         assert_eq!(records.len(), 3);
@@ -786,6 +850,35 @@ mod tests {
     }
 
     #[test]
+    fn external_eval_engine_does_not_change_moves() {
+        let run = |eval: EngineId| {
+            let cancel = AtomicBool::new(false);
+            let req = MatchRequest {
+                match_id: 1,
+                engine_a: "ember",
+                engine_b: "random",
+                games: 1,
+                start_fen: Board::startpos().to_fen(),
+                budget: MatchBudget::FixedDepth(1),
+                max_plies: 12,
+                seed: 7,
+                delay_ms: 0,
+                pause: Arc::new(AtomicBool::new(false)),
+                eval_engine: Arc::new(std::sync::Mutex::new(eval)),
+            };
+            run_match(&req, &cancel, |_| {})
+        };
+        let a = run("ember");
+        let b = run("argon");
+        assert_eq!(a.len(), 1);
+        assert_eq!(b.len(), 1);
+        assert_eq!(
+            a[0].moves_uci, b[0].moves_uci,
+            "evaluation searches (even by an outside engine) must not change play"
+        );
+    }
+
+    #[test]
     fn pause_freezes_runner_until_resumed() {
         use std::sync::mpsc;
         let pause = Arc::new(AtomicBool::new(true));
@@ -800,6 +893,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: pause.clone(),
+            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -843,6 +937,7 @@ mod tests {
             seed: 3,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
+            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
         };
         let factory = |id: EngineId| {
             if id == "ember" {
@@ -882,6 +977,7 @@ mod tests {
             seed: 3,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
+            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
         };
         let factory = |id: EngineId| {
             if id == "ember" {
@@ -911,6 +1007,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
+            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
         };
         let first = run_match(&req, &cancel, |_| {});
         let second = run_match(&req, &cancel, |_| {});

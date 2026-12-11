@@ -420,6 +420,7 @@ fn run_match_cli(args: &[String]) -> i32 {
         seed,
         delay_ms: 0,
         pause: std::sync::Arc::new(AtomicBool::new(false)),
+        eval_engine: std::sync::Arc::new(std::sync::Mutex::new("ember")),
     };
     let cancel = AtomicBool::new(false);
     let games = run_match(&req, &cancel, |p| match p {
