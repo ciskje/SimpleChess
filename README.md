@@ -43,6 +43,7 @@ match seed:
 | `ember` | Ember (Muse Ember) | Baseline alpha-beta + quiescence + piece-square tables |
 | `qwen4` | Qwen4 | Own alpha-beta + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) (that spec file forbids reading other engines' implementations) |
 | `deepseek` | DeepSeek | Own negamax + quiescence + killer/history ordering and pawn-structure eval, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
+| `argon` | Argon | Own PVS negamax + quiescence + killer/history ordering and tapered pawn-structure eval, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
 | `random` | Random | Seeded random legal moves, for tests/smoke matches |
 
 New AI-authored engines follow the same path: write the module from
@@ -129,7 +130,7 @@ Overrides: `SIMPLECHESS_LOG=off|stderr|path`,
 Versioning is X.Y.Z.B: X.Y = function set, X.Y.Z = interface, B = build
 counter that increments on every compilation (so About/`--diag` always
 show the exact build; the window title shows X.Y). Current line:
-`0.5.0.x` in development — see `src/version.rs`.
+`0.6.0.x` in development — see `src/version.rs`.
 
 ## License
 

@@ -1,6 +1,7 @@
 //! Engine registry (PLAN.md §5.9): the single registration point.
 //! Add an engine = one module here + one line in `all_engines`/`create_engine`.
 
+pub mod argon;
 pub mod deepseek;
 pub mod ember;
 pub mod qwen4;
@@ -16,6 +17,7 @@ pub fn all_engines() -> Vec<EngineInfo> {
         ember::create().info(),
         qwen4::create().info(),
         deepseek::create().info(),
+        argon::create().info(),
         random::create().info(),
     ]
 }
@@ -27,6 +29,7 @@ pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
         "ember" => Some(Box::new(ember::create())),
         "qwen4" => Some(Box::new(qwen4::create())),
         "deepseek" => Some(Box::new(deepseek::create())),
+        "argon" => Some(Box::new(argon::create())),
         "random" => Some(Box::new(random::create())),
         _ => None,
     }
