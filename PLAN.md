@@ -1617,4 +1617,16 @@ are toolkit-independent). Engines, board, match runner, settings and
 l10n are already GUI-free and must stay that way during the move;
 `Cargo.toml` gains `iced` only at phase 2, pinned like the rest. Until
 the spike passes: egui remains the only shipped UI, and nothing else
-from this list moves.
+from this list moves. **Spike shape (added 2026-12-11):** the phase-2
+spike lives behind the `iced-spike` Cargo feature and a `--iced` CLI
+flag (`src/iced_spike.rs`): one window, the board with the embedded
+piece PNGs, click/drag moves against one engine reply, and a New-game
+button — nothing else ported. The default build is unchanged (egui
+only, no iced linked); the spike uses Iced's CPU (tiny-skia) renderer
+only to prove shell/input/engine wiring; wgpu vs tiny-skia for the
+real port is decided at phase 3. The spike adopts the shipped
+app's professional palette from day one (deep-green accent `#2E7D5B`
+for selection/targets/primary actions, unchanged board square colors)
+and icon-glyph button labels with the embedded piece PNGs on the
+board. Gate: the spike builds and the window
+opens and plays a move on macOS arm64 **and** Windows.

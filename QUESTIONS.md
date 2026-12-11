@@ -25,8 +25,10 @@ never silent).
   then frozen like the other deps); (b) keep the muda native macOS menu
   (toolkit-independent, current plan) vs an Iced-native menu widget;
   (c) fallback rendering on machines without a usable GPU/wgpu driver
-  (Iced software path vs staying on egui there). **Pending spike
-  outcome; egui remains the shipped UI until the board-only gate
+  (Iced software path vs staying on egui there). Spike (2026-12-11)
+  builds with the tiny-skia CPU renderer only (`iced-spike` feature);
+  wgpu remains undecided for the real port. **Pending the macOS gate;
+  egui remains the shipped UI until the board-only gate
   passes on macOS arm64 + Windows.**
 
 - **Window bounds persistence?** v1 opens at a fixed 1150×760 and does

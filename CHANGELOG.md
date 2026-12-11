@@ -7,6 +7,24 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.6.0.0 in development
 
+- App icon and accent color: a generated app/window icon
+  (`assets/icon.png` via `tools/make_icon.py`; viewport icon at
+  runtime, macOS bundle icon in `packaging/make_dist.sh`) and a
+  deep-green accent (`#2E7D5B`) on the primary command-bar actions
+  (New game, Hint when available) and the board selection/target
+  marks; board square colors unchanged. Verified: default release
+  builds, GUI launch smoke, `--selfcheck` PASS, gate OK.
+- Iced migration spike (PLAN §12 phase 2): a board-only Iced shell
+  behind `--features iced-spike` / `--iced` (`src/iced_spike.rs`) —
+  window icon, piece-PNG board, mouse-area click/drag with hover
+  tracking, promotion buttons, New game/Undo, one engine reply per
+  move, accent-colored primary actions. The default build is
+  unchanged (egui only; `--iced` without the feature prints build
+  instructions and exits 2). Verified on Windows: `cargo check` +
+  tests with and without the feature (122 passed, 0 warnings),
+  release spike builds and the window opens and stays up; the macOS
+  arm64 gate is pending.
+
 - Theme toggle: a command-bar button cycles System → Light → Dark
   (mirrored by View ▸ Theme radio items in the egui and native macOS
   menus); the choice persists as `Theme` in settings (`system` default,

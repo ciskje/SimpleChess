@@ -3,11 +3,19 @@ name = "simplechess"
 version = "0.6.0"
 edition = "2021"
 
+[features]
+# Phase-2 Iced migration spike (PLAN.md section 12): opt-in only.
+# The default build stays egui-only; enable with --features iced-spike
+# and launch with --iced. CPU renderer on purpose for the spike.
+iced-spike = ["dep:iced"]
+
 [dependencies]
 eframe = "0.29"
 shakmaty = "0.27"
 # PNG decoding only, for the embedded piece images (assets/pieces/).
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+iced = { version = "0.13", optional = true, default-features = false, features = ["tiny-skia", "tokio", "image"] }
 
 # Native macOS menu bar (NSMenu) via muda; other platforms keep the
 # in-window egui menu bar as fallback.
