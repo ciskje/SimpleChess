@@ -65,16 +65,20 @@ directory to SSD scratch:
 
 ```sh
 ./run.sh           # launch (release build, args forwarded)
-./run.bat          # Windows equivalent (needs MSVC linker tools)
+./run.bat          # Windows equivalent (MSVC Build Tools when present,
+                   # otherwise the gnu/MinGW toolchain automatically)
 cargo build        # dev build
 cargo run          # opens the window
 cargo test         # unit suite (release profile recommended)
 ```
 
 Windows uses the in-window egui menu bar (the native system menu is
-macOS-only via muda). `cargo check --target x86_64-pc-windows-msvc` is
-green from macOS; linking/running on a real Windows machine is still
-pending the first `run.bat` there.
+macOS-only via muda). `run.bat` uses the default (MSVC) toolchain when
+the Visual Studio C++ build tools are installed; on machines without
+them it falls back to the first installed `pc-windows-gnu` toolchain
+(typically `rustup toolchain install stable-x86_64-pc-windows-gnu`,
+plus a MinGW gcc). Headless checks work the same on both platforms
+(`run.bat --selfcheck`, `--diag`, `--match ...`).
 
 ## Headless CLI
 
