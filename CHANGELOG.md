@@ -7,6 +7,12 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint transport buttons gained their symbols (owner report):
+  Play/Pause/Stop in the top row now draw egui-style colored
+  glyphs (green triangle, amber pause bars, red stop square)
+  beside the labels, grayed/dimmed when disabled. Verified:
+  test-instance screenshots in idle and running states show
+  centered glyphs with correct enabled rendering.
 - Slint board green arrows and numeric score in match (owner
   request): the egui `arrow_move` semantics (Hint move, else last
   played move in EngineMatch, gated by Visual hints) drawn as a

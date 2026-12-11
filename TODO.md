@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint transport buttons missing symbols (owner
+      report) — Play/Pause/Stop in the top row are text-only;
+      draw egui-style colored glyphs (green triangle, amber pause
+      bars, red stop square, grayed when disabled) — done:
+      Verified: test-instance screenshots show centered colored
+      glyphs beside the labels with correct enabled/disabled
+      rendering in idle and running states (2026-12-12). Applies
+      from the next launch
 - [x] `ui`: Slint board green arrows + numeric score in match
       (owner request) — Hint/last-match-move arrow like egui
       (`arrow_move` gating), pinned score line falls back to

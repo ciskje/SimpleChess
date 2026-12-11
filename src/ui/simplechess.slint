@@ -439,26 +439,115 @@ export component AppWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
             }
-            Button {
-                text: root.match-play-label;
-                primary: true;
-                enabled: root.play-enabled;
-                clicked => {
-                    root.match-play();
+            Rectangle {
+                height: 38px;
+                background: Palette.control-background;
+                border-width: 1px;
+                border-color: Palette.border;
+                border-radius: 4px;
+                opacity: root.play-enabled ? 1 : 0.55;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 7px;
+                    alignment: center;
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        cross-axis-self-alignment: center;
+                        viewbox-width: 14;
+                        viewbox-height: 14;
+                        fill: root.play-enabled ? #32be55 : #787878;
+                        commands: "M 3 1 L 12 7 L 3 13 Z";
+                    }
+                    Text {
+                        text: root.match-play-label;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    enabled: root.play-enabled;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.match-play();
+                    }
                 }
             }
-            Button {
-                text: root.match-pause-label;
-                enabled: root.pause-enabled;
-                clicked => {
-                    root.match-pause();
+            Rectangle {
+                height: 38px;
+                background: Palette.control-background;
+                border-width: 1px;
+                border-color: Palette.border;
+                border-radius: 4px;
+                opacity: root.pause-enabled ? 1 : 0.55;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 7px;
+                    alignment: center;
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        cross-axis-self-alignment: center;
+                        viewbox-width: 14;
+                        viewbox-height: 14;
+                        fill: root.pause-enabled ? #f5aa2d : #787878;
+                        commands: "M 2 1 L 6 1 L 6 13 L 2 13 Z M 8 1 L 12 1 L 12 13 L 8 13 Z";
+                    }
+                    Text {
+                        text: root.match-pause-label;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    enabled: root.pause-enabled;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.match-pause();
+                    }
                 }
             }
-            Button {
-                text: root.match-stop-label;
-                enabled: root.stop-enabled;
-                clicked => {
-                    root.match-stop();
+            Rectangle {
+                height: 38px;
+                background: Palette.control-background;
+                border-width: 1px;
+                border-color: Palette.border;
+                border-radius: 4px;
+                opacity: root.stop-enabled ? 1 : 0.55;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 7px;
+                    alignment: center;
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        cross-axis-self-alignment: center;
+                        viewbox-width: 14;
+                        viewbox-height: 14;
+                        fill: root.stop-enabled ? #e14137 : #787878;
+                        commands: "M 1 1 L 13 1 L 13 13 L 1 13 Z";
+                    }
+                    Text {
+                        text: root.match-stop-label;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    enabled: root.stop-enabled;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.match-stop();
+                    }
                 }
             }
         }
