@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [ ] `engines`: Qwen4 mis-evaluates the Caro-Kann book-end position
+      (`rnbqkbnr/pp2pppp/2p5/8/3PN3/8/PPP2PPP/R1BQKBNR b KQkq - 0 4`):
+      at depth 3 it picks `d8d4` scoring +8.55 for White while
+      Ember/DeepSeek/Argon all pick `g8f6` at +0.30…+0.49 — `Qd4`
+      loses the queen for a pawn (`Qxd4 Qxd4`), so +855 cp is a Qwen4
+      search/eval bug, not the book (material is equal on every book
+      line). Send back to the Qwen4 author; integrator must not edit
+      `qwen4.rs`
 - [ ] `build`: M5 final manual checks only — GUI click-through on a
       desktop session (board/menus/match panel), airplane-mode run
       (network physically off; selfcheck+match), first real Windows
