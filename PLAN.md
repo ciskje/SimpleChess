@@ -894,7 +894,11 @@ comparison.
 Adding another AI's engine = this checklist, nothing else:
 
 1. New file `src/engines/<id>.rs` with `info()` (author = the writing
-   model) and `search()` honoring `SearchContext::tick()`.
+   model) and `search()` honoring `SearchContext::tick()`; new engines
+   must parallelize across all available CPU cores with a
+   deterministic merge (ENGINE_SPEC.md §3.11, owner decision
+   2026-12-11 — Spark is the reference; single-threaded submissions
+   no longer conform).
 2. One registration line in `engines/mod.rs::all_engines` +
    `create_engine`. Lowercase id without spaces, never renamed later.
 3. `cargo test` green: the §9 conformance test loops over **all**

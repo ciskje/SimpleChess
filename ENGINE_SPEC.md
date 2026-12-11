@@ -61,6 +61,10 @@ Hard constraints (from the project rules):
 - All source text in English (identifiers, comments, test names).
 - The engine is created fresh per game and must keep no mutable state
   across `search()` calls (immutable configuration fields are fine).
+- **Multi-core is mandatory**: when the machine reports more than one
+  available CPU core, the search MUST exploit the cores (std threads,
+  §3.11). A single-threaded search is acceptable only where there is
+  nothing to parallelize (no legal moves, one legal move, depth 0).
 
 ## 2. Allowed API (verbatim)
 
@@ -257,16 +261,20 @@ impl Board {
    — within 2 s, never hang). With a merely 50 ms budget from the
    start position, depth 1 must complete and be returned.
 6. **Determinism**: same board + same `max_depth` + same `seed` →
-  -identical top move and identical scores. Use randomness only
+  -identical top move and identical scores, **independent of the
+   worker-thread count** (1..N threads give identical rankings at
+   every completed depth, §3.11). Use randomness only
    from `req.seed` (never system time, never global state), if at all.
    In `Match` purpose your top move must be your genuine best; level
    weakening for human games is applied by the caller, not by you.
 7. **Purpose**: you may ignore `purpose` entirely except that
    `Opponent{level}`/`Match`/`Analysis` all expect the same honest
    ranking (the caller truncates to `multipv` and picks).
-8. **Nodes**: report `ctx.nodes` (or your own consistent counter)
-   in `SearchOutput.nodes`; progress callback, if you emit it, is
-   `progress(depth, top_candidates, nodes)` after each completed depth.
+8. **Nodes**: report `ctx.nodes` (or your own consistent counter,
+   aggregated across all worker threads) in `SearchOutput.nodes`;
+   progress callback, if you emit it, is
+   `progress(depth, top_candidates, nodes)` after each completed depth,
+   called only by the coordinating thread.
 9. **Illegal output = automatic loss**: the caller validates your
    complete output before playing anything. An illegal ranked move,
    a duplicate move, an empty ranking while legal moves exist, a PV
@@ -287,6 +295,38 @@ impl Board {
    from a custom FEN skip the book. (If you test your engine directly
    from the start position, expect the same game every time — the
    variation happens in the runner, before your search.)
+11. **Multi-core (mandatory when cores are available)**: parallelize
+    the search across the machine's CPU cores.
+    - Worker count: `std::thread::available_parallelism()`, capped by
+      the number of root moves (and by a sane hard cap of your choice);
+      with one available core the search must still work — and return
+      identical results — single-threaded. Never spawn more workers
+      than root moves.
+    - Deterministic merge: every root move's score must be exact and
+      independent of which worker computed it or when it finished
+      (e.g. full-window root scores per move, fresh per-worker
+      heuristics, deterministic tie-breaking such as UCI order). The
+      merged ranking, top move, scores and PVs must be identical for
+      any worker count (§3.6). Time-based aborts are the only allowed
+      source of cross-machine variation.
+    - Deadline & cancellation: every worker polls the same deadline /
+      cancel pair (`ctx.deadline` + `ctx.cancel`, or `ctx.tick()`
+      equivalents on shared atomics) at least as often as a
+      single-threaded search would. The §3.5 promptness bounds apply
+      to the whole parallel search, threads included.
+    - Lifecycle: workers are scoped and joined before `search()`
+      returns (`std::thread::scope` or equivalent) — no detached
+      threads may outlive the call or touch shared state after it.
+      No mutable state survives the call (§1); per-worker state
+      (history tables, killers, …) is created and dropped inside it.
+    - Reporting: node counts are summed over all workers into
+      `SearchOutput.nodes` / `ctx.nodes`; the progress callback is
+      invoked only by the coordinator, once per completed depth,
+      with non-decreasing depths and the merged ranking.
+    - Fairness: matches give every engine the identical budget
+      (depth or milliseconds) — how many cores your engine spends it
+      on is your own resource choice, like its raw speed. It is
+      measured by `--diag`, never compensated by the runner.
 
 ## 4. Conformance positions (must pass)
 
@@ -297,6 +337,8 @@ Your module must include `#[cfg(test)]` tests covering at least:
 | `6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1` | best move `e1e8`, score `Mate(1)` |
 | `4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1` | best move `d1d5` (free queen captures it) |
 | `8/P7/8/8/8/8/k6K/8 w - - 0 1` | best move `a7a8q` (promote to queen) |
+| `3rk3/8/8/8/3Q4/8/8/4K3 b - - 0 1` | **Black to move**: best move `d8d4` (free queen), score clearly for Black |
+| `4r1k1/8/8/8/8/8/5PPP/6K1 b - - 0 1` | **Black to move**: best move `e8e1`, score `Mate(-1)` |
 | `k7/8/1Q6/8/8/8/8/K7 b - - 0 1` | stalemate: `ranked` empty |
 | start position, `time_ms = 50`, depth 4 | returns completed depth ≥ 1, never panics |
 | start position, `time_ms = 1` | returns within 2 s (`Some` or `None`) |
@@ -307,6 +349,11 @@ must find, never *how*.)
 
 ## 5. Strength & speed expectations
 
+- **Multi-core**: per §3.11 the search must use the machine's
+  available cores (deterministic parallel root split or equivalent);
+  expect `--diag` to compare you against the other engines on the same
+  hardware — a single-threaded submission no longer conforms, even if
+  every §4 position passes.
 - Depth 3 from the start position should complete in well under 2 s
   on a modern laptop core; budget-capped searches must still return
   their last completed depth (see §3.5).

@@ -413,7 +413,11 @@ Different AIs author engines against the same contract
   fully custom search/eval — the contract only demands: ranked legal
   candidates, side-to-move score discipline (§5.6 conversion at the
   boundary), and `SearchContext::tick()` polling so the UI, matches
-  and `--diag` can always stop it. No UI, no I/O, no network, no
+  and `--diag` can always stop it. New AI-authored engines must also
+  exploit every available CPU core (ENGINE_SPEC.md §3.11: deterministic
+  parallel root search with scoped workers polling the same
+  deadline/cancel, aggregated nodes, results identical for any
+  thread count). No UI, no I/O, no network, no
   processes inside an engine. Ever.
 - Landing checklist for a new engine: file + registration →
   `cargo test` (conformance loop covers it automatically) →

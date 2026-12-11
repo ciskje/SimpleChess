@@ -7,6 +7,14 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.7.0.0 in development
 
+- Engine specifications now explicitly require multi-core search:
+  new AI-authored engines must exploit every available CPU core
+  (ENGINE_SPEC.md §1/§3.11/§5: deterministic parallel root search,
+  scoped workers polling the shared deadline/cancel, aggregated
+  nodes, results identical for any thread count; §4 gains
+  Black-to-move mate/queen conformance rows). AGENTS.md engine
+  contract and PLAN.md §5.9 checklist aligned in the same change.
+
 - Version stamped **0.7.0.0** (was 0.6.0.0): the Spark engine (own blind
   implementation, engine v0.1.0, by Muse Spark) is registered and
   selectable everywhere. `spark.rs` was written from `ENGINE_SPEC.md`
