@@ -7,6 +7,21 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.6.0.0 in development
 
+- Theme toggle: a command-bar button cycles System → Light → Dark
+  (mirrored by View ▸ Theme radio items in the egui and native macOS
+  menus); the choice persists as `Theme` in settings (`system` default,
+  follows the OS theme live via egui `ThemePreference`) and applies
+  immediately. Verified: `cargo test --release` 122 passed with
+  0 warnings (new `theme_cycle_and_set_validate_values`, settings
+  roundtrip + bogus-value fallback), gate OK, GUI launch smoke.
+- Fix: in matches, the thinking elapsed time now restarts when the
+  searching engine changes within a ply (mover search, then designated
+  evaluator search). Previously the evaluator inherited the mover's
+  elapsed time and read 4s on a 2s/move budget (Ember mover 2s +
+  Argon evaluation 2s on the same ply). Verified: `cargo test
+  --release` 121 passed with 0 warnings (new
+  `match_thinking_timer_resets_on_engine_switch`), gate OK.
+
 - Version stamped **0.6.0.0** (was 0.5.0.0): the Argon engine (own blind
   implementation, engine v0.1.0) is registered and selectable everywhere.
   `argon.rs` was not modified by the integrator (sha256 verified

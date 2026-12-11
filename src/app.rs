@@ -82,6 +82,7 @@ pub struct App {
     last_move: Option<(Square, Square)>,
     settings: Settings,
     lang: String,
+    applied_theme: Option<egui::ThemePreference>,
     persist: bool,
     textures: HashMap<(Color, PieceKind), egui::TextureHandle>,
     // Engine thread plumbing.
@@ -184,6 +185,25 @@ pub const MATCH_GAME_PRESETS: [u32; 4] = [2, 4, 8, 16];
 pub const MATCH_DEPTH_PRESETS: [u32; 4] = [1, 2, 4, 8];
 pub const MATCH_TIME_PRESETS_MS: [u64; 4] = [1000, 2000, 4000, 8000];
 
+/// Persisted theme values in command-bar cycle order.
+pub const THEME_VALUES: [&str; 3] = ["system", "light", "dark"];
+
+fn theme_l10n_key(value: &str) -> &'static str {
+    match value {
+        "light" => "app.theme_light",
+        "dark" => "app.theme_dark",
+        _ => "app.theme_system",
+    }
+}
+
+fn theme_preference(value: &str) -> egui::ThemePreference {
+    match value {
+        "light" => egui::ThemePreference::Light,
+        "dark" => egui::ThemePreference::Dark,
+        _ => egui::ThemePreference::System,
+    }
+}
+
 /// (depth, time_ms) per opponent level (§5.2).
 pub fn level_params(level: u8) -> (u32, u64) {
     match level {
@@ -279,6 +299,7 @@ impl App {
             last_move: None,
             settings,
             lang,
+            applied_theme: None,
             persist,
             textures: HashMap::new(),
             engine_tx,
@@ -424,6 +445,32 @@ impl App {
         self.settings.language = setting.to_string();
         self.lang = l10n::resolve(setting, l10n::system_locale().as_deref()).to_string();
         self.save_settings();
+    }
+
+    /// Single theme-setting path used by every menu/bar control.
+    fn set_theme(&mut self, theme: &str) {
+        if THEME_VALUES.contains(&theme) {
+            self.settings.theme = theme.to_string();
+            self.save_settings();
+        }
+    }
+
+    fn cycle_theme(&mut self) {
+        let cur = THEME_VALUES
+            .iter()
+            .position(|v| *v == self.settings.theme)
+            .unwrap_or(0);
+        self.set_theme(THEME_VALUES[(cur + 1) % THEME_VALUES.len()]);
+    }
+
+    /// Push the persisted preference into egui when it changed
+    /// (`System` keeps following the OS theme inside egui itself).
+    fn apply_theme(&mut self, ctx: &egui::Context) {
+        let pref = theme_preference(&self.settings.theme);
+        if self.applied_theme != Some(pref) {
+            ctx.set_theme(pref);
+            self.applied_theme = Some(pref);
+        }
     }
 
     fn tr(&self, key: &str, args: &[&str]) -> String {
@@ -1856,6 +1903,16 @@ impl App {
             }
             EngineEvent::MatchSearchProgress { match_id, engine_id, depth, nodes, .. } => {
                 if match_id == self.match_counter {
+                    // A ply can contain two searches (mover, then the
+                    // designated evaluator); the elapsed timer belongs
+                    // to the searching engine, so restart it when the
+                    // engine changes instead of showing cumulative ply
+                    // time (e.g. the evaluator reaching 4s on a 2s budget).
+                    if self.thinking_started.is_none()
+                        || self.thinking_engine != Some(engine_id)
+                    {
+                        self.thinking_started = Some(Instant::now());
+                    }
                     self.search_depth = depth;
                     self.thinking_nodes = nodes;
                     self.thinking_engine = Some(engine_id);
@@ -1994,7 +2051,7 @@ impl App {
     #[cfg(target_os = "macos")]
     fn native_menu_signature(&self) -> String {
         format!(
-            "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.mode,
             self.settings.level,
             self.settings.analysis_on,
@@ -2005,6 +2062,7 @@ impl App {
             self.settings.opponent_engine,
             self.settings.analysis_engine,
             self.settings.match_white,
+            self.settings.theme,
             self.can_hint(),
         )
     }
@@ -2224,6 +2282,17 @@ impl App {
             ));
         }
         let _ = view.append(&lang_sub);
+        let theme_sub = Submenu::new(self.tr("app.theme", &[]), true);
+        for value in THEME_VALUES {
+            let _ = theme_sub.append(&CheckMenuItem::with_id(
+                format!("theme.{value}"),
+                self.tr(theme_l10n_key(value), &[]),
+                true,
+                self.settings.theme == value,
+                None,
+            ));
+        }
+        let _ = view.append(&theme_sub);
         let _ = menu.append(&view);
 
         // Help
@@ -2335,6 +2404,8 @@ impl App {
                     if l10n::CODES.contains(&rest) {
                         self.set_language(rest);
                     }
+                } else if let Some(rest) = id.strip_prefix("theme.") {
+                    self.set_theme(rest);
                 }
             }
         }
@@ -2463,7 +2534,7 @@ impl App {
             .map(|m| format!("\"{}\"", esc(&m.uci)))
             .collect();
         format!(
-            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
+            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"theme\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -2518,6 +2589,7 @@ impl App {
             esc(&self.engine_status),
             self.settings.level,
             esc(&self.settings.language),
+            esc(&self.settings.theme),
             esc(&self.settings.opponent_engine),
             esc(&self.settings.analysis_engine),
             self.settings.analysis_on,
@@ -3250,6 +3322,7 @@ fn thinking_depth_arg(depth: u32) -> String {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.apply_theme(ctx);
         self.poll_events();
         self.poll_native_menu_events(ctx);
         self.poll_console(ctx);
@@ -3436,6 +3509,16 @@ impl eframe::App for App {
                             }
                         }
                     });
+                    ui.menu_button(self.tr("app.theme", &[]), |ui| {
+                        for value in THEME_VALUES {
+                            let mark = if self.settings.theme == value { "✓ " } else { "" };
+                            let label =
+                                format!("{mark}{}", self.tr(theme_l10n_key(value), &[]));
+                            if ui.button(label).clicked() {
+                                self.set_theme(value);
+                            }
+                        }
+                    });
                 });
                 ui.menu_button(self.tr("menu.help", &[]), |ui| {
                     if ui.button(self.tr("help.about", &[])).clicked() {
@@ -3484,6 +3567,14 @@ impl eframe::App for App {
                         self.set_language(code);
                     }
                 }
+                ui.separator();
+                let theme_name = self.tr(theme_l10n_key(&self.settings.theme), &[]);
+                let theme_btn =
+                    ui.button(format!("{}: {}", self.tr("app.theme", &[]), theme_name));
+                if theme_btn.clicked() {
+                    self.cycle_theme();
+                }
+                theme_btn.on_hover_text(self.tr("tip.theme", &[&theme_name]));
             });
 
             ui.horizontal(|ui| {
@@ -4976,6 +5067,69 @@ mod tests {
             nodes: 555,
         });
         assert_eq!(app.search_depth, 3, "stale-match progress is ignored");
+    }
+
+    #[test]
+    fn match_thinking_timer_resets_on_engine_switch() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.match_counter = 3;
+        app.match_total = 2;
+        app.match_budget_time = true;
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 0,
+            white: "ember",
+            black: "black-engine",
+            fen: Board::startpos().to_fen(),
+        });
+        let mover_start = app.thinking_started.expect("game start arms the timer");
+        // Same engine (mover phase): the timer keeps running.
+        app.on_engine_event(EngineEvent::MatchSearchProgress {
+            match_id: 3,
+            engine_id: "ember",
+            depth: 3,
+            nodes: 999,
+        });
+        assert_eq!(app.thinking_started, Some(mover_start));
+        // Evaluator phase within the same ply: the timer restarts, so
+        // the evaluator's elapsed is measured against its own budget.
+        app.on_engine_event(EngineEvent::MatchSearchProgress {
+            match_id: 3,
+            engine_id: "argon",
+            depth: 2,
+            nodes: 111,
+        });
+        let eval_start = app.thinking_started.expect("engine switch re-arms the timer");
+        assert!(eval_start > mover_start, "timer must restart on engine switch");
+        assert_eq!(app.thinking_engine, Some("argon"));
+        // Same evaluator again: no restart.
+        app.on_engine_event(EngineEvent::MatchSearchProgress {
+            match_id: 3,
+            engine_id: "argon",
+            depth: 4,
+            nodes: 222,
+        });
+        assert_eq!(app.thinking_started, Some(eval_start));
+    }
+
+    #[test]
+    fn theme_cycle_and_set_validate_values() {
+        let mut app = App::new_headless();
+        assert_eq!(app.settings.theme, "system");
+        app.cycle_theme();
+        assert_eq!(app.settings.theme, "light");
+        app.cycle_theme();
+        assert_eq!(app.settings.theme, "dark");
+        app.cycle_theme();
+        assert_eq!(app.settings.theme, "system");
+        app.set_theme("bogus");
+        assert_eq!(app.settings.theme, "system", "unknown theme values are ignored");
+        app.set_theme("dark");
+        assert_eq!(app.settings.theme, "dark");
+        assert_eq!(theme_preference("dark"), egui::ThemePreference::Dark);
+        assert_eq!(theme_preference("light"), egui::ThemePreference::Light);
+        assert_eq!(theme_preference("bogus"), egui::ThemePreference::System);
     }
 
     #[test]

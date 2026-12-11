@@ -25,8 +25,10 @@ Two normative documents:
   compile-time in `src/engines/mod.rs`. The product purpose includes
   letting them play each other (Engine vs Engine mode + `--match` CLI,
   `PLAN.md` §5.9/§6.6) under identical budgets. See §Engine modules.
-- Build only for the local platform (this machine: macOS arm64). No
-  cross-platform packaging promises beyond what the local build does.
+- Build for the local platform (macOS arm64 or Windows x86_64):
+  `run.sh` on Unix, `run.bat` on Windows (MSVC build tools when present,
+  otherwise the installed gnu/MinGW toolchain). No cross-platform
+  packaging promises beyond what the local build does.
 - This repo lives on a NAS volume: redirect all heavy I/O to local SSD
   scratch — set `CARGO_TARGET_DIR="$TMPDIR/simplechess-target"` for every
   `cargo` invocation (never build `target/` on the NAS).
@@ -152,6 +154,8 @@ Game:       Hint (decide key in QUESTIONS.md before shipping — see below)
 View:       ✓ Automatic analysis | ✓ Coach | ✓ Visual hints    (checkable, persisted)
             — | Language ▸ ✓System default, English, Français, Italiano,
                             Deutsch, Español                   (see §Languages)
+            Theme ▸ ✓System / Light / Dark                     (radio, persisted;
+                            command-bar button cycles the same setting)
 Help:       About SimpleChess… (F1) | — | Show log / diagnostics…
 ```
 
@@ -301,7 +305,9 @@ python3 tools/check_release.py     # release gate: l10n/version/tag coherence
 ```
 
 A release-quality build has **0 warnings**. Performance numbers are
-only ever taken from `--release`.
+only ever taken from `--release`. On Windows use `run.bat` with the same
+arguments (MSVC toolchain when the VS C++ build tools exist, otherwise
+the installed gnu/MinGW toolchain; headless commands work identically).
 
 ## Tests and conformance gates
 
@@ -362,7 +368,9 @@ appears in the file):
   macOS `~/Library/Application Support/SimpleChess/`, Linux
   `$XDG_CONFIG_HOME/simplechess/` or `~/.config/simplechess/`, Windows
   `%APPDATA%/SimpleChess/`. File: `settings.json`.
-- Fields (defaults): `Language` (`"auto"`), `Level` (3, clamp 1..5),
+- Fields (defaults): `Language` (`"auto"`), `Theme`
+  (`"system"|"light"|"dark"`, default `"system"` → egui
+  `ThemePreference`), `Level` (3, clamp 1..5),
   `Mode` (`"engine"|"match"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
   `ShowHints` (true), `Flipped` (false), `PlayerColor`
   (`"white"|"black"|"random"`), `OpponentEngine`/`AnalysisEngine`

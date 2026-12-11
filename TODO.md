@@ -12,6 +12,36 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: theme light/dark/system toggle — one cycling button in the
+      command bar (mirrored by a View ▸ Theme radio submenu in both
+      the egui and native macOS menus), persisted as `Theme` in
+      settings (default `system`, egui `ThemePreference`), applied live
+      — done: Verified: `cargo test --release` 122 passed 0 warnings
+      (new `theme_cycle_and_set_validate_values` + settings roundtrip/
+      bogus-theme fallback), gate OK, release GUI launch smoke on
+      Windows (window stays open, startup logged) (2026-12-11)
+- [x] `ui`: match thinking timer runs across mover/evaluator phases —
+      with the evaluator outside the pair (analysis=Argon, Ember vs
+      Argon, time 2s/move) Argon showed 4s: the runner's per-ply
+      evaluation search inherited the mover's elapsed time because
+      `thinking_started` was not reset when `MatchSearchProgress`
+      switched engine — repro: live game 5 log cadence alternates
+      4s/2s (Ember ply = mover 2s + Argon eval 2s). Fixed: timer
+      restarts on engine switch in `MatchSearchProgress` (PLAN §6.6
+      intent updated) — Verified: `cargo test --release` 121 passed
+      0 warnings on Windows (new
+      `match_thinking_timer_resets_on_engine_switch`), gate OK
+      (2026-12-11)
+- [x] `build`: Windows `run.bat` compatibility (macOS `run.sh`
+      untouched) — auto-fallback to the gnu toolchain when MSVC Build
+      Tools are absent, no-args GUI launch still works, errors pause
+      instead of closing the window — done: Verified: `run.bat
+      --selfcheck` PASS via real `cmd.exe` on Windows x86_64
+      (`stable-x86_64-pc-windows-gnu`, all engines conformance ok) and
+      no-args `run.bat` GUI launch stays open (startup logged, feedback
+      port bound); fixed a batch parse bug (parentheses in an `echo`
+      inside an `if` block) that made the launcher exit instantly;
+      gate ALL CHECKS OK (2026-12-11)
 - [ ] `engines`: Qwen4 mis-evaluates the Caro-Kann book-end position
       (`rnbqkbnr/pp2pppp/2p5/8/3PN3/8/PPP2PPP/R1BQKBNR b KQkq - 0 4`):
       at depth 3 it picks `d8d4` scoring +8.55 for White while

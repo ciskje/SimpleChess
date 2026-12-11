@@ -10,6 +10,7 @@ use crate::engines;
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub language: String,
+    pub theme: String,
     pub level: u8,
     pub mode: String,
     pub analysis_on: bool,
@@ -27,6 +28,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             language: "auto".into(),
+            theme: "system".into(),
             level: 3,
             mode: "engine".into(),
             analysis_on: true,
@@ -45,8 +47,9 @@ impl Default for Settings {
 impl Settings {
     pub fn to_json(&self) -> String {
         format!(
-            "{{\n  \"Language\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"Flipped\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\"\n}}\n",
+            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"Flipped\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\"\n}}\n",
             self.language,
+            self.theme,
             self.level,
             self.mode,
             self.analysis_on,
@@ -66,6 +69,11 @@ impl Settings {
         let mut s = Settings::default();
         if let Some(v) = get_str(text, "Language") {
             s.language = v;
+        }
+        if let Some(v) = get_str(text, "Theme") {
+            if ["system", "light", "dark"].contains(&v.as_str()) {
+                s.theme = v;
+            }
         }
         if let Some(v) = get_int(text, "Level") {
             s.level = v.clamp(1, 5) as u8;
@@ -230,11 +238,13 @@ mod tests {
         s.level = 5;
         s.flipped = true;
         s.language = "it".into();
+        s.theme = "dark".into();
         s.opponent_engine = "random".into();
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back.level, 5);
         assert!(back.flipped);
         assert_eq!(back.language, "it");
+        assert_eq!(back.theme, "dark");
         assert_eq!(back.opponent_engine, "random");
         assert_eq!(back.match_black, "random");
     }
@@ -245,6 +255,9 @@ mod tests {
         let back = Settings::from_json("not json at all {{{");
         assert_eq!(back.level, d.level);
         assert_eq!(back.language, "auto");
+        assert_eq!(back.theme, "system");
+        let bogus_theme = Settings::from_json("{\"Theme\": \"bogus\"}");
+        assert_eq!(bogus_theme.theme, "system");
         let clamped = Settings::from_json("{\"Level\": 99, \"Mode\": \"bogus\"}");
         assert_eq!(clamped.level, 5);
         assert_eq!(clamped.mode, "engine");
