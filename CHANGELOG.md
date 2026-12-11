@@ -116,6 +116,10 @@ Release notes on GitHub mirror these sections in English.
   “Depth 0”; under time budgets the thinking line also shows `…` instead
   of `0` before the first completed depth. Verified: `cargo test
   --release` 106 passed with 0 warnings, gate OK.
+- The pinned match score chart now shows its (empty) frame from match
+  start instead of disappearing until the first game ends; the lines
+  fill in as games complete. Verified: `cargo test --release` 106
+  passed with 0 warnings, GUI screenshot check.
 - The cumulative match score chart is pinned above the panel scroll area
   too (right under the status/score lines, in match mode once a game has
   finished), instead of sitting under the standings inside the scroll —

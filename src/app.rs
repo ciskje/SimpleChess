@@ -1405,10 +1405,8 @@ impl App {
     /// as games complete and final at match end. Hand-drawn with the
     /// painter — no plotting crate.
     fn draw_score_chart(&self, ui: &mut egui::Ui, series: &crate::r#match::ScoreSeries) {
+        // n may be 0 at match start: axes/grid/legend still render.
         let n = series.points_a.len();
-        if n == 0 {
-            return;
-        }
         let (rect, _) = ui.allocate_exact_size(
             egui::Vec2::new(ui.available_width(), 120.0),
             egui::Sense::hover(),
@@ -1524,10 +1522,19 @@ impl App {
     /// Cumulative score series for the pinned chart under the eval
     /// score: match mode only, once at least one game has finished.
     fn pinned_score_chart(&self) -> Option<crate::r#match::ScoreSeries> {
-        if self.mode != Mode::EngineMatch {
+        if self.mode != Mode::EngineMatch || self.match_total == 0 {
             return None;
         }
-        crate::r#match::score_series(&self.match_records)
+        // From match start (before game 1 finishes) show the empty
+        // chart frame; it fills in as games complete.
+        Some(crate::r#match::score_series(&self.match_records).unwrap_or_else(|| {
+            crate::r#match::ScoreSeries {
+                engine_a: self.match_white_id,
+                points_a: Vec::new(),
+                engine_b: self.match_black_id,
+                points_b: Vec::new(),
+            }
+        }))
     }
 
     /// Depth part of the thinking line: the localized opening-book
@@ -4441,6 +4448,15 @@ mod tests {
     #[test]
     fn pinned_score_chart_only_in_match_mode_with_games() {
         let mut app = App::new_headless();
+        assert_eq!(app.pinned_score_chart(), None, "hidden outside match mode");
+        app.set_mode(Mode::EngineMatch);
+        assert_eq!(app.pinned_score_chart(), None, "hidden before any match starts");
+        app.match_total = 2;
+        let empty = app
+            .pinned_score_chart()
+            .expect("chart frame shows from match start, before game 1 ends");
+        assert!(empty.points_a.is_empty() && empty.points_b.is_empty());
+
         app.match_records = vec![crate::r#match::GameRecord {
             game_index: 0,
             white: "ember",
@@ -4452,8 +4468,6 @@ mod tests {
             fault_engine: None,
             fault_move: None,
         }];
-        assert_eq!(app.pinned_score_chart(), None, "hidden outside match mode");
-        app.set_mode(Mode::EngineMatch);
         let series = app
             .pinned_score_chart()
             .expect("match mode with a finished game shows the chart");

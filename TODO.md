@@ -20,6 +20,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `ui`: match score chart stays visible from match start — the
+      pinned block now renders an empty chart frame (axes/grid/legend)
+      while game 1 is still running instead of vanishing until the
+      first result lands (`pinned_score_chart` returns an empty series
+      when `match_total > 0` but no games have finished; live state
+      confirmed the cause: game 1 of 16 in progress, zero records) —
+      Verified: `cargo test --release` 106 passed 0 warnings, gate OK,
+      GUI screenshot check after a 2-game match (2026-12-11)
 - [x] `ui`: opening-book plies are labeled “Opening book” in the
       thinking line instead of a bare “Depth 0” — explicit `book` flag
       plumbed runner → `MatchMove` → GUI `book_active`; also no bare
