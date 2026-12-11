@@ -1854,6 +1854,13 @@ impl App {
                 self.hint_pending = false;
                 self.thinking_started = None;
             }
+            EngineEvent::MatchSearchProgress { match_id, engine_id, depth, nodes, .. } => {
+                if match_id == self.match_counter {
+                    self.search_depth = depth;
+                    self.thinking_nodes = nodes;
+                    self.thinking_engine = Some(engine_id);
+                }
+            }
             EngineEvent::MatchGameStarted { match_id, game_index, white, black, fen } => {
                 if match_id == self.match_counter {
                     self.match_current = game_index + 1;
@@ -1875,6 +1882,7 @@ impl App {
                         black
                     });
                     self.thinking_nodes = 0;
+                    self.search_depth = 0;
                     self.match_eval = None;
                     self.book_active = false;
                     self.eval_trace.clear();
@@ -3834,42 +3842,18 @@ impl eframe::App for App {
                             }
                         }
                     }
-                    ui.horizontal(|ui| {
-                        ui.label(self.tr("app.white", &[]));
-                        let before = self.settings.match_white.clone();
-                        egui::ComboBox::from_id_salt("match_white")
-                            .selected_text(engine_name(&before))
-                            .show_ui(ui, |ui| {
-                                for info in engines::all_engines() {
-                                    ui.selectable_value(
-                                        &mut self.settings.match_white,
-                                        info.id.to_string(),
-                                        info.name,
-                                    );
-                                }
-                            });
-                        if self.settings.match_white != before {
-                            self.save_settings();
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(self.tr("app.black", &[]));
-                        let before = self.settings.match_black.clone();
-                        egui::ComboBox::from_id_salt("match_black")
-                            .selected_text(engine_name(&before))
-                            .show_ui(ui, |ui| {
-                                for info in engines::all_engines() {
-                                    ui.selectable_value(
-                                        &mut self.settings.match_black,
-                                        info.id.to_string(),
-                                        info.name,
-                                    );
-                                }
-                            });
-                        if self.settings.match_black != before {
-                            self.save_settings();
-                        }
-                    });
+                    // Pair selectors follow the board orientation like the
+                    // color labels: the side on top comes first.
+                    let pair_changed = if self.settings.flipped {
+                        pair_selector(ui, self.tr("app.white", &[]), &mut self.settings.match_white, "match_white")
+                            | pair_selector(ui, self.tr("app.black", &[]), &mut self.settings.match_black, "match_black")
+                    } else {
+                        pair_selector(ui, self.tr("app.black", &[]), &mut self.settings.match_black, "match_black")
+                            | pair_selector(ui, self.tr("app.white", &[]), &mut self.settings.match_white, "match_white")
+                    };
+                    if pair_changed {
+                        self.save_settings();
+                    }
                     ui.horizontal(|ui| {
                         ui.label(self.tr("app.games", &[]));
                         for n in MATCH_GAME_PRESETS {
@@ -4235,6 +4219,25 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
+}
+
+/// One White/Black pair-selector row (label + engine combo); returns
+/// true when the selection changed.
+fn pair_selector(ui: &mut egui::Ui, label: String, setting: &mut String, salt: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let before = setting.clone();
+        egui::ComboBox::from_id_salt(salt)
+            .selected_text(engine_name(&before))
+            .show_ui(ui, |ui| {
+                for info in engines::all_engines() {
+                    ui.selectable_value(setting, info.id.to_string(), info.name);
+                }
+            });
+        changed = *setting != before;
+    });
+    changed
 }
 
 /// Painted transport button (Play/Pause/Stop) with a colored shape:
@@ -4940,6 +4943,39 @@ mod tests {
             "switching evaluator resets the trace"
         );
         assert!(app.is_eval_engine("argon"));
+    }
+
+    #[test]
+    fn match_search_progress_updates_depth() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.match_counter = 3;
+        app.match_total = 2;
+        app.match_budget_time = true;
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 0,
+            white: "ember",
+            black: "random",
+            fen: Board::startpos().to_fen(),
+        });
+        assert_eq!(app.thinking_depth_text(), "…", "nothing reported yet");
+        app.on_engine_event(EngineEvent::MatchSearchProgress {
+            match_id: 3,
+            engine_id: "ember",
+            depth: 3,
+            nodes: 999,
+        });
+        assert_eq!(app.search_depth, 3);
+        assert_eq!(app.thinking_nodes, 999);
+        assert_eq!(app.thinking_depth_text(), "3", "reached depth shows even under a time budget");
+        app.on_engine_event(EngineEvent::MatchSearchProgress {
+            match_id: 99,
+            engine_id: "ember",
+            depth: 7,
+            nodes: 555,
+        });
+        assert_eq!(app.search_depth, 3, "stale-match progress is ignored");
     }
 
     #[test]

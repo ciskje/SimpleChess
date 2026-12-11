@@ -1140,7 +1140,10 @@ between moves (a search already running finishes its current move first).
 Displayed evaluations always come from one designated engine (the
 analysis engine in human modes; in matches the analysis engine if it is
 in the pair, even when it is not one of the two playing (the runner runs extra
-evaluation searches with it; played moves are unaffected). The evaluation engine is selectable
+evaluation searches with it; played moves are unaffected); per-depth search progress is reported
+during matches so the thinking line shows the depth reached even under
+time budgets, and the White/Black pair selectors follow the board
+orientation like the color labels. The evaluation engine is selectable
 in the pinned panel selector (and the Analysis engine menus).
 Types:
 

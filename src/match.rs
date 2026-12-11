@@ -98,6 +98,8 @@ pub struct Standing {
 pub enum MatchProgress {
     GameStarted { game_index: u32, white: EngineId, black: EngineId, fen: String },
     MovePlayed { game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
+    /// Per-depth progress during a search (mover or evaluator).
+    SearchProgress { engine_id: EngineId, depth: u32, nodes: u64 },
     GameEnded { record: GameRecord },
 }
 
@@ -371,6 +373,7 @@ fn eval_score_after(
     max_depth: u32,
     time_ms: u64,
     cancel: &AtomicBool,
+    progress: &dyn Fn(u32, u64),
 ) -> Option<Score> {
     let req = SearchRequest {
         engine_id: eval_id,
@@ -384,6 +387,10 @@ fn eval_score_after(
     };
     let deadline = Instant::now() + Duration::from_millis(time_ms);
     let mut ctx = SearchContext::new(deadline, cancel);
+    let progress_cb = |depth: u32, _cands: &[crate::engine::Candidate], nodes: u64| {
+        progress(depth, nodes);
+    };
+    ctx.progress = Some(&progress_cb);
     let searched =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.search(board, &req, &mut ctx)));
     match searched {
@@ -408,13 +415,16 @@ pub fn run_match(
 pub fn run_match_with<F>(
     req: &MatchRequest,
     cancel: &AtomicBool,
-    mut on_progress: impl FnMut(MatchProgress),
+    on_progress: impl FnMut(MatchProgress),
     factory: &F,
 ) -> Vec<GameRecord>
 where
     F: Fn(EngineId) -> Option<Box<dyn crate::engine::ChessEngine>>,
 {
     let mut records: Vec<GameRecord> = Vec::new();
+    // Interior mutability so search-progress callbacks (Fn, via
+    // SearchContext) can forward through the FnMut progress sink.
+    let on_progress = std::cell::RefCell::new(on_progress);
     let (max_depth, time_ms) = req.budget.search_params();
 
     'games: for game_index in 0..req.games {
@@ -437,7 +447,7 @@ where
         let mut position_counts: HashMap<String, u32> = HashMap::new();
         *position_counts.entry(fen_key(&req.start_fen)).or_insert(0) += 1;
         let mut moves: Vec<String> = Vec::new();
-        on_progress(MatchProgress::GameStarted {
+        on_progress.borrow_mut()(MatchProgress::GameStarted {
             game_index,
             white: white_id,
             black: black_id,
@@ -460,7 +470,7 @@ where
                     let fen_after = board.to_fen();
                     *position_counts.entry(fen_key(&fen_after)).or_insert(0) += 1;
                     history.push(fen_after);
-                    on_progress(MatchProgress::MovePlayed {
+                    on_progress.borrow_mut()(MatchProgress::MovePlayed {
                         game_index,
                         ply: moves.len() as u32,
                         uci: uci.to_string(),
@@ -507,6 +517,16 @@ where
             };
             let deadline = Instant::now() + Duration::from_millis(time_ms);
             let mut ctx = SearchContext::new(deadline, cancel);
+            let progress_cell = &on_progress;
+            let on_search_progress =
+                move |depth: u32, _cands: &[crate::engine::Candidate], nodes: u64| {
+                    (*progress_cell.borrow_mut())(MatchProgress::SearchProgress {
+                        engine_id: sreq.engine_id,
+                        depth,
+                        nodes,
+                    });
+                };
+            ctx.progress = Some(&on_search_progress);
             let turn_engine = sreq.engine_id;
             let searched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match turn {
                 Color::White => engine_white.search(&board, &sreq, &mut ctx),
@@ -574,12 +594,19 @@ where
                         max_depth,
                         time_ms,
                         cancel,
+                        &|depth, nodes| {
+                            (*on_progress.borrow_mut())(MatchProgress::SearchProgress {
+                                engine_id: eval_id,
+                                depth,
+                                nodes,
+                            });
+                        },
                     )
                     .unwrap_or(chosen.score),
                     None => chosen.score,
                 }
             };
-            on_progress(MatchProgress::MovePlayed {
+            on_progress.borrow_mut()(MatchProgress::MovePlayed {
                 game_index,
                 ply: moves.len() as u32,
                 uci,
@@ -612,7 +639,7 @@ where
                     fault_move: Some(fault_move),
                 };
                 records.push(record.clone());
-                on_progress(MatchProgress::GameEnded { record });
+                on_progress.borrow_mut()(MatchProgress::GameEnded { record });
                 continue 'games;
             }
             break 'games;
@@ -629,7 +656,7 @@ where
             fault_move: None,
         };
         records.push(record.clone());
-        on_progress(MatchProgress::GameEnded { record });
+        on_progress.borrow_mut()(MatchProgress::GameEnded { record });
     }
     records
 }
@@ -876,6 +903,36 @@ mod tests {
             a[0].moves_uci, b[0].moves_uci,
             "evaluation searches (even by an outside engine) must not change play"
         );
+    }
+
+    #[test]
+    fn runner_reports_search_progress_depths() {
+        let cancel = AtomicBool::new(false);
+        let req = MatchRequest {
+            match_id: 1,
+            engine_a: "ember",
+            engine_b: "random",
+            games: 1,
+            start_fen: Board::startpos().to_fen(),
+            budget: MatchBudget::FixedDepth(2),
+            max_plies: 12,
+            seed: 7,
+            delay_ms: 0,
+            pause: Arc::new(AtomicBool::new(false)),
+            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
+        };
+        let seen = std::cell::RefCell::new((0usize, 0u32));
+        let records = run_match(&req, &cancel, |p| {
+            if let MatchProgress::SearchProgress { depth, .. } = p {
+                let mut s = seen.borrow_mut();
+                s.0 += 1;
+                s.1 = s.1.max(depth);
+            }
+        });
+        assert_eq!(records.len(), 1);
+        let (count, max_depth) = *seen.borrow();
+        assert!(count > 0, "per-depth progress must be reported during searches");
+        assert!(max_depth >= 1, "progress must include a completed depth");
     }
 
     #[test]

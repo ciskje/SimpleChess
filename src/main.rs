@@ -428,6 +428,7 @@ fn run_match_cli(args: &[String]) -> i32 {
             println!("game {}: {} (white) vs {} (black)", game_index + 1, white, black);
         }
         MatchProgress::MovePlayed { .. } => {}
+        MatchProgress::SearchProgress { .. } => {}
         MatchProgress::GameEnded { record } => {
             println!(
                 "game {}: {} ({:?}) in {} plies",
