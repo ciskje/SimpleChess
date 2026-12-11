@@ -1139,7 +1139,8 @@ end). Transport controls are Play/Pause/Stop; Pause freezes the runner
 between moves (a search already running finishes its current move first).
 Displayed evaluations always come from one designated engine (the
 analysis engine in human modes; in matches the analysis engine if it is
-in the pair, otherwise the first match engine).
+in the pair, otherwise the first match engine). The evaluation engine is selectable
+in the pinned panel selector (and the Analysis engine menus).
 Types:
 
 ```rust

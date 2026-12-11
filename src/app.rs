@@ -136,6 +136,8 @@ pub struct App {
     /// Designated evaluation engine for matches (fixed at match start):
     /// the analysis engine if it is in the pair, else the first engine.
     match_eval_id: EngineId,
+    /// First engine of the current match pair (stable fallback evaluator).
+    match_engine_a: EngineId,
     press_square: Option<Square>,
     // Menu/dialog state.
     fen_input: String,
@@ -322,6 +324,7 @@ impl App {
             match_white_id: "ember",
             match_black_id: "random",
             match_eval_id: "ember",
+            match_engine_a: "ember",
             press_square: None,
             fen_input: String::new(),
             fen_focus_pending: false,
@@ -1330,14 +1333,8 @@ impl App {
         self.match_seed = seed;
         self.match_white_id = static_engine_id(&self.settings.match_white.clone());
         self.match_black_id = static_engine_id(&self.settings.match_black.clone());
-        let analysis_id = static_engine_id(&self.settings.analysis_engine.clone());
-        self.match_eval_id = if analysis_id == self.match_white_id
-            || analysis_id == self.match_black_id
-        {
-            analysis_id
-        } else {
-            self.match_white_id
-        };
+        self.match_engine_a = self.match_white_id;
+        self.recompute_match_eval_id();
         let pause = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.match_pause = Some(pause.clone());
         let req = crate::r#match::MatchRequest {
@@ -1697,6 +1694,33 @@ impl App {
     /// human modes: always the analysis engine.
     fn is_eval_engine(&self, engine_id: EngineId) -> bool {
         engine_id == static_engine_id(&self.settings.analysis_engine.clone())
+    }
+
+    /// Designated match evaluation engine: the analysis engine when it
+    /// is one of the match pair, otherwise the first match engine.
+    fn recompute_match_eval_id(&mut self) {
+        let analysis_id = static_engine_id(&self.settings.analysis_engine.clone());
+        self.match_eval_id = if analysis_id == self.match_white_id
+            || analysis_id == self.match_black_id
+        {
+            analysis_id
+        } else {
+            self.match_engine_a
+        };
+    }
+
+    /// Persist a changed analysis/evaluation engine and refresh the
+    /// displayed evaluation source (match: re-designate and reset the
+    /// trace; human modes: re-run the position-change searches).
+    fn on_eval_engine_changed(&mut self) {
+        self.save_settings();
+        if self.mode == Mode::EngineMatch {
+            self.recompute_match_eval_id();
+            self.match_eval = None;
+            self.eval_trace.clear();
+        } else {
+            self.after_position_change();
+        }
     }
 
     fn poll_events(&mut self) {
@@ -2308,7 +2332,7 @@ impl App {
                 } else if let Some(rest) = id.strip_prefix("analysis.") {
                     if engines::all_engines().iter().any(|i| i.id == rest) {
                         self.settings.analysis_engine = static_engine_id(rest).to_string();
-                        self.save_settings();
+                        self.on_eval_engine_changed();
                     }
                 } else if let Some(rest) = id.strip_prefix("lang.") {
                     if l10n::CODES.contains(&rest) {
@@ -3374,9 +3398,9 @@ impl eframe::App for App {
                         }
                     });
                 });
-                if self.settings.opponent_engine != engines_before.0
-                    || self.settings.analysis_engine != engines_before.1
-                {
+                if self.settings.analysis_engine != engines_before.1 {
+                    self.on_eval_engine_changed();
+                } else if self.settings.opponent_engine != engines_before.0 {
                     self.save_settings();
                 }
                 ui.menu_button(self.tr("menu.view", &[]), |ui| {
@@ -3540,10 +3564,7 @@ impl eframe::App for App {
                             }
                         });
                     if self.settings.analysis_engine != before {
-                        self.save_settings();
-                        if self.mode == Mode::Analysis && self.settings.analysis_on {
-                            self.send_analysis(false);
-                        }
+                        self.on_eval_engine_changed();
                     }
                 });
             }
@@ -3611,6 +3632,26 @@ impl eframe::App for App {
                 if let Some(text) = self.score_label_text() {
                     ui.label(egui::RichText::new(text).strong().size(14.0));
                 }
+                // Evaluation engine selector (always visible, pinned):
+                // drives the displayed eval in every mode.
+                ui.horizontal(|ui| {
+                    ui.label(self.tr("app.analysis_engine", &[]));
+                    let before = self.settings.analysis_engine.clone();
+                    egui::ComboBox::from_id_salt("pinned_analysis_engine")
+                        .selected_text(engine_name(&before))
+                        .show_ui(ui, |ui| {
+                            for info in engines::all_engines() {
+                                ui.selectable_value(
+                                    &mut self.settings.analysis_engine,
+                                    info.id.to_string(),
+                                    info.name,
+                                );
+                            }
+                        });
+                    if self.settings.analysis_engine != before {
+                        self.on_eval_engine_changed();
+                    }
+                });
                 if let Some(series) = self.pinned_score_chart() {
                     ui.separator();
                     ui.heading(self.tr("app.score_chart", &[]));
@@ -4897,6 +4938,33 @@ mod tests {
         });
         assert_eq!(app.candidates.len(), 1);
         assert_eq!(app.candidates[0].move_uci, "e2e4");
+    }
+
+    #[test]
+    fn eval_engine_selection_drives_designation() {
+        let mut app = App::new_headless();
+        assert!(app.is_eval_engine("ember"), "default analysis engine is ember");
+        assert!(!app.is_eval_engine("argon"));
+        app.settings.analysis_engine = "argon".into();
+        assert!(app.is_eval_engine("argon"));
+        assert!(!app.is_eval_engine("ember"));
+
+        app.set_mode(Mode::EngineMatch);
+        app.match_white_id = "ember";
+        app.match_black_id = "qwen4";
+        app.match_engine_a = "ember";
+        app.settings.analysis_engine = "deepseek".into();
+        app.recompute_match_eval_id();
+        assert_eq!(
+            app.match_eval_id, "ember",
+            "analysis engine outside the pair falls back to the first match engine"
+        );
+        app.settings.analysis_engine = "qwen4".into();
+        app.recompute_match_eval_id();
+        assert_eq!(
+            app.match_eval_id, "qwen4",
+            "analysis engine inside the pair becomes the match evaluator"
+        );
     }
 
     #[test]
