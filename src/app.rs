@@ -662,7 +662,7 @@ impl App {
                 Color::Black => "black".into(),
             },
             level: self.settings.level,
-            flipped: self.settings.flipped,
+            flipped: false,
             opponent_engine: self.settings.opponent_engine.clone(),
             analysis_engine: self.settings.analysis_engine.clone(),
             match_white: self.settings.match_white.clone(),
@@ -749,7 +749,7 @@ impl App {
             }
         };
         self.settings.level = save.level;
-        self.settings.flipped = save.flipped;
+        self.settings.flipped = false;
         self.settings.opponent_engine =
             valid_engine(&save.opponent_engine, &self.settings.opponent_engine.clone());
         self.settings.analysis_engine =
@@ -2067,12 +2067,6 @@ impl App {
             true,
             acc(Code::KeyZ),
         ));
-        let _ = game.append(&MenuItem::with_id(
-            "game.flip",
-            self.tr("app.flip", &[]),
-            true,
-            None,
-        ));
         let _ = game.append(&PredefinedMenuItem::separator());
         let mode_sub = Submenu::new(self.tr("game.mode", &[]), true);
         for (i, (mode, key)) in [
@@ -2230,10 +2224,6 @@ impl App {
                 if !self.fen_focused {
                     self.undo();
                 }
-            }
-            "game.flip" => {
-                self.settings.flipped = !self.settings.flipped;
-                self.save_settings();
             }
             "view.auto_analysis" => {
                 self.settings.analysis_on = !self.settings.analysis_on;
@@ -3022,9 +3012,11 @@ impl App {
     }
 }
 
-fn display_square(col: usize, row: usize, flipped: bool) -> Square {
-    let file = if flipped { 7 - col } else { col } as u8;
-    let rank = if flipped { row } else { 7 - row } as u8;
+/// Standard orientation only: display col 0..8 = files a..h left-to-right,
+/// display row 0..8 = ranks 8..1 top-to-bottom (White at the bottom).
+fn display_square(col: usize, row: usize) -> Square {
+    let file = col as u8;
+    let rank = (7 - row) as u8;
     Square::from_coords(file, rank)
 }
 
@@ -3296,10 +3288,6 @@ impl eframe::App for App {
                     if ui.button(self.tr("app.undo", &[])).clicked() {
                         self.undo();
                     }
-                    if ui.button(self.tr("app.flip", &[])).clicked() {
-                        self.settings.flipped = !self.settings.flipped;
-                        self.save_settings();
-                    }
                     ui.separator();
                     ui.menu_button(self.tr("game.mode", &[]), |ui| {
                         for (mode, key) in [
@@ -3409,11 +3397,6 @@ impl eframe::App for App {
                     .clicked()
                 {
                     self.undo();
-                }
-                let flipped = self.settings.flipped;
-                if ui.button(self.tr("app.flip", &[])).clicked() {
-                    self.settings.flipped = !flipped;
-                    self.save_settings();
                 }
                 if ui
                     .add_enabled(self.can_hint(), egui::Button::new(self.tr("app.hint", &[])))
@@ -3974,7 +3957,6 @@ impl eframe::App for App {
             );
 
             let board_origin = Pos2::new(origin.x + bar_w + gap, origin.y);
-            let flipped = self.settings.flipped;
             let cell = size / 8.0;
             let painter = ui.painter().clone();
 
@@ -3983,7 +3965,7 @@ impl eframe::App for App {
 
             for row in 0..8 {
                 for col in 0..8 {
-                    let sq = display_square(col, row, flipped);
+                    let sq = display_square(col, row);
                     let min = Pos2::new(
                         board_origin.x + col as f32 * cell,
                         board_origin.y + row as f32 * cell,
@@ -4107,9 +4089,8 @@ impl eframe::App for App {
 
             if let Some((from, to)) = arrow_from_to {
                 let square_center = |sq: Square| {
-                    let flipped = self.settings.flipped;
-                    let col = if flipped { 7 - sq.file() as usize } else { sq.file() as usize };
-                    let row = if flipped { sq.rank() as usize } else { 7 - sq.rank() as usize };
+                    let col = sq.file() as usize;
+                    let row = 7 - sq.rank() as usize;
                     Pos2::new(
                         board_origin.x + (col as f32 + 0.5) * cell,
                         board_origin.y + (row as f32 + 0.5) * cell,
@@ -4153,7 +4134,7 @@ impl eframe::App for App {
                         let col = ((pos.x - board_origin.x) / cell).floor() as i32;
                         let row = ((pos.y - board_origin.y) / cell).floor() as i32;
                         if (0..8).contains(&col) && (0..8).contains(&row) {
-                            let sq = display_square(col as usize, row as usize, flipped);
+                            let sq = display_square(col as usize, row as usize);
                             self.handle_board_press(sq);
                             Some(sq)
                         } else {
@@ -4170,7 +4151,7 @@ impl eframe::App for App {
                     let col = ((pos.x - board_origin.x) / cell).floor() as i32;
                     let row = ((pos.y - board_origin.y) / cell).floor() as i32;
                     if (0..8).contains(&col) && (0..8).contains(&row) {
-                        let sq = display_square(col as usize, row as usize, flipped);
+                        let sq = display_square(col as usize, row as usize);
                         self.handle_board_release(sq);
                     } else {
                         self.press_square = None;

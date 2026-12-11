@@ -28,6 +28,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `ui`: board orientation locked to the standard view (White at the
+      bottom, Black at the top, as on a physical board) — Flip board
+      removed from the toolbar, egui menu bar and native macOS Game
+      menu (l10n key removed); rendering/input/arrow mapping is
+      standard-only and a persisted `Flipped=true` is ignored on load
+      (field kept always-false for settings/save-file compatibility) —
+      Verified: `cargo test --release` 116 passed 0 warnings, gate OK,
+      GUI screenshot check: no Flip button, White pieces at the bottom
+      (2026-12-12)
 - [x] `ui`: match transport controls are now Play/Pause/Stop (replacing
       the Start/Stop toggle) — Pause sets a shared flag the runner polls
       between moves (book plies included; a running search finishes its

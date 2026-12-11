@@ -142,6 +142,11 @@ Release notes on GitHub mirror these sections in English.
   move first), Play starts or resumes, Stop cancels and wakes a paused
   runner. Verified: `cargo test --release` 116 passed with 0 warnings
   (new runner pause thread test + GUI controls test), gate OK.
+- Board orientation is locked to the standard view (White at the
+  bottom, Black at the top): the Flip board commands are removed from
+  the toolbar and menus, and a persisted flipped setting is ignored.
+  Verified: `cargo test --release` 116 passed with 0 warnings, GUI
+  screenshot check.
 - The cumulative match score chart is pinned above the panel scroll area
   too (right under the status/score lines, in match mode once a game has
   finished), instead of sitting under the standings inside the scroll —

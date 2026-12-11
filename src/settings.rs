@@ -84,9 +84,9 @@ impl Settings {
         if let Some(v) = get_bool(text, "ShowHints") {
             s.show_hints = v;
         }
-        if let Some(v) = get_bool(text, "Flipped") {
-            s.flipped = v;
-        }
+        // Orientation is locked (White at the bottom, Black at the top):
+        // a persisted Flipped=true from older versions is ignored.
+        s.flipped = false;
         if let Some(v) = get_str(text, "PlayerColor") {
             if ["white", "black", "random"].contains(&v.as_str()) {
                 s.player_color = v;
@@ -233,7 +233,7 @@ mod tests {
         s.opponent_engine = "random".into();
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back.level, 5);
-        assert!(back.flipped);
+        assert!(!back.flipped, "orientation locked: persisted Flipped=true is ignored");
         assert_eq!(back.language, "it");
         assert_eq!(back.opponent_engine, "random");
         assert_eq!(back.match_black, "random");
