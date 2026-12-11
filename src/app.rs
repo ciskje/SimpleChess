@@ -1518,6 +1518,15 @@ impl App {
         })
     }
 
+    /// Cumulative score series for the pinned chart under the eval
+    /// score: match mode only, once at least one game has finished.
+    fn pinned_score_chart(&self) -> Option<crate::r#match::ScoreSeries> {
+        if self.mode != Mode::EngineMatch {
+            return None;
+        }
+        crate::r#match::score_series(&self.match_records)
+    }
+
     fn poll_events(&mut self) {
         loop {
             match self.engine_rx.try_recv() {
@@ -3400,11 +3409,18 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.heading("SimpleChess");
                 ui.label(self.status_text());
-                // Pinned above the scroll area: the score stays visible
-                // even when the rest of the panel (moves list included)
-                // is scrolled down.
+                // Pinned above the scroll area: the eval score stays
+                // visible even when the rest of the panel is scrolled
+                // down, and in match mode the cumulative score chart is
+                // pinned here too — the Moves list remains the
+                // scrollable part below.
                 if let Some(text) = self.score_label_text() {
                     ui.label(egui::RichText::new(text).strong().size(14.0));
+                }
+                if let Some(series) = self.pinned_score_chart() {
+                    ui.separator();
+                    ui.heading(self.tr("app.score_chart", &[]));
+                    self.draw_score_chart(ui, &series);
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(key) = crate::analysis::opening_key(&self.history) {
@@ -3709,11 +3725,6 @@ impl eframe::App for App {
                             s.draws,
                             s.losses
                         ));
-                    }
-                    if let Some(series) = crate::r#match::score_series(&self.match_records) {
-                        ui.separator();
-                        ui.heading(self.tr("app.score_chart", &[]));
-                        self.draw_score_chart(ui, &series);
                     }
                 }
 
@@ -4395,6 +4406,29 @@ mod tests {
         let text = app.score_label_text().expect("candidates present");
         assert!(text.starts_with("+1.50"), "{text}");
         assert!(text.contains('3'), "{text}");
+    }
+
+    #[test]
+    fn pinned_score_chart_only_in_match_mode_with_games() {
+        let mut app = App::new_headless();
+        app.match_records = vec![crate::r#match::GameRecord {
+            game_index: 0,
+            white: "ember",
+            black: "random",
+            result: "1-0",
+            reason: crate::r#match::EndReason::Checkmate,
+            moves_uci: Vec::new(),
+            start_fen: Board::startpos().to_fen(),
+            fault_engine: None,
+            fault_move: None,
+        }];
+        assert_eq!(app.pinned_score_chart(), None, "hidden outside match mode");
+        app.set_mode(Mode::EngineMatch);
+        let series = app
+            .pinned_score_chart()
+            .expect("match mode with a finished game shows the chart");
+        assert_eq!(series.points_a, vec![1.0]);
+        assert_eq!(series.points_b, vec![0.0]);
     }
 
     #[test]
