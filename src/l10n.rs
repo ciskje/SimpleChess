@@ -17,6 +17,13 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Nueva partida",
         ],
         "app.undo" => ["Undo", "Annuler", "Annulla", "Rückgängig", "Deshacer"],
+        "app.flip" => [
+            "Flip board",
+            "Inverser l'échiquier",
+            "Inverti scacchiera",
+            "Brett drehen",
+            "Girar tablero",
+        ],
         "app.turn" => ["Turn", "Trait aux", "Turno", "Zug", "Turno"],
         "app.white" => ["White", "Blancs", "Bianchi", "Weiß", "Blancas"],
         "app.black" => ["Black", "Noirs", "Neri", "Schwarz", "Negras"],
@@ -639,6 +646,7 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
 pub const KEYS: &[&str] = &[
     "app.new_game",
     "app.undo",
+    "app.flip",
     "app.turn",
     "app.white",
     "app.black",

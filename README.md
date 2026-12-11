@@ -11,7 +11,7 @@ in matches — everything runs locally: no external engine, no internet
 ## What it does
 
 - **Play vs engine** — 5 difficulty levels; click/tap or drag to move
-  (mouse and trackpad), promotion picker, undo, FEN load,
+  (mouse and trackpad), promotion picker, undo, board flip, FEN load,
   save/load games (File menu).
 - **Engine vs engine matches** — pick a pair of engines and a length
   (2/4/8/16 games), depth or time budget; colors alternate every game

@@ -970,7 +970,7 @@ Initial window 1150×760. Layout:
 ```text
 ┌──────────────────────────────────────────────────────────────┐
 │ File   Game   View   Help                                    │  menu bar (AGENTS.md §Menus)
-│ [New game ▾ color] [Undo] [Hint]                      │  command bar
+│ [New game ▾ color] [Undo] [Flip] [Hint]                      │  command bar
 │  Mode: ● Against engine ○ Engine vs Engine ○ Analysis ○ Two  │
 │  Difficulty: [Beginner|Easy|Medium|Hard|Advanced]            │
 │  Opponent engine: [Ember ▾]   Analysis engine: [Ember ▾]     │
@@ -1026,8 +1026,9 @@ Initial window 1150×760. Layout:
   moves. Click a highlighted square → move. Click elsewhere →
   deselect. No drag in v1.
 - Promotion: modal popup with 4 buttons `Q R B N`.
-- Orientation: fixed standard view — White at the bottom, Black at the
-  top (no flip; owner rule 2026-12-11).
+- Orientation: the human side at the bottom; *Flip* button swaps. The
+  White/Black engine labels in the match panel follow the board
+  orientation (the top side's label first).
 
 ### 6.2 Evaluation bar
 
@@ -1066,7 +1067,7 @@ Initial window 1150×760. Layout:
 Buttons: *New game* (color menu: White/Black/Random),
 *Undo move* (in VsEngine also undoes the engine's reply, i.e. 2 plies
 — or 1 if the engine has not replied yet),
-*Hint* (forces an Analysis search and draws the arrow on the
+*Flip*, *Hint* (forces an Analysis search and draws the arrow on the
 best move, §7.1).
 
 Difficulty: 5 radio buttons or a 1–5 slider:
@@ -1136,6 +1137,9 @@ White/Black assignment, the standings, and a cumulative score-by-game
 chart (one line per engine, updated live as games end and final at match
 end). Transport controls are Play/Pause/Stop; Pause freezes the runner
 between moves (a search already running finishes its current move first).
+Displayed evaluations always come from one designated engine (the
+analysis engine in human modes; in matches the analysis engine if it is
+in the pair, otherwise the first match engine).
 Types:
 
 ```rust
@@ -1379,7 +1383,7 @@ the next. One milestone = one round of work for the implementing AI.
   invalid FEN → `Err`; `legal_from` of `e2` at startpos = 2 moves.
 - 8×8 rendering, coordinates, letter pieces (§6.1), click→click,
   highlights 1–4, promotion popup, FEN load field.
-- Buttons: New, Undo (FEN stack).
+- Buttons: New, Undo (FEN stack), Flip.
 - Two-players mode working.
 - Manual check: play to checkmate (fool's mate: f3 e5 g4 Qh4#).
 
@@ -1540,7 +1544,7 @@ comment — never silently delete it.
       never a silent discard.
 - [ ] Full game against the engine at all 5 levels (Beginner plays
       badly for real, Advanced at depth 4); starting color chosen,
-      *Undo* correct (also while the engine "thinks": no
+      *Flip* and *Undo* correct (also while the engine "thinks": no
       phantom moves).
 - [ ] Click or drag (mouse and trackpad) a piece → legal moves shown
       on press; promotion popup; check in red; mate/stalemate/draw

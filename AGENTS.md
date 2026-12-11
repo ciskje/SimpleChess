@@ -143,7 +143,7 @@ File:       New game as White (Cmd+N) | New game as Black | New game (random col
                Save game… (Cmd+Shift+S) | Load game… (same Game files dialog)
                Copy FEN | PGN… (Cmd+S, opens the export dialog) | — | Exit (Cmd+Q)
 Game:       Hint (decide key in QUESTIONS.md before shipping — see below)
-            — | Undo move (Cmd+Z) | —
+            — | Undo move (Cmd+Z) | Flip board | —
             Mode ▸  ✓Against engine / Engine vs engine / Analysis / Two players
                                                               (radio, persisted)
             Difficulty ▸ ✓1 Beginner … ✓5 Advanced             (radio, persisted)
@@ -364,7 +364,7 @@ appears in the file):
   `%APPDATA%/SimpleChess/`. File: `settings.json`.
 - Fields (defaults): `Language` (`"auto"`), `Level` (3, clamp 1..5),
   `Mode` (`"engine"|"match"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
-  `ShowHints` (true), `Flipped` (always false; orientation locked), `PlayerColor`
+  `ShowHints` (true), `Flipped` (false), `PlayerColor`
   (`"white"|"black"|"random"`), `OpponentEngine`/`AnalysisEngine`
   (`"ember"`), `MatchWhite`/`MatchBlack` (`"ember"`/`"qwen4"`).
   Engine ids unknown to the registry (engine removed/renamed) →

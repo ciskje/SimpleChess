@@ -133,6 +133,9 @@ pub struct App {
     match_seed: u64,
     match_white_id: EngineId,
     match_black_id: EngineId,
+    /// Designated evaluation engine for matches (fixed at match start):
+    /// the analysis engine if it is in the pair, else the first engine.
+    match_eval_id: EngineId,
     press_square: Option<Square>,
     // Menu/dialog state.
     fen_input: String,
@@ -318,6 +321,7 @@ impl App {
             match_seed: 1,
             match_white_id: "ember",
             match_black_id: "random",
+            match_eval_id: "ember",
             press_square: None,
             fen_input: String::new(),
             fen_focus_pending: false,
@@ -662,7 +666,7 @@ impl App {
                 Color::Black => "black".into(),
             },
             level: self.settings.level,
-            flipped: false,
+            flipped: self.settings.flipped,
             opponent_engine: self.settings.opponent_engine.clone(),
             analysis_engine: self.settings.analysis_engine.clone(),
             match_white: self.settings.match_white.clone(),
@@ -749,7 +753,7 @@ impl App {
             }
         };
         self.settings.level = save.level;
-        self.settings.flipped = false;
+        self.settings.flipped = save.flipped;
         self.settings.opponent_engine =
             valid_engine(&save.opponent_engine, &self.settings.opponent_engine.clone());
         self.settings.analysis_engine =
@@ -1326,6 +1330,14 @@ impl App {
         self.match_seed = seed;
         self.match_white_id = static_engine_id(&self.settings.match_white.clone());
         self.match_black_id = static_engine_id(&self.settings.match_black.clone());
+        let analysis_id = static_engine_id(&self.settings.analysis_engine.clone());
+        self.match_eval_id = if analysis_id == self.match_white_id
+            || analysis_id == self.match_black_id
+        {
+            analysis_id
+        } else {
+            self.match_white_id
+        };
         let pause = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.match_pause = Some(pause.clone());
         let req = crate::r#match::MatchRequest {
@@ -1424,18 +1436,17 @@ impl App {
         }
     }
 
-    /// (White engine name, Black engine name) for the current match game,
-    /// shown prominently in the match panel. `None` outside match mode or
-    /// before any match has started.
-    fn match_color_labels(&self) -> Option<(String, String)> {
-        if self.mode == Mode::EngineMatch && self.match_total > 0 {
-            Some((
-                engine_name(self.match_white_id),
-                engine_name(self.match_black_id),
-            ))
-        } else {
-            None
+    /// [(label key, engine name); 2] for the current match game, ordered
+    /// top-to-bottom as the pieces sit on the board: the top side's
+    /// label first, so the writings flip together with the board.
+    /// `None` outside match mode or before any match has started.
+    fn match_color_labels(&self) -> Option<[(&'static str, String); 2]> {
+        if self.mode != Mode::EngineMatch || self.match_total == 0 {
+            return None;
         }
+        let white = ("app.white", engine_name(self.match_white_id));
+        let black = ("app.black", engine_name(self.match_black_id));
+        Some(if self.settings.flipped { [white, black] } else { [black, white] })
     }
 
     /// Cumulative-points chart under the match standings: one line per
@@ -1682,6 +1693,12 @@ impl App {
         }
     }
 
+    /// The single designated evaluation engine for displayed scores in
+    /// human modes: always the analysis engine.
+    fn is_eval_engine(&self, engine_id: EngineId) -> bool {
+        engine_id == static_engine_id(&self.settings.analysis_engine.clone())
+    }
+
     fn poll_events(&mut self) {
         loop {
             match self.engine_rx.try_recv() {
@@ -1695,10 +1712,14 @@ impl App {
         match ev {
             EngineEvent::Info { request_id, depth, nodes, engine_id, candidates } => {
                 if request_id == self.last_analysis_id || request_id == self.last_opponent_id {
-                    self.candidates = candidates;
-                    self.search_depth = depth;
                     self.thinking_engine = Some(engine_id);
                     self.thinking_nodes = nodes;
+                    // Displayed evaluation comes only from the designated
+                    // eval engine, never from the opponent's search.
+                    if self.is_eval_engine(engine_id) {
+                        self.candidates = candidates;
+                        self.search_depth = depth;
+                    }
                 }
                 if self.hint_pending && request_id == self.last_analysis_id {
                     self.hint_move = self
@@ -1714,20 +1735,24 @@ impl App {
                 }
                 if request_id == self.last_opponent_id && self.opponent_pending {
                     self.opponent_pending = false;
-                    self.candidates = candidates;
-                    self.search_depth = depth;
+                    // Coach scores the move from this search, but the
+                    // displayed evaluation only follows the eval engine.
+                    let after_cands = candidates.clone();
+                    if self.is_eval_engine(engine_id) {
+                        self.candidates = candidates;
+                        self.search_depth = depth;
+                    }
                     crate::log::add(&format!(
                         "engine {} chose {} depth {} score {} fen={}",
                         self.settings.opponent_engine,
                         chosen_uci,
                         depth,
-                        self.candidates
+                        after_cands
                             .first()
                             .map(|c| c.score.format())
                             .unwrap_or_default(),
                         self.board.to_fen(),
                     ));
-                    let after_cands = self.candidates.clone();
                     self.finish_coach_from_candidates(&after_cands);
                     if self.mode == Mode::VsEngine {
                         self.apply_engine_uci(&chosen_uci);
@@ -1737,22 +1762,24 @@ impl App {
                     }
                 } else if request_id == self.last_analysis_id && self.analysis_pending {
                     self.analysis_pending = false;
-                    self.candidates = candidates;
-                    self.search_depth = depth;
+                    let after_cands = candidates.clone();
+                    if self.is_eval_engine(engine_id) {
+                        self.candidates = candidates;
+                        self.search_depth = depth;
+                    }
                     crate::log::add(&format!(
                         "analysis {} depth {} best {} score {}",
                         self.settings.analysis_engine,
                         depth,
-                        self.candidates
+                        after_cands
                             .first()
                             .map(|c| c.move_uci.as_str())
                             .unwrap_or("-"),
-                        self.candidates
+                        after_cands
                             .first()
                             .map(|c| c.score.format())
                             .unwrap_or_default(),
                     ));
-                    let after_cands = self.candidates.clone();
                     self.finish_coach_from_candidates(&after_cands);
                     if self.hint_pending {
                         self.hint_move =
@@ -1864,11 +1891,15 @@ impl App {
                         self.match_white_id
                     });
                     self.thinking_nodes = nodes;
-                    self.match_eval = Some(score);
                     self.book_active = book;
-                    if !book {
-                        self.eval_trace
-                            .push(score.white_value().clamp(-1500, 1500));
+                    // Eval bar/trace follow only the designated match
+                    // evaluation engine, never both engines' scores.
+                    if engine_id == self.match_eval_id {
+                        self.match_eval = Some(score);
+                        if !book {
+                            self.eval_trace
+                                .push(score.white_value().clamp(-1500, 1500));
+                        }
                     }
                     self.thinking_started = Some(Instant::now());
                 }
@@ -2067,6 +2098,12 @@ impl App {
             true,
             acc(Code::KeyZ),
         ));
+        let _ = game.append(&MenuItem::with_id(
+            "game.flip",
+            self.tr("app.flip", &[]),
+            true,
+            None,
+        ));
         let _ = game.append(&PredefinedMenuItem::separator());
         let mode_sub = Submenu::new(self.tr("game.mode", &[]), true);
         for (i, (mode, key)) in [
@@ -2224,6 +2261,10 @@ impl App {
                 if !self.fen_focused {
                     self.undo();
                 }
+            }
+            "game.flip" => {
+                self.settings.flipped = !self.settings.flipped;
+                self.save_settings();
             }
             "view.auto_analysis" => {
                 self.settings.analysis_on = !self.settings.analysis_on;
@@ -3012,11 +3053,9 @@ impl App {
     }
 }
 
-/// Standard orientation only: display col 0..8 = files a..h left-to-right,
-/// display row 0..8 = ranks 8..1 top-to-bottom (White at the bottom).
-fn display_square(col: usize, row: usize) -> Square {
-    let file = col as u8;
-    let rank = (7 - row) as u8;
+fn display_square(col: usize, row: usize, flipped: bool) -> Square {
+    let file = if flipped { 7 - col } else { col } as u8;
+    let rank = if flipped { row } else { 7 - row } as u8;
     Square::from_coords(file, rank)
 }
 
@@ -3288,6 +3327,10 @@ impl eframe::App for App {
                     if ui.button(self.tr("app.undo", &[])).clicked() {
                         self.undo();
                     }
+                    if ui.button(self.tr("app.flip", &[])).clicked() {
+                        self.settings.flipped = !self.settings.flipped;
+                        self.save_settings();
+                    }
                     ui.separator();
                     ui.menu_button(self.tr("game.mode", &[]), |ui| {
                         for (mode, key) in [
@@ -3397,6 +3440,11 @@ impl eframe::App for App {
                     .clicked()
                 {
                     self.undo();
+                }
+                let flipped = self.settings.flipped;
+                if ui.button(self.tr("app.flip", &[])).clicked() {
+                    self.settings.flipped = !flipped;
+                    self.save_settings();
                 }
                 if ui
                     .add_enabled(self.can_hint(), egui::Button::new(self.tr("app.hint", &[])))
@@ -3746,25 +3794,14 @@ impl eframe::App for App {
                         // Who has White/Black in the current game (the
                         // engines swap colors every game; the selectors
                         // below pick the pair, not the per-game assignment).
-                        if let Some((white_name, black_name)) = self.match_color_labels() {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{}: {}",
-                                    self.tr("app.white", &[]),
-                                    white_name
-                                ))
-                                .strong()
-                                .size(16.0),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{}: {}",
-                                    self.tr("app.black", &[]),
-                                    black_name
-                                ))
-                                .strong()
-                                .size(16.0),
-                            );
+                        if let Some(labels) = self.match_color_labels() {
+                            for (key, name) in labels {
+                                ui.label(
+                                    egui::RichText::new(format!("{}: {}", self.tr(key, &[]), name))
+                                        .strong()
+                                        .size(16.0),
+                                );
+                            }
                         }
                     }
                     ui.horizontal(|ui| {
@@ -3945,8 +3982,14 @@ impl eframe::App for App {
             let p_white = self.eval_white_share();
             painter_rect(ui, bar_rect, Color32::from_rgb(25, 25, 25));
             let white_h = size * p_white;
+            // White's segment sits on White's side of the board.
+            let white_y = if self.settings.flipped {
+                origin.y
+            } else {
+                origin.y + size - white_h
+            };
             let white_rect = Rect::from_min_size(
-                Pos2::new(origin.x, origin.y + size - white_h),
+                Pos2::new(origin.x, white_y),
                 Vec2::new(bar_w, white_h),
             );
             painter_rect(ui, white_rect, Color32::WHITE);
@@ -3957,6 +4000,7 @@ impl eframe::App for App {
             );
 
             let board_origin = Pos2::new(origin.x + bar_w + gap, origin.y);
+            let flipped = self.settings.flipped;
             let cell = size / 8.0;
             let painter = ui.painter().clone();
 
@@ -3965,7 +4009,7 @@ impl eframe::App for App {
 
             for row in 0..8 {
                 for col in 0..8 {
-                    let sq = display_square(col, row);
+                    let sq = display_square(col, row, flipped);
                     let min = Pos2::new(
                         board_origin.x + col as f32 * cell,
                         board_origin.y + row as f32 * cell,
@@ -4089,8 +4133,9 @@ impl eframe::App for App {
 
             if let Some((from, to)) = arrow_from_to {
                 let square_center = |sq: Square| {
-                    let col = sq.file() as usize;
-                    let row = 7 - sq.rank() as usize;
+                    let flipped = self.settings.flipped;
+                    let col = if flipped { 7 - sq.file() as usize } else { sq.file() as usize };
+                    let row = if flipped { sq.rank() as usize } else { 7 - sq.rank() as usize };
                     Pos2::new(
                         board_origin.x + (col as f32 + 0.5) * cell,
                         board_origin.y + (row as f32 + 0.5) * cell,
@@ -4134,7 +4179,7 @@ impl eframe::App for App {
                         let col = ((pos.x - board_origin.x) / cell).floor() as i32;
                         let row = ((pos.y - board_origin.y) / cell).floor() as i32;
                         if (0..8).contains(&col) && (0..8).contains(&row) {
-                            let sq = display_square(col as usize, row as usize);
+                            let sq = display_square(col as usize, row as usize, flipped);
                             self.handle_board_press(sq);
                             Some(sq)
                         } else {
@@ -4151,7 +4196,7 @@ impl eframe::App for App {
                     let col = ((pos.x - board_origin.x) / cell).floor() as i32;
                     let row = ((pos.y - board_origin.y) / cell).floor() as i32;
                     if (0..8).contains(&col) && (0..8).contains(&row) {
-                        let sq = display_square(col as usize, row as usize);
+                        let sq = display_square(col as usize, row as usize, flipped);
                         self.handle_board_release(sq);
                     } else {
                         self.press_square = None;
@@ -4455,7 +4500,21 @@ mod tests {
             score: Score::Cp(-300),
             book: false,
         });
-        assert!(app.eval_white_share() < 0.5, "black advantage must shrink it");
+        assert!(
+            app.eval_white_share() > 0.5,
+            "the other engine's score must not move the bar (single eval engine)"
+        );
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 3,
+            uci: "g1f3".into(),
+            engine_id: "ember",
+            nodes: 10,
+            score: Score::Cp(-300),
+            book: false,
+        });
+        assert!(app.eval_white_share() < 0.5, "the eval engine's score moves the bar");
     }
 
     #[test]
@@ -4546,9 +4605,13 @@ mod tests {
             black: "random",
             fen: Board::startpos().to_fen(),
         });
+        // Standard orientation: Black sits on top, so its label comes first.
         assert_eq!(
             app.match_color_labels(),
-            Some(("Ember".to_string(), "Random".to_string()))
+            Some([
+                ("app.black", "Random".to_string()),
+                ("app.white", "Ember".to_string())
+            ])
         );
         app.on_engine_event(EngineEvent::MatchGameStarted {
             match_id: 3,
@@ -4559,8 +4622,20 @@ mod tests {
         });
         assert_eq!(
             app.match_color_labels(),
-            Some(("Random".to_string(), "Ember".to_string())),
+            Some([
+                ("app.black", "Ember".to_string()),
+                ("app.white", "Random".to_string())
+            ]),
             "labels must follow the swapped assignment"
+        );
+        app.settings.flipped = true;
+        assert_eq!(
+            app.match_color_labels(),
+            Some([
+                ("app.white", "Random".to_string()),
+                ("app.black", "Ember".to_string())
+            ]),
+            "flipping the board flips the labels with the pieces"
         );
     }
 
@@ -4692,7 +4767,7 @@ mod tests {
             game_index: 0,
             ply: 2,
             uci: "e7e5".into(),
-            engine_id: "random",
+            engine_id: "ember",
             nodes: 10,
             score: Score::Cp(150),
             book: false,
@@ -4730,6 +4805,40 @@ mod tests {
             !app.match_running && !app.match_paused && !pause.load(Ordering::Relaxed),
             "stop clears the pause flag so the runner can observe cancel"
         );
+    }
+
+    #[test]
+    fn displayed_evaluation_comes_from_eval_engine_only() {
+        let mut app = App::new_headless();
+        app.last_opponent_id = 7;
+        app.last_analysis_id = 9;
+        let cand = |uci: &str, cp: i32| Candidate {
+            rank: 1,
+            score: Score::Cp(cp),
+            depth: 2,
+            move_uci: uci.into(),
+            pv: vec![uci.into()],
+        };
+        app.on_engine_event(EngineEvent::Info {
+            request_id: 7,
+            depth: 2,
+            nodes: 10,
+            engine_id: "random",
+            candidates: vec![cand("a2a3", 500)],
+        });
+        assert!(
+            app.candidates.is_empty(),
+            "opponent progress is not displayed evaluation"
+        );
+        app.on_engine_event(EngineEvent::Info {
+            request_id: 9,
+            depth: 2,
+            nodes: 10,
+            engine_id: "ember",
+            candidates: vec![cand("e2e4", 150)],
+        });
+        assert_eq!(app.candidates.len(), 1);
+        assert_eq!(app.candidates[0].move_uci, "e2e4");
     }
 
     #[test]

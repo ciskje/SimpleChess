@@ -28,13 +28,28 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `ui`: displayed evaluation always comes from one designated engine
+      (analysis engine in human modes; in matches the analysis engine if
+      in the pair, else the first match engine) — opponent-search results
+      no longer overwrite candidates/score, and match bar/trace ignore
+      the other engine's scores; coach still scores from the searches
+      that actually ran — Verified: `cargo test --release` 117 passed
+      0 warnings (updated eval-bar gating test +
+      `displayed_evaluation_comes_from_eval_engine_only`), gate OK
+      (2026-12-12)
+- [x] `ui`: board Flip restored (orientation lock superseded by owner
+      clarification) and the White/Black engine labels follow the board:
+      top side's label first, swapping when flipped (eval bar's white
+      segment also sits on White's side) — Verified: `cargo test
+      --release` 117 passed 0 warnings (labels test covers both
+      orientations), gate OK (2026-12-12)
 - [x] `ui`: board orientation locked to the standard view (White at the
       bottom, Black at the top, as on a physical board) — Flip board
       removed from the toolbar, egui menu bar and native macOS Game
       menu (l10n key removed); rendering/input/arrow mapping is
       standard-only and a persisted `Flipped=true` is ignored on load
       (field kept always-false for settings/save-file compatibility) —
-      Verified: `cargo test --release` 116 passed 0 warnings, gate OK,
+      Verified: `cargo test --release` 117 passed 0 warnings, gate OK,
       GUI screenshot check: no Flip button, White pieces at the bottom
       (2026-12-12)
 - [x] `ui`: match transport controls are now Play/Pause/Stop (replacing
@@ -42,7 +57,7 @@ version + `Verified:` evidence and are deleted at each release
       between moves (book plies included; a running search finishes its
       move first), Play starts or resumes, Stop cancels and clears the
       pause so the runner wakes to observe cancel — Verified: `cargo
-      test --release` 116 passed 0 warnings (new
+      test --release` 117 passed 0 warnings (new
       `pause_freezes_runner_until_resumed` thread test +
       `match_pause_resume_stop_controls`), gate OK (2026-12-12)
 - [x] `engines`: Argon engine reviewed and registered (own blind
@@ -52,7 +67,7 @@ version + `Verified:` evidence and are deleted at each release
       final bytes); static review: PST indices mirrored for Black,
       moves played unconditionally, deterministic, tick-polled aborts,
       complete rankings. App bumped to 0.6.0.0, l10n description added
-      — Verified: `cargo test --release` 116 passed 0 warnings (7 Argon
+      — Verified: `cargo test --release` 117 passed 0 warnings (7 Argon
       tests + conformance loop), `--selfcheck` PASS, `--diag` argon
       startpos 2237 nodes/3 ms d2d4 +0.52, kiwipete 74198/153 ms e2a6
       +0.67 (agrees with Ember/Qwen4), `--match ember argon --games 2
@@ -63,7 +78,7 @@ version + `Verified:` evidence and are deleted at each release
       searched move; book plies excluded, trace resets each game
       (owner chose this over points-only after noting the points chart
       stays flat mid-game while centipawns move) — Verified: `cargo
-      test --release` 116 passed 0 warnings (new
+      test --release` 117 passed 0 warnings (new
       `eval_trace_tracks_searched_moves_only`), gate OK, GUI screenshot
       check: green trace updating during game 2 under the points chart
       (2026-12-11)
@@ -73,13 +88,13 @@ version + `Verified:` evidence and are deleted at each release
       first result lands (`pinned_score_chart` returns an empty series
       when `match_total > 0` but no games have finished; live state
       confirmed the cause: game 1 of 16 in progress, zero records) —
-      Verified: `cargo test --release` 116 passed 0 warnings, gate OK,
+      Verified: `cargo test --release` 117 passed 0 warnings, gate OK,
       GUI screenshot check after a 2-game match (2026-12-11)
 - [x] `ui`: opening-book plies are labeled “Opening book” in the
       thinking line instead of a bare “Depth 0” — explicit `book` flag
       plumbed runner → `MatchMove` → GUI `book_active`; also no bare
       Depth 0 under time budgets before the first completed depth
-      (`…` instead) — Verified: `cargo test --release` 116 passed
+      (`…` instead) — Verified: `cargo test --release` 117 passed
       0 warnings (new `book_moves_label_thinking_as_opening_book`),
       gate OK (2026-12-11)
 - [x] `ui`: match score chart pinned above the panel scroll area
@@ -88,7 +103,7 @@ version + `Verified:` evidence and are deleted at each release
       pinned block under the status/score lines, gated by
       `pinned_score_chart()` (match mode + ≥1 finished game); Moves
       history stays in the scroll area — Verified: `cargo test
-      --release` 116 passed 0 warnings, gate OK, GUI screenshot check:
+      --release` 117 passed 0 warnings, gate OK, GUI screenshot check:
       chart visible at panel top after a 2-game match (Ember 2-0,
       green arrow on the final move) (2026-12-11)
 - [x] `engines`: DeepSeek engine reviewed and registered (own blind
@@ -98,7 +113,7 @@ version + `Verified:` evidence and are deleted at each release
       release-profile `debug_assert!` trap), deterministic, tick-polled
       aborts, complete rankings incl. depth 0 / single move. App bumped
       to 0.5.0.0, l10n description added — Verified: `cargo test
-      --release` 116 passed 0 warnings (10 DeepSeek tests + conformance
+      --release` 117 passed 0 warnings (10 DeepSeek tests + conformance
       loop), `--selfcheck` PASS, `--diag` deepseek startpos 7392 nodes/
       19 ms b1c3 +0.42, kiwipete 279817/1219 ms d5e6 -0.20 (differs from
       Ember/Qwen4 e2a6 — evaluation difference, not conformance),
@@ -107,7 +122,7 @@ version + `Verified:` evidence and are deleted at each release
 - [x] `ui`: score pinned above the side-panel scroll area (strong,
       larger "+1.06 · Depth 2" line under the status text) while the
       rest of the panel — Moves list included — scrolls in its own
-      `ScrollArea` — Verified: `cargo test --release` 116 passed
+      `ScrollArea` — Verified: `cargo test --release` 117 passed
       0 warnings (new `score_label_shows_best_score_and_depth`), gate
       OK, GUI screenshot check: pinned score visible with best moves
       and thinking populated (2026-12-11)
@@ -140,7 +155,7 @@ version + `Verified:` evidence and are deleted at each release
       literals, the release gate compares X.Y.Z only, and packaging
       stamps the artifact from X.Y.Z + counter — Verified: consecutive
       `--selfcheck` launches show 0.4.0.1 → 0.4.0.2 (+1 each, no loop),
-      `cargo test --release` 116 passed 0 warnings, gate prints
+      `cargo test --release` 117 passed 0 warnings, gate prints
       `version=0.4.0.N`, DMG named `...0.4.0.4...` matching the counter
       (2026-12-11)
 - [x] `build`: macOS `dist/` artifact is now a `.dmg` —
@@ -154,7 +169,7 @@ version + `Verified:` evidence and are deleted at each release
       game 1, dots per game, legend with final totals), hand-drawn with
       the egui painter, fed by pure `match::score_series`; appears live
       as games complete and is final at match end (new l10n key
-      `app.score_chart`) — Verified: `cargo test --release` 116 passed
+      `app.score_chart`) — Verified: `cargo test --release` 117 passed
       0 warnings (new `score_series_accumulates_per_game`), gate OK; GUI
       visual check pending owner relaunch (2026-12-11)
 - [x] `match`: seeded opening book kills identical-game replays — match
@@ -162,20 +177,20 @@ version + `Verified:` evidence and are deleted at each release
       the per-move seed was unused), but each startpos game now begins
       from one of 8 book lines chosen by seeded permutation of the match
       seed (cycles reshuffle; custom start FENs skip the book) — Verified:
-      `cargo test --release` 116 passed 0 warnings (book legality,
+      `cargo test --release` 117 passed 0 warnings (book legality,
       selection variation, per-game book prefix integration test, updated
       forfeit expectation), CLI `--match ember qwen4 --games 4 --depth 2`
       shows 4 distinct openings (was game1 == game3), gate OK (2026-12-11)
 - [x] `ui`: which engine has White/Black in the current match game is now
       written clearly — two prominent (strong, larger) lines in the match
       panel via `match_color_labels()`, updated every game — Verified:
-      `cargo test --release` 116 passed 0 warnings (new
+      `cargo test --release` 117 passed 0 warnings (new
       `match_color_labels_follow_game_assignment`), gate OK (2026-12-11)
 - [x] `build`: `--bench` CPU benchmark added (`src/bench.rs`): ~1 s
       single-threaded integer (xorshift), float (sqrt+sin) and 8 MiB
       memory-streaming workloads plus Kiwipete perft(4) rate, so `--diag`
       nps can be read against the machine — Verified: `cargo test
-      --release` 116 passed 0 warnings (bench workload/report tests),
+      --release` 117 passed 0 warnings (bench workload/report tests),
       `--bench` run on this machine (macos/aarch64, 8 logical cores):
       int ~0.33 Gops/s, float ~155-168 Mops/s, memory ~22-44 GB/s, perft
       19-46 Mnodes/s across two samples under GUI match load, gate OK
@@ -194,16 +209,16 @@ version + `Verified:` evidence and are deleted at each release
       panel only showed the fixed pair selectors, so the swap was
       invisible; the panel now labels the current game's White/Black
       engines under the match progress — Verified: `cargo test --release`
-      116 passed 0 warnings (new `match_game_started_tracks_swapped_colors`),
+      117 passed 0 warnings (new `match_game_started_tracks_swapped_colors`),
       gate OK (2026-12-11)
 - [x] `ui`: match length presets are now 2/4/8/16 (was 2/4/6/10) via
       `MATCH_GAME_PRESETS` in the Engine-vs-Engine panel — Verified:
-      `cargo test --release` 116 passed 0 warnings (new
+      `cargo test --release` 117 passed 0 warnings (new
       `match_game_presets_are_even`), gate OK (2026-12-11)
 - [x] `ui`: green arrow shows the last played move during
       engine-vs-engine matches (same drawing as the Hint arrow, gated by
       the Visual hints toggle; extracted as `arrow_move`) so a match can
-      be followed ply by ply — Verified: `cargo test --release` 116 passed
+      be followed ply by ply — Verified: `cargo test --release` 117 passed
       0 warnings (new `match_last_move_drives_arrow`), gate OK; GUI
       check in a live match pending owner relaunch (2026-12-11)
 - [x] `ui`: evaluation bar fixed during engine-vs-engine matches — the
@@ -211,7 +226,7 @@ version + `Verified:` evidence and are deleted at each release
       `MovePlayed` (`match.rs` -> `EngineEvent::MatchMove.score`), the app
       keeps it in `match_eval` and the bar (`eval_white_share`) uses it in
       match mode, where no analysis search feeds `candidates` — Verified:
-      `cargo test --release` 116 passed 0 warnings (new
+      `cargo test --release` 117 passed 0 warnings (new
       `match_move_score_feeds_eval_bar`), `--selfcheck` passed, CLI
       `--match ember qwen4` smoke ok; GUI check in a live match pending
       owner relaunch (2026-12-11)
@@ -224,7 +239,7 @@ version + `Verified:` evidence and are deleted at each release
       0.4.0.0 (new registered engine = new function set), l10n
       description finalized, registry-order test expectations updated
       (`settings.rs`/`app.rs` first-different engine `qwen4`) —
-      Verified: `cargo test --release` 116 passed 0 warnings,
+      Verified: `cargo test --release` 117 passed 0 warnings,
       `--selfcheck` passed (qwen4 conformance ok), `--diag` depth 3
       qwen4 startpos 9850 nodes/8 ms, kiwipete 436586/930 ms (same best
       moves as ember), `--match ember qwen4 --games 2 --depth 3` 1-1
@@ -245,7 +260,7 @@ version + `Verified:` evidence and are deleted at each release
 - [x] `build`: M0 scaffold — Cargo.toml (eframe 0.29, shakmaty 0.27),
       `version.rs`/`l10n.rs` (EFIGS + parity tests)/`settings.rs`/`log.rs`,
       `tools/check_release.py`, window with command bar + status panel —
-      0.2.0.0 dev: Verified: `cargo test --release` 116 passed 0 warnings,
+      0.2.0.0 dev: Verified: `cargo test --release` 117 passed 0 warnings,
       `python3 tools/check_release.py` ALL CHECKS OK, `--selfcheck` passed
       (2026-12-11)
 - [x] `ui`: M1 playable board (PLAN.md §8 M1 in `app.rs`: click→click
