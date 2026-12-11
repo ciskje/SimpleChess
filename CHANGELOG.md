@@ -7,6 +7,12 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Match games presets gain 32 and 64 (2/4/8/16/32/64, both UIs),
+  and the budget-type names are fixed/simplified: the Slint kind
+  combo referenced missing l10n keys and showed raw key text;
+  `app.budget_depth`/`app.budget_time` now exist with short
+  names in all five languages (Depth/Time). Verified: 152 tests
+  (alt target dir), gate OK.
 - Multi-core engines are marked in every UI engine list (owner
   request): `EngineInfo.multicore` (qwen4, spark, orion — verified
   scoped-worker parallel search in code; ember, deepseek, argon

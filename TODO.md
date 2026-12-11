@@ -12,6 +12,16 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: budget type names simplified (owner request) — the
+      Slint kind combo used missing l10n keys
+      (`app.budget_depth`/`app.budget_time` showed raw key text);
+      added with short names in all five languages (Depth/Time,
+      Profondità/Tempo, …) — done: Verified: l10n parity tests +
+      release gate OK (2026-12-12). Applies from the next launch
+- [x] `ui`: match games presets gain 32 and 64 (owner request) —
+      `MATCH_GAME_PRESETS` 2/4/8/16 → 2/4/8/16/32/64 in both UIs
+      — done: Verified: `cargo test --release` (alt target dir)
+      152 passed incl. updated presets assert (2026-12-12)
 - [x] `ui`: mark multi-core engines in UI name lists (owner
       request) — EngineInfo gains `multicore` (qwen4/spark/orion
       verified in code: scoped workers; ember/deepseek/argon/

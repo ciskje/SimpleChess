@@ -185,7 +185,7 @@ impl Drop for App {
 
 /// Preset match lengths in the Engine-vs-Engine panel (all even, so the
 /// two engines get White equally often).
-pub const MATCH_GAME_PRESETS: [u32; 4] = [2, 4, 8, 16];
+pub const MATCH_GAME_PRESETS: [u32; 6] = [2, 4, 8, 16, 32, 64];
 
 /// Preset match budgets in the Engine-vs-Engine panel: depth plies and
 /// time budgets in milliseconds (1s/2s/4s/8s).
@@ -5396,7 +5396,7 @@ mod tests {
 
     #[test]
     fn match_game_presets_are_even() {
-        assert_eq!(MATCH_GAME_PRESETS, [2, 4, 8, 16]);
+        assert_eq!(MATCH_GAME_PRESETS, [2, 4, 8, 16, 32, 64]);
         assert!(
             MATCH_GAME_PRESETS.iter().all(|n| n % 2 == 0),
             "even lengths give each engine White equally often"

@@ -122,6 +122,8 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
         "app.pause" => ["Pause", "Pause", "Pausa", "Pause", "Pausa"],
         "app.games" => ["Games", "Parties", "Partite", "Partien", "Partidas"],
         "app.budget" => ["Budget", "Budget", "Budget", "Budget", "Presupuesto"],
+        "app.budget_depth" => ["Depth", "Profondeur", "Profondità", "Tiefe", "Profundidad"],
+        "app.budget_time" => ["Time", "Temps", "Tempo", "Zeit", "Tiempo"],
         "app.speed" => ["Speed", "Vitesse", "Velocità", "Tempo", "Velocidad"],
         "app.speed_instant" => [
             "Instant",
@@ -691,6 +693,8 @@ pub const KEYS: &[&str] = &[
     "app.pause",
     "app.games",
     "app.budget",
+    "app.budget_depth",
+    "app.budget_time",
     "app.speed",
     "app.speed_instant",
     "app.speed_watch",
