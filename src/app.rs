@@ -169,6 +169,11 @@ impl Drop for App {
 /// two engines get White equally often).
 pub const MATCH_GAME_PRESETS: [u32; 4] = [2, 4, 8, 16];
 
+/// Preset match budgets in the Engine-vs-Engine panel: depth plies and
+/// time budgets in milliseconds (1s/2s/4s/8s).
+pub const MATCH_DEPTH_PRESETS: [u32; 4] = [1, 2, 4, 8];
+pub const MATCH_TIME_PRESETS_MS: [u64; 4] = [1000, 2000, 4000, 8000];
+
 /// (depth, time_ms) per opponent level (§5.2).
 pub fn level_params(level: u8) -> (u32, u64) {
     match level {
@@ -290,8 +295,8 @@ impl App {
             engine_status: String::new(),
             forfeited: None,
             match_games: 2,
-            match_depth: 3,
-            match_time_ms: 500,
+            match_depth: 2,
+            match_time_ms: 1000,
             match_budget_time: false,
             match_delay_ms: 0,
             match_max_plies: 200,
@@ -3639,16 +3644,21 @@ impl eframe::App for App {
                         if ui.button(self.tr("app.speed", &[])).clicked() {
                             // Time budget shares the speed row's label space; values below.
                         }
-                        for d in 1..=4u32 {
+                        for d in MATCH_DEPTH_PRESETS {
                             let mark = if !self.match_budget_time && self.match_depth == d { "✓ " } else { "" };
                             if ui.button(format!("{mark}{d}")).clicked() {
                                 self.match_budget_time = false;
                                 self.match_depth = d;
                             }
                         }
-                        for ms in [250u64, 500, 1000] {
+                        for ms in MATCH_TIME_PRESETS_MS {
                             let mark = if self.match_budget_time && self.match_time_ms == ms { "✓ " } else { "" };
-                            if ui.button(format!("{mark}{ms}ms")).clicked() {
+                            let label = if ms >= 1000 {
+                                format!("{mark}{}s", ms / 1000)
+                            } else {
+                                format!("{mark}{ms}ms")
+                            };
+                            if ui.button(label).clicked() {
                                 self.match_budget_time = true;
                                 self.match_time_ms = ms;
                             }
@@ -4504,6 +4514,21 @@ mod tests {
         assert!(
             MATCH_GAME_PRESETS.contains(&app.match_games),
             "the default match length must be one of the presets"
+        );
+    }
+
+    #[test]
+    fn match_budget_presets_are_powers_of_two() {
+        assert_eq!(MATCH_DEPTH_PRESETS, [1, 2, 4, 8]);
+        assert_eq!(MATCH_TIME_PRESETS_MS, [1000, 2000, 4000, 8000]);
+        let app = App::new_headless();
+        assert!(
+            MATCH_DEPTH_PRESETS.contains(&app.match_depth),
+            "default depth budget must be a preset"
+        );
+        assert!(
+            MATCH_TIME_PRESETS_MS.contains(&app.match_time_ms),
+            "default time budget must be a preset"
         );
     }
 
