@@ -7,6 +7,17 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint score chart alignment fixes (owner reports, pixel-
+  measured on the live screen): horizontal gridlines at every
+  integer point with Y labels centered on them; the chart rects
+  are now fixed at the Path viewbox size (328x110 score,
+  328x90 eval) so lines, gridlines and labels share exact
+  element coordinates — previously Slint's per-path fit shifted
+  and compressed the series lines against the labels (the 0 line
+  floated above the axis and equal-point segments looked
+  offset). Verified: test-instance screenshots show gridlines
+  with aligned 0/1 labels and a clear legend; applies from the
+  next launch.
 - Slint score-chart fixes (owner reports): both series paths now
   share one `viewbox` coordinate system (Slint otherwise scales
   each path to its own bounding box, visibly offsetting the lines

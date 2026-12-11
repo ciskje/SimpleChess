@@ -1534,13 +1534,13 @@ impl UiState {
             .fold(1.0f64, f64::max)
             .ceil() as f32;
         (
-            score_commands(&series.points_a, self.match_total, max_pts, 328.0, 104.0),
-            score_commands(&series.points_b, self.match_total, max_pts, 328.0, 104.0),
+            score_commands(&series.points_a, self.match_total, max_pts, 328.0, 110.0),
+            score_commands(&series.points_b, self.match_total, max_pts, 328.0, 110.0),
         )
     }
 
     fn eval_chart_commands(&self) -> String {
-        eval_commands(&self.eval_trace, 328.0, 84.0)
+        eval_commands(&self.eval_trace, 328.0, 90.0)
     }
 
     fn pick_promotion(&mut self, idx: i32) {
@@ -2464,7 +2464,7 @@ fn score_commands(
     // Y scales to the current max points (egui), X to total games.
     let left = 30.0f32;
     let right = width - 6.0;
-    let top = 26.0f32;
+    let top = 34.0f32;
     let bottom = height - 14.0;
     let total = total_games.max(1) as f32;
     let scale = max_pts.max(1.0);

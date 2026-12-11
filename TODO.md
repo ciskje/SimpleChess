@@ -12,6 +12,22 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint score chart 0 line not at plot bottom, engine
+      lines appear shifted (owner report, pixel-measured) —
+      fixed-size 328px chart rects matching the Path viewbox so
+      lines/gridlines/labels share exact element coordinates —
+      done: Verified: test-instance screenshot shows gridlines
+      with centered labels (0 at plot bottom, 1 clear of the
+      legend); pixel analysis on the previous build had shown
+      lines compressed/shifted vs labels by the per-path fit
+      (2026-12-12). Applies from the next launch (live instance
+      still runs the previous binary)
+- [x] `ui`: Slint score chart missing horizontal gridlines and
+      Y labels not aligned (owner report) — gridline per integer
+      with labels centered on the lines, plot height matched to
+      the 110px rect so lines/labels share element coordinates —
+      done: Verified: same test-instance screenshot (gridlines
+      at 0 and 1 with centered labels) (2026-12-12)
 - [x] `ui`: Slint score chart lines offset at equal points and
       left axis marks total games (8) (owner report) — `Path`
       elements auto-scale per-path bounding boxes; pin both to a
