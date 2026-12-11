@@ -2584,15 +2584,10 @@ fn refresh(ui: &AppWindow, state: &UiState) {
 
     let share = state.eval_white_share().clamp(0.01, 0.99);
     let white_px = (share * 512.0) as f32;
-    // White segment sits on White's side: bottom normally, top when flipped.
-    let (white_h, black_h) = if state.settings.flipped {
-        (512.0 - white_px, white_px)
-    } else {
-        (white_px, 512.0 - white_px)
-    };
+    // Segment heights are color shares; the .slint layout swaps
+    // their order when flipped so white stays on White's side.
     ui.set_eval_white_h(white_px);
-    ui.set_eval_black_h(black_h);
-    let _ = (white_h, black_h);
+    ui.set_eval_black_h(512.0 - white_px);
 
     ui.set_mode(mode_index(state.mode));
     ui.set_level(state.settings.level as i32);

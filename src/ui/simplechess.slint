@@ -480,7 +480,20 @@ export component AppWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    VerticalLayout {
+                    if root.board-flipped: VerticalLayout {
+                        spacing: 0px;
+                        Rectangle {
+                            width: 22px;
+                            height: root.eval-white-h;
+                            background: white;
+                        }
+                        Rectangle {
+                            width: 22px;
+                            height: root.eval-black-h;
+                            background: #191919;
+                        }
+                    }
+                    if !root.board-flipped: VerticalLayout {
                         spacing: 0px;
                         Rectangle {
                             width: 22px;

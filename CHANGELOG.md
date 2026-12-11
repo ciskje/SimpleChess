@@ -7,6 +7,16 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint eval bar with Flip active (owner report, pixel-measured
+  on the live screen): the flipped branch set the black
+  segment's height to the white share, collapsing the bar to
+  ~84px with the white segment stranded at the top. Segment
+  order now swaps with `board-flipped` (white stays on White's
+  side) and heights are always the full color shares.
+  Verified: test-instance pixel measures in both orientations
+  with a queen-up position (flipped: white anchored at board
+  top; default: anchored at board bottom). Applies from the
+  next launch.
 - Slint score chart alignment fixes (owner reports, pixel-
   measured on the live screen): horizontal gridlines at every
   integer point with Y labels centered on them; the chart rects

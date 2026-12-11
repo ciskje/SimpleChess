@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint eval bar broken with Flip active (owner report,
+      pixel-measured) — flipped branch sets black height to the
+      white share so the bar collapses to ~84px with the white
+      segment at top; swap segment order when flipped (white on
+      White's side) with full heights — done: Verified: test
+      instance pixel measures with a queen-up position (+10.88):
+      flipped white run anchored at board top (~460px), default
+      orientation white run anchored at board bottom (~434px)
+      (2026-12-12). Applies from the next launch
 - [x] `ui`: Slint score chart 0 line not at plot bottom, engine
       lines appear shifted (owner report, pixel-measured) —
       fixed-size 328px chart rects matching the Path viewbox so
