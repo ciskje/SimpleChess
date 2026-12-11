@@ -28,6 +28,11 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `ui`: colored transport icons for Play/Pause/Stop (painted shapes:
+      green triangle, amber pause bars, red stop square; gray when
+      disabled; localized hover tooltips; same enable logic as the text
+      buttons they replace) — Verified: `cargo test --release` 117
+      passed 0 warnings, gate OK, GUI screenshot check (2026-12-12)
 - [x] `ui`: displayed evaluation always comes from one designated engine
       (analysis engine in human modes; in matches the analysis engine if
       in the pair, else the first match engine) — opponent-search results

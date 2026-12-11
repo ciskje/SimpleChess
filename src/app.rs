@@ -3891,29 +3891,22 @@ impl eframe::App for App {
                     });
                     ui.horizontal(|ui| {
                         let play_enabled = !self.match_running || self.match_paused;
-                        if ui
-                            .add_enabled(play_enabled, egui::Button::new(self.tr("app.play", &[])))
-                            .clicked()
-                        {
+                        if transport_button(ui, "play", play_enabled, self.tr("app.play", &[])) {
                             if self.match_running {
                                 self.resume_match();
                             } else {
                                 self.start_match();
                             }
                         }
-                        if ui
-                            .add_enabled(
-                                self.match_running && !self.match_paused,
-                                egui::Button::new(self.tr("app.pause", &[])),
-                            )
-                            .clicked()
-                        {
+                        if transport_button(
+                            ui,
+                            "pause",
+                            self.match_running && !self.match_paused,
+                            self.tr("app.pause", &[]),
+                        ) {
                             self.pause_match();
                         }
-                        if ui
-                            .add_enabled(self.match_running, egui::Button::new(self.tr("app.stop_match", &[])))
-                            .clicked()
-                        {
+                        if transport_button(ui, "stop", self.match_running, self.tr("app.stop_match", &[])) {
                             self.stop_match();
                         }
                     });
@@ -4212,6 +4205,71 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
+}
+
+/// Painted transport button (Play/Pause/Stop) with a colored shape:
+/// green triangle, amber pause bars, red square. Disabled buttons are
+/// dimmed gray and never report clicks. `tooltip` is the localized
+/// action label shown on hover.
+fn transport_button(ui: &mut egui::Ui, kind: &str, enabled: bool, tooltip: String) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(36.0, 24.0), egui::Sense::click());
+    let visuals = ui.visuals();
+    let bg = if !enabled {
+        visuals.widgets.inactive.bg_fill
+    } else if resp.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.active.bg_fill
+    };
+    let color = if !enabled {
+        egui::Color32::from_gray(120)
+    } else {
+        match kind {
+            "play" => egui::Color32::from_rgb(50, 190, 85),
+            "pause" => egui::Color32::from_rgb(245, 170, 45),
+            _ => egui::Color32::from_rgb(225, 65, 55),
+        }
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, bg);
+    let c = rect.center();
+    match kind {
+        "play" => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::Pos2::new(c.x - 5.0, c.y - 7.0),
+                    egui::Pos2::new(c.x - 5.0, c.y + 7.0),
+                    egui::Pos2::new(c.x + 8.0, c.y),
+                ],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        "pause" => {
+            for dx in [-6.5f32, 2.0] {
+                painter.rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::Pos2::new(c.x + dx, c.y - 6.5),
+                        egui::Vec2::new(4.5, 13.0),
+                    ),
+                    1.5,
+                    color,
+                );
+            }
+        }
+        _ => {
+            painter.rect_filled(
+                egui::Rect::from_center_size(c, egui::Vec2::new(12.0, 12.0)),
+                2.0,
+                color,
+            );
+        }
+    }
+    let clicked = resp.clicked();
+    if enabled {
+        resp.on_hover_text(tooltip);
+    }
+    enabled && clicked
 }
 
 fn painter_rect(ui: &egui::Ui, rect: Rect, color: Color32) {

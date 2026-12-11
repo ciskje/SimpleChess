@@ -159,6 +159,10 @@ Release notes on GitHub mirror these sections in English.
   side's label first, swapping when flipped — and the eval bar's white
   segment sits on White's side. Verified: `cargo test --release` 117
   passed with 0 warnings (labels test covers both orientations).
+- Play/Pause/Stop are now colored painted icons (green triangle, amber
+  pause bars, red stop square; gray when disabled) with localized
+  tooltips, replacing the text transport buttons. Verified: `cargo
+  test --release` 117 passed with 0 warnings, GUI screenshot check.
 - The cumulative match score chart is pinned above the panel scroll area
   too (right under the status/score lines, in match mode once a game has
   finished), instead of sitting under the standings inside the scroll —
