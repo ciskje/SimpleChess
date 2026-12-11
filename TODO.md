@@ -12,6 +12,20 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `engines`: Orion engine by Orion (`src/engines/orion.rs`, engine
+      v0.1.0) — parallel-root full-window search, material+PST eval.
+      Integrator delivery fixes: root `is_draw()` early-return produced
+      an empty ranking on drawn-but-legal positions (validator fault;
+      now ranks normally, regression test added); `board.pieces()`
+      corrected to the real `board.pieces_iter()` API; single-move
+      play failure degrades to `None`. Registered after spark, l10n
+      row added, app 0.7.0 → 0.8.0 — done: Verified:
+      `cargo test --release` 148 passed 0 warnings (9 Orion tests +
+      conformance loop), `--selfcheck` orion PASS, gate OK, `--diag`
+      orion startpos 5530 nodes/3 ms b1c3 +0.30 / kiwipete 819011/342 ms
+      e2a6 −0.41, `--match orion ember --games 2 --depth 2` → ember
+      2–0 (Orion is weak at short depths; no strength target in spec)
+      (2026-12-11)
 - [x] `engines`: Qwen4 0.2.0 multi-core root search by the Qwen4 author
       (spec §3.11): deterministic parallel split over
       `min(cores, root moves, 16)` scoped workers, full-window root

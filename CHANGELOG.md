@@ -5,7 +5,25 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.7.0.0 in development
+## Unreleased — v0.8.0.0 in development
+
+- Version stamped **0.8.0.0** (was 0.7.0.0): the Orion engine (own
+  blind implementation, engine v0.1.0, by Orion) is registered and
+  selectable everywhere. Design: parallel full-window root search
+  (`std::thread::scope` workers over round-robin root buckets,
+  deterministic merge by side-to-move score then UCI; §3.11-compliant
+  deadline polling and node aggregation), capture/check-evasion
+  quiescence, material + piece-square evaluation. Integrator delivery
+  fixes in the author's file: a root `is_draw()` early return produced
+  an empty ranking on drawn-but-legal positions (validator fault —
+  now ranks normally, regression test added) and `board.pieces()`
+  corrected to the real `board.pieces_iter()` API. Verified:
+  `cargo test --release` 148 passed with 0 warnings (9 Orion tests +
+  conformance loop), `--selfcheck` PASS, gate OK; `--diag` depth 3 —
+  orion startpos 5530 nodes/3 ms (b1c3 +0.30), kiwipete 819011/342 ms
+  (e2a6 −0.41); `--match orion ember --games 2 --depth 2` → ember
+  2–0 (Orion is weak at short depths; the spec sets no strength
+  target beyond conformance).
 
 - Qwen4 engine updated by its author (v0.1.1 → v0.2.0, file not edited
   by the integrator): multi-core root search per ENGINE_SPEC.md §3.11

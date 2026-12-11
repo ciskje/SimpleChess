@@ -247,7 +247,7 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.7.0.0`** (in development, unreleased). Update this line
+- **Current: `0.8.0.0`** (in development, unreleased). Update this line
   in the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
@@ -268,7 +268,9 @@ MandelF lockstep semantics, single environment:
   registration (its own blind implementation, engine v0.1.0);
   0.7.0.0 stamps the Spark engine registration (its own blind
   implementation, engine v0.1.0, parallel multi-core root search over
-  a tapered PeSTO-style evaluation).)
+  a tapered PeSTO-style evaluation); 0.8.0.0 stamps the Orion engine
+  registration (its own blind implementation, engine v0.1.0, parallel
+  full-window root search over material + piece-square evaluation).)
 - **Engine versions are separate**: each registered engine carries its
   own version in `EngineInfo` (e.g. `ember 0.1.0`, `random 0.1.0`) and
   bumps it whenever its playing behavior changes. Changing an engine

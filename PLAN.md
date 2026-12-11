@@ -56,7 +56,7 @@ A desktop app with a single window that, once built (`cargo build`),
 needs nothing else:
 
 - you play a game against the **chosen engine** among those registered
-  (§5.9: Ember, Qwen4, DeepSeek, Argon and Spark — the latter four written
+  (§5.9: Ember, Qwen4, DeepSeek, Argon, Spark and Orion — the latter five written
   blind from `ENGINE_SPEC.md` — and Random today, plus any future
   engine by another AI), with 5 difficulty levels;
 - you can pit **two registered engines** against each other in
@@ -876,6 +876,7 @@ Registered engines in v1 (`src/engines/mod.rs`, order = selector order):
 | `deepseek` | DeepSeek | DeepSeek | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md`: iterative-deepening negamax, quiescence with check evasions, killer/history ordering, own PST + pawn-structure evaluation (passers, rook files, king shield), mate early-exit |
 | `argon` | Argon | Argon | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md`: iterative-deepening PVS negamax, full-window root scores, quiescence with horizon check evasions, killer/history ordering, tapered MG/EG pawn-structure evaluation |
 | `spark` | Spark | Muse Spark | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md` under the same isolation rule: parallel multi-core root search (`std::thread::scope`, one worker per root move, deterministic merge), PVS + LMR + futility/mate-distance pruning, capture/check-evasion quiescence, tapered PeSTO-style MG/EG evaluation with pawn structure, king shelter/storm, outposts and threat terms |
+| `orion` | Orion | Orion | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md` under the same isolation rule: parallel full-window root search (scoped workers over round-robin root buckets, deterministic merge by side-to-move score then UCI), capture/check-evasion quiescence, material + piece-square evaluation |
 | `random` | Random | SimpleChess (dev) | No search: all legal moves at `Cp(0)` shuffled by seed; exists to test matches/CLI fast, excluded from `--diag` |
 
 `qwen4` was previously a baseline **configuration variant**; that
