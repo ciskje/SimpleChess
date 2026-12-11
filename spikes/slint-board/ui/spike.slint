@@ -1,0 +1,112 @@
+import { Button, ComboBox } from "std-widgets.slint";
+
+export struct SquareData {
+    bg: color,
+    img: image,
+    sel: bool,
+}
+
+export component AboutWindow inherits Window {
+    title: "About - SimpleChess Slint spike";
+    width: 380px;
+    height: 190px;
+    in property <string> about-text;
+    callback closed;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Text {
+            text: root.about-text;
+            wrap: word-wrap;
+        }
+        Button {
+            text: "Close";
+            clicked => {
+                root.closed();
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "SimpleChess - Slint spike";
+    width: 920px;
+    height: 660px;
+    in property <[SquareData]> squares;
+    in property <string> status;
+    in property <string> new-game-label;
+    in property <string> engine-label;
+    in property <string> lang-button-label;
+    in property <string> about-label;
+    in property <[string]> engines;
+    in-out property <int> current-engine: 0;
+    callback square-clicked(int);
+    callback new-game();
+    callback engine-changed(int);
+    callback toggle-lang();
+    callback show-about();
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Button {
+                text: root.new-game-label;
+                clicked => {
+                    root.new-game();
+                }
+            }
+            Text {
+                text: root.engine-label;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.engines;
+                current-index <=> root.current-engine;
+                selected => {
+                    root.engine-changed(self.current-index);
+                }
+            }
+            Button {
+                text: root.lang-button-label;
+                clicked => {
+                    root.toggle-lang();
+                }
+            }
+            Button {
+                text: root.about-label;
+                clicked => {
+                    root.show-about();
+                }
+            }
+        }
+        GridLayout {
+            spacing: 0px;
+            for data[idx] in root.squares: Rectangle {
+                width: 64px;
+                height: 64px;
+                background: data.bg;
+                border-width: data.sel ? 3px : 0px;
+                border-color: #2e7d5b;
+                row: idx / 8;
+                col: Math.mod(idx, 8);
+                Image {
+                    source: data.img;
+                    width: 52px;
+                    height: 52px;
+                    x: 6px;
+                    y: 6px;
+                }
+                TouchArea {
+                    clicked => {
+                        root.square-clicked(idx);
+                    }
+                }
+            }
+        }
+        Text {
+            text: root.status;
+        }
+    }
+}

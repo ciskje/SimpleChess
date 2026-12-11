@@ -12,6 +12,17 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [ ] `audit`: Slint spike evaluation (`spikes/slint-board/`, separate
+      crate, main binary untouched) — native-feel widgets (button,
+      combo, dialog window), PNG board with click-to-move via shakmaty
+      legality, EN/IT sample strings; gate: builds/runs on Windows +
+      macOS screenshots for the owner; license decision (GPL/commercial
+      vs MIT) still open before any port. Status 2026-12-11: spike
+      implemented (Slint 1.19, software renderer, `compat-1-18`);
+      Windows build clean (0 warnings) and the window opens/stays up;
+      macOS run + screenshots and the license decision remain
+- [x] `ui`: Iced migration abandoned (owner decision, 2026-12-11) —
+
 - [x] `engines`: Orion engine by Orion (`src/engines/orion.rs`, engine
       v0.1.0) — parallel-root full-window search, material+PST eval.
       Integrator delivery fixes: root `is_draw()` early-return produced

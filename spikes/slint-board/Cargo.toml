@@ -1,0 +1,13 @@
+[package]
+name = "slint-spike"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Pinned by Cargo.lock; renderer choice is part of the spike evaluation.
+slint = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-18"] }
+shakmaty = "0.27"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+slint-build = "1"
