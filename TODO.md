@@ -1,0 +1,164 @@
+# TODO.md — change tracker
+
+Every requested change is classified **first** by scope, then appended
+here before implementing (see `AGENTS.md` §Change workflow).
+
+Scopes: `engine` / `engines` / `match` / `ui` / `menus` / `l10n` / `build` /
+`release` / `audit`.
+
+Row format: `- [ ] \`scope\`: intent — evidence/repro`. Done rows carry
+version + `Verified:` evidence and are deleted at each release
+(history lives in `CHANGELOG.md` and tags).
+
+## Pending
+
+- [ ] `engine`: M4 coach/hanging/openings (PLAN.md §8 M4) — opening names
+      and coach phrases as l10n template keys, never hardcoded strings
+- [ ] `build`: M5 polish + release gate (PLAN.md §8 M5, AGENTS.md §Tests):
+      final checklist in `PLAN.md` §11, airplane-mode run, first tag
+      `simplechess-v0.2.0.0` + artifact in `dist/` (gate script itself
+      already green, see Done)
+
+## Done
+
+- [x] `build`: M0 scaffold — Cargo.toml (eframe 0.29, shakmaty 0.27),
+      `version.rs`/`l10n.rs` (EFIGS + parity tests)/`settings.rs`/`log.rs`,
+      `tools/check_release.py`, window with command bar + status panel —
+      0.2.0.0 dev: Verified: `cargo test --release` 60 passed 0 warnings,
+      `python3 tools/check_release.py` ALL CHECKS OK, `--selfcheck` passed
+      (2026-12-11)
+- [x] `ui`: M1 playable board (PLAN.md §8 M1 in `app.rs`: click→click
+      and drag, highlights, promotion choices, local two-player, undo/flip,
+      language buttons via l10n) — GUI compile-verified; manual click-through
+      still pending on a desktop session (no display in the build agent)
+- [x] `ui`: real menu bar — File/Game/View/Help dropdowns with Mode,
+      Difficulty, Opponent/Analysis engine and Language submenus
+      (checkmarks persisted), working shortcuts (Cmd/Ctrl+N/O/S/Z/Q, F1,
+      Esc), FEN load field, About / Log-diagnostics / PGN-export dialogs
+      (AGENTS.md §Menus) — Verified: menu-action integration tests green
+      (new-as-Black engine reply, FEN load accept/reject, PGN headers),
+      manual menu click-through pending on a desktop session (2026-12-11)
+- [x] `ui`: unified explanatory error dialogs — every user-facing error
+      opens one dialog with title, concrete reason, solution hint and a
+      primary fix action (invalid FEN → Edit FEN focus; same-engine match
+      → one-click Black repair; engine failure → New game reset + Show
+      log), always also logged — Verified: dialog-state tests for all
+      three sites green (2026-12-11)
+- [x] `ui`: same-engine match trap fixed — diagnosed live via state.json/
+      log (both match selectors persisted as `ember`, refusal only in the
+      tiny status bar): settings load now repairs same-vs-same pairs,
+      Start opens an explicit dialog with a one-click repair button,
+      console gained `matchengines`/`startmatch`/`stopmatch` — Verified:
+      settings repair + refusal/repair/start integration tests green
+      (2026-12-11)
+- [x] `engines`: Qwen4 engine deleted and replaced by a blind spec —
+      previous variant-config implementation removed (`qwen4.rs` emptied
+      to a placeholder comment, unregistered in `mod.rs`, preset removed
+      from `engine.rs`); `QWEN4_SPEC.md` now carries the complete
+      assignment contract (allowed API verbatim, behavioral contract,
+      conformance positions) with the fundamental isolation rule: the
+      Qwen4 session must not read any other engine's implementation
+      (files, baseline search/eval, PLAN §5.3–5.5/5.9, or git history).
+      Default match pair is Ember vs Random until delivery — Verified:
+      registry no longer lists qwen4, suite green (2026-12-11)
+- [x] `build`: TCP feedback command port on LAN — GUI launches bind
+      `0.0.0.0:8765` by default (`src/feedback.rs`, line protocol with
+      `SimpleChess> ` prompt, same commands as the stdin console,
+      executed on the UI thread with repaint wakeup); `--port ADDR|off`
+      and `SIMPLECHESS_BIND`/`SIMPLECHESS_PORT` override, localhost-only
+      bind documented — Verified: live smoke against the real GUI
+      (`fen`/`state`/`board`/`eval`/`quit` over TCP, clean exit 0,
+      `state.json` written) and socket unit test on an ephemeral port
+      (2026-12-11)
+- [x] `build`: feedback port for behavior analysis — persistent log file
+      mirror (`SIMPLECHESS_LOG`), atomic `state.json` snapshot of the live
+      game (FEN/mode/candidates/pending/match), stdin `--console` command
+      thread (`state/fen/board/moves/eval/log/new/undo/hint/mode/load/quit`),
+      key events instrumented (startup, moves, engine choices, analysis,
+      match results) — Verified: snapshot/console integration tests green,
+      log file smoke via `--selfcheck` with `SIMPLECHESS_LOG` override
+      (2026-12-11)
+- [x] `ui`: native macOS menu bar via muda — NSApp main menu (app menu
+      with Services/Hide/Quit, File/Game/View/Help, native accelerators
+      shown as ⌘N/⌘O/⌘S/⌘Z/⌘Q/F1, check items rebuilt on state change);
+      egui in-window bar kept only as non-macOS/failure fallback —
+      Verified: builds 0 warnings, native-event mapping test green;
+      visual check on the desktop still pending (2026-12-11)
+- [x] `ui`: File menu save/load for the current game — one Game files
+      dialog (name field + saved-games list with Load/Delete), saves are
+      JSON in `<data-dir>/games/` (start FEN + UCI history + mode/settings,
+      undo stack rebuilt on load), Cmd/Ctrl+Shift+S shortcut, broken
+      files open the error dialog — Verified: save/load round-trip +
+      broken-file test green (2026-12-11)
+- [x] `ui`: game history + live engine thinking in the right panel —
+      SAN move list (two columns, auto-scroll, last move bold) recorded
+      per played move, and a thinking panel (engine name, depth/max,
+      nodes, elapsed, best move+score+PV so far) fed by extended
+      `Info`/`Done` events (nodes + engine id) — Verified: SAN recording
+      and thinking-state tests green (2026-12-11)
+- [x] `audit`: whole-repo audit fixes (2026-12-11) — localhost-default
+      TCP port with line cap/read timeout and synchronous bind errors,
+      stale-match/stale-search invalidation, match-thread panic catch,
+      validator completeness, atomic settings/save writes with overwrite
+      confirm, strict CLI parsing, PGN numbering from loaded FENs,
+      language double-check fix, coach placebo removed, incremental
+      repetition counts, hot-path allocation cuts (diag Kiwipete depth 3
+      90 ms → 61 ms region), dead code deletions (nodes fields, console_tx,
+      passed-pawn/shield branches, blanket dead_code allow), dialogue IO
+      cached instead of per-frame — Verified: 60 tests green, 0 warnings
+- [x] `engine`: illegal engine output forfeits the game, loudly —
+      every search output is validated (legal/duplicate-free ranking,
+      legal PVs, non-empty when moves exist; panics caught), match
+      games end `IllegalMove` with fault engine+move in the record/PGN
+      `[Fault]` header, human games send `EngineFault` and forfeit in
+      the status panel; both open the error dialog naming engine,
+      offending move and reason — Verified: validator tests + faulty/
+      panicking engine forfeit tests + dialog-state tests green
+      (2026-12-11)
+- [x] `ui`: removed the on-board thinking overlay (floating badge +
+      pulsing border) per owner feedback — thinking is now shown only
+      by the spinners in the command/status bars outside the board,
+      the progress cursor, and the side-panel thinking section
+- [x] `ui`: match-mode thinking feedback — owner reported a live match
+      "blocked": diagnosed via TCP port + log (match advancing ~3 s/ply
+      at depth 3, FEN moved m26→m28 in 6 s) but no UI pending flags are
+      ever set in EngineMatch mode, so no spinner/badge/thinking panel
+      appeared. Match events now carry engine id + nodes and drive the
+      same thinking UI (badge, status spinner, panel, per-move log,
+      repaint while running) — Verified: match-event thinking-state
+      test green (2026-12-11)
+- [x] `ui`: trackpad board input fix — owner could not select/move pieces
+      with the trackpad: per-square `interact(Sense::click())` replaced by
+      raw pointer press/release mapped on board geometry (select on press,
+      click→click and drag-release both move) — Verified: press/release
+      integration test (drag e2→e4, click-click Nf3, black drag) green
+      (2026-12-11)
+- [x] `ui`: piece images — 12 embedded PNGs in `assets/pieces/` (256×256,
+      generated by `tools/make_pieces.py` from system chess glyphs),
+      textures via `src/pieces.rs` with letter fallback — Verified: PNG
+      decode/dimension tests green, contact sheet visually audited,
+      `cargo test --release` 60 passed (2026-12-11)
+- [x] `engine`: M2 framework + baseline — trait `ChessEngine`,
+      `AlphaBetaEngine` (negamax + quiescence + PST + iterative deepening),
+      `choose_candidate` policy, perft spots in `--selfcheck` — Verified:
+      mate-in-1/free-queen/promotion tests, perft 20/400/8902 + kiwipete 2039
+      (2026-12-11)
+- [x] `engines`: M2 registry + `ember`/`qwen4`/`random` modules behind the
+      trait, conformance loop over all registered — Verified: registry +
+      conformance tests green; `--diag` depth 3: ember startpos 2877 nodes
+      6 ms, kiwipete 24129 nodes 90 ms; qwen4 startpos 3523 nodes 6 ms,
+      kiwipete 31713 nodes 124 ms (release, 2026-12-11)
+- [x] `ui`: M3 engine thread wired into the window — playing vs the
+      selected engine (levels 1–5, opponent/analysis selectors), live
+      evaluation bar + depth, clickable top-3, Hint arrow, mode/difficulty
+      selectors, Engine-vs-Engine UI panel (selectors, budget, speed,
+      live standings) — Verified: integration tests vs-engine reply +
+      undo-to-start and UI match run green in `cargo test --release`
+      (60 passed, 0 warnings); manual GUI click-through still pending
+      on a desktop session (2026-12-11)
+- [x] `match`: M5 engine-vs-engine core + CLI — `match.rs` runner
+      (adjudication incl. repetition by position key, standings, PGN),
+      `--match` headless; UI match mode still belongs to the M3 row —
+      Verified: `--match ember qwen4 --games 2 --depth 2 --max-plies 60`
+      → two draws at max plies, standings 1–1 pts, PGN headers correct
+      (2026-12-11)

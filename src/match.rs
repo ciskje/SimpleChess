@@ -1,0 +1,649 @@
+//! Engine-vs-engine matches (PLAN.md §6.6): pure synchronous runner
+//! shared by the UI thread, the `--match` CLI and tests. Fairness
+//! invariants (§5.9): identical budgets, alternating colors, fresh
+//! engine instances per game, deterministic seed per move.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::board::{Board, Color};
+use crate::engine::{choose_candidate, EngineId, SearchContext, SearchPurpose, SearchRequest};
+use crate::engines;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchBudget {
+    FixedDepth(u32),
+    FixedTimeMs(u64),
+}
+
+impl MatchBudget {
+    pub fn label(&self) -> String {
+        match self {
+            MatchBudget::FixedDepth(d) => format!("depth {d}"),
+            MatchBudget::FixedTimeMs(ms) => format!("time {ms}ms per move"),
+        }
+    }
+    fn search_params(&self) -> (u32, u64) {
+        match *self {
+            MatchBudget::FixedDepth(d) => (d.max(1), 10_000),
+            MatchBudget::FixedTimeMs(ms) => (64, ms.max(1)),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchRequest {
+    pub match_id: u64,
+    pub engine_a: EngineId,
+    pub engine_b: EngineId,
+    pub games: u32,
+    pub start_fen: String,
+    pub budget: MatchBudget,
+    pub max_plies: u32,
+    pub seed: u64,
+    pub delay_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    Checkmate,
+    Stalemate,
+    DrawByRules,
+    Repetition,
+    MaxPlies,
+    /// A side's engine produced illegal/absent output or panicked:
+    /// that side loses the game by forfeit (see GameRecord fault fields).
+    IllegalMove,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameRecord {
+    pub game_index: u32,
+    pub white: EngineId,
+    pub black: EngineId,
+    pub result: &'static str,
+    pub reason: EndReason,
+    pub moves_uci: Vec<String>,
+    pub start_fen: String,
+    /// Set when reason == IllegalMove: the faulting engine and its
+    /// offending move ("" when it produced no output / panicked).
+    pub fault_engine: Option<EngineId>,
+    pub fault_move: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Standing {
+    pub engine_id: EngineId,
+    pub played: u32,
+    pub wins: u32,
+    pub draws: u32,
+    pub losses: u32,
+    pub points_x2: u32,
+}
+
+pub enum MatchProgress {
+    GameStarted { game_index: u32, white: EngineId, black: EngineId, fen: String },
+    MovePlayed { game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64 },
+    GameEnded { record: GameRecord },
+}
+
+/// Colors for one game: even games engine_a is White, odd games swapped.
+pub fn pair_colors(game_index: u32, a: EngineId, b: EngineId) -> (EngineId, EngineId) {
+    if game_index % 2 == 0 {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+/// Adjudicate a position. `history_fens` includes the current FEN last;
+/// `ply` is the number of plies already played. Kept as the reference
+/// adjudicator (tests); the runner uses the counted variant.
+#[allow(dead_code)]
+pub fn adjudicate(
+    board: &Board,
+    history_fens: &[String],
+    ply: u32,
+    max_plies: u32,
+) -> Option<(&'static str, EndReason)> {
+    let repetitions = history_fens.last().map(|last| {
+        let key = fen_key(last);
+        history_fens.iter().filter(|f| fen_key(f) == key).count() as u32
+    });
+    adjudicate_counted(board, repetitions, ply, max_plies)
+}
+
+/// Same adjudication with a precomputed repetition count for the
+/// current position (the runner maintains counts incrementally, so
+/// checking a position is O(1) instead of rescanning the history).
+fn adjudicate_counted(
+    board: &Board,
+    repetitions: Option<u32>,
+    ply: u32,
+    max_plies: u32,
+) -> Option<(&'static str, EndReason)> {
+    if board.is_checkmate() {
+        // The side to move is mated.
+        return Some((
+            if board.turn() == Color::White { "0-1" } else { "1-0" },
+            EndReason::Checkmate,
+        ));
+    }
+    if board.is_stalemate() {
+        return Some(("1/2-1/2", EndReason::Stalemate));
+    }
+    if board.is_draw() {
+        return Some(("1/2-1/2", EndReason::DrawByRules));
+    }
+    if repetitions.unwrap_or(0) >= 3 {
+        return Some(("1/2-1/2", EndReason::Repetition));
+    }
+    if ply >= max_plies {
+        return Some(("1/2-1/2", EndReason::MaxPlies));
+    }
+    None
+}
+
+fn ensure(map: &mut BTreeMap<EngineId, Standing>, id: EngineId) -> &mut Standing {
+    map.entry(id).or_insert(Standing {
+        engine_id: id,
+        played: 0,
+        wins: 0,
+        draws: 0,
+        losses: 0,
+        points_x2: 0,
+    })
+}
+
+/// Position identity for repetition: board, turn, castling and en
+/// passant fields only — halfmove/fullmove counters must not differ
+/// (the same position reached later always has larger counters).
+fn fen_key(fen: &str) -> String {
+    fen.split_whitespace().take(4).collect::<Vec<_>>().join(" ")
+}
+
+/// Standings sorted by points, then wins, then engine id.
+pub fn standings(games: &[GameRecord]) -> Vec<Standing> {
+    let mut map: BTreeMap<EngineId, Standing> = BTreeMap::new();
+    for g in games {
+        ensure(&mut map, g.white).played += 1;
+        ensure(&mut map, g.black).played += 1;
+        match g.result {
+            "1-0" => {
+                ensure(&mut map, g.white).wins += 1;
+                ensure(&mut map, g.white).points_x2 += 2;
+                ensure(&mut map, g.black).losses += 1;
+            }
+            "0-1" => {
+                ensure(&mut map, g.black).wins += 1;
+                ensure(&mut map, g.black).points_x2 += 2;
+                ensure(&mut map, g.white).losses += 1;
+            }
+            _ => {
+                ensure(&mut map, g.white).draws += 1;
+                ensure(&mut map, g.black).draws += 1;
+                ensure(&mut map, g.white).points_x2 += 1;
+                ensure(&mut map, g.black).points_x2 += 1;
+            }
+        }
+    }
+    // Self-play (a == b) would double-count played; matches always pair
+    // two distinct ids in practice, and counting is per-side here.
+    let mut out: Vec<Standing> = map.into_values().collect();
+    out.sort_by(|x, y| {
+        y.points_x2
+            .cmp(&x.points_x2)
+            .then(y.wins.cmp(&x.wins))
+            .then(x.engine_id.cmp(y.engine_id))
+    });
+    out
+}
+
+fn engine_label(id: EngineId) -> String {
+    match engines::all_engines().into_iter().find(|i| i.id == id) {
+        Some(info) => format!("{} {}", info.id, info.version),
+        None => id.to_string(),
+    }
+}
+
+/// PGN text for a whole match (§6.6 headers, SAN moves when possible).
+pub fn match_pgn(games: &[GameRecord], budget_label: &str, seed: u64) -> String {
+    let mut out = String::new();
+    for g in games {
+        out.push_str("[Event \"SimpleChess engine match\"]\n");
+        out.push_str(&format!("[White \"{}\"]\n", engine_label(g.white)));
+        out.push_str(&format!("[Black \"{}\"]\n", engine_label(g.black)));
+        out.push_str(&format!("[Result \"{}\"]\n", g.result));
+        out.push_str(&format!("[Seed \"{seed}\"]\n"));
+        out.push_str(&format!("[Budget \"{budget_label}\"]\n"));
+        if let Some(engine) = g.fault_engine {
+            let mv = g.fault_move.as_deref().unwrap_or("");
+            out.push_str(&format!("[Fault \"{engine} {mv}\"]\n"));
+        }
+        out.push('\n');
+        let mut board = Board::from_fen(&g.start_fen).unwrap_or_else(|_| Board::startpos());
+        let mut line = String::new();
+        for (i, uci) in g.moves_uci.iter().enumerate() {
+            if i % 2 == 0 {
+                line.push_str(&format!("{}. ", i / 2 + 1));
+            }
+            let san = board
+                .legal_moves()
+                .into_iter()
+                .find(|m| &m.uci == uci)
+                .map(|m| board.san_of(&m))
+                .unwrap_or_else(|| uci.clone());
+            line.push_str(&san);
+            line.push(' ');
+            let _ = board.play_uci(uci);
+        }
+        out.push_str(&format!("{line}{}\n\n", g.result));
+    }
+    out
+}
+
+fn sleep_interruptible(ms: u64, cancel: &AtomicBool) {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < deadline {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Play the whole match synchronously with the registry engines.
+/// Returns completed game records; a game interrupted by cancellation
+/// is discarded (not recorded). Illegal engine output forfeits the game.
+pub fn run_match(
+    req: &MatchRequest,
+    cancel: &AtomicBool,
+    on_progress: impl FnMut(MatchProgress),
+) -> Vec<GameRecord> {
+    run_match_with(req, cancel, on_progress, &|id| engines::create_engine(id))
+}
+
+/// `run_match` with an explicit engine factory (tests inject faulty
+/// engines here; production passes the registry).
+pub fn run_match_with<F>(
+    req: &MatchRequest,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(MatchProgress),
+    factory: &F,
+) -> Vec<GameRecord>
+where
+    F: Fn(EngineId) -> Option<Box<dyn crate::engine::ChessEngine>>,
+{
+    let mut records: Vec<GameRecord> = Vec::new();
+    let (max_depth, time_ms) = req.budget.search_params();
+
+    'games: for game_index in 0..req.games {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let (white_id, black_id) = pair_colors(game_index, req.engine_a, req.engine_b);
+        let (mut engine_white, mut engine_black) = match (
+            factory(white_id),
+            factory(black_id),
+        ) {
+            (Some(w), Some(b)) => (w, b),
+            _ => break 'games,
+        };
+        let mut board = match Board::from_fen(&req.start_fen) {
+            Ok(b) => b,
+            Err(_) => break 'games,
+        };
+        let mut history: Vec<String> = vec![req.start_fen.clone()];
+        let mut position_counts: HashMap<String, u32> = HashMap::new();
+        *position_counts.entry(fen_key(&req.start_fen)).or_insert(0) += 1;
+        let mut moves: Vec<String> = Vec::new();
+        on_progress(MatchProgress::GameStarted {
+            game_index,
+            white: white_id,
+            black: black_id,
+            fen: req.start_fen.clone(),
+        });
+
+        let mut fault: Option<(EngineId, String, String)> = None;
+        let finished: Option<(&'static str, EndReason)> = loop {
+            if cancel.load(Ordering::Relaxed) {
+                break None; // discard this game, stop the match
+            }
+            let ply = moves.len() as u32;
+            let repetitions = history
+                .last()
+                .and_then(|last| position_counts.get(&fen_key(last)).copied())
+                .unwrap_or(0);
+            if let Some(end) = adjudicate_counted(&board, Some(repetitions), ply, req.max_plies) {
+                break Some(end);
+            }
+            let turn = board.turn();
+            let seed = req.seed
+                ^ (game_index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ ply as u64;
+            let sreq = SearchRequest {
+                engine_id: if turn == Color::White { white_id } else { black_id },
+                fen: board.to_fen(),
+                request_id: 0,
+                purpose: SearchPurpose::Match,
+                multipv: 1,
+                max_depth,
+                time_ms,
+                seed,
+            };
+            let deadline = Instant::now() + Duration::from_millis(time_ms);
+            let mut ctx = SearchContext::new(deadline, cancel);
+            let turn_engine = sreq.engine_id;
+            let searched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match turn {
+                Color::White => engine_white.search(&board, &sreq, &mut ctx),
+                Color::Black => engine_black.search(&board, &sreq, &mut ctx),
+            }));
+            let out = match searched {
+                Ok(Some(out)) => out,
+                Ok(None) => {
+                    if !cancel.load(Ordering::Relaxed) {
+                        fault = Some((
+                            turn_engine,
+                            String::new(),
+                            "engine returned no output".into(),
+                        ));
+                    }
+                    break None; // cancelled, or fault handled below
+                }
+                Err(_) => {
+                    fault = Some((
+                        turn_engine,
+                        String::new(),
+                        "engine panicked during search".into(),
+                    ));
+                    break None;
+                }
+            };
+            if let Err((bad_uci, why)) = crate::engine::validate_ranked(&board, &out.ranked) {
+                fault = Some((turn_engine, bad_uci, why));
+                break None;
+            }
+            let idx = choose_candidate(&out.ranked, &sreq.purpose, sreq.seed);
+            let Some(chosen) = out.ranked.get(idx) else {
+                // No legal moves: adjudication at loop top will close it.
+                continue;
+            };
+            let uci = chosen.move_uci.clone();
+            if board.play_uci(&uci).is_err() {
+                // validate_ranked already ran; belt-and-braces forfeit.
+                fault = Some((turn_engine, uci.clone(), "chosen move is illegal".into()));
+                break None;
+            }
+            moves.push(uci.clone());
+            let fen_after = board.to_fen();
+            *position_counts.entry(fen_key(&fen_after)).or_insert(0) += 1;
+            history.push(fen_after.clone());
+            on_progress(MatchProgress::MovePlayed {
+                game_index,
+                ply: moves.len() as u32,
+                uci,
+                engine_id: if turn == Color::White { white_id } else { black_id },
+                nodes: out.nodes,
+            });
+            if req.delay_ms > 0 {
+                sleep_interruptible(req.delay_ms, cancel);
+            }
+        };
+
+        let Some((result, reason)) = finished else {
+            if let Some((fault_engine, fault_move, why)) = fault {
+                crate::log::add(&format!(
+                    "match forfeit game {}: {} fault ({why}) move '{fault_move}'",
+                    game_index + 1,
+                    fault_engine
+                ));
+                let record = GameRecord {
+                    game_index,
+                    white: white_id,
+                    black: black_id,
+                    result: if fault_engine == white_id { "0-1" } else { "1-0" },
+                    reason: EndReason::IllegalMove,
+                    moves_uci: moves,
+                    start_fen: req.start_fen.clone(),
+                    fault_engine: Some(fault_engine),
+                    fault_move: Some(fault_move),
+                };
+                records.push(record.clone());
+                on_progress(MatchProgress::GameEnded { record });
+                continue 'games;
+            }
+            break 'games;
+        };
+        let record = GameRecord {
+            game_index,
+            white: white_id,
+            black: black_id,
+            result,
+            reason,
+            moves_uci: moves,
+            start_fen: req.start_fen.clone(),
+            fault_engine: None,
+            fault_move: None,
+        };
+        records.push(record.clone());
+        on_progress(MatchProgress::GameEnded { record });
+    }
+    records
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(game_index: u32, white: EngineId, black: EngineId, result: &'static str) -> GameRecord {
+        GameRecord {
+            game_index,
+            white,
+            black,
+            result,
+            reason: EndReason::Checkmate,
+            moves_uci: Vec::new(),
+            start_fen: Board::startpos().to_fen(),
+            fault_engine: None,
+            fault_move: None,
+        }
+    }
+
+    #[test]
+    fn pair_colors_alternate() {
+        assert_eq!(pair_colors(0, "ember", "random"), ("ember", "random"));
+        assert_eq!(pair_colors(1, "ember", "random"), ("random", "ember"));
+        assert_eq!(pair_colors(2, "ember", "random"), ("ember", "random"));
+    }
+
+    #[test]
+    fn standings_count_points() {
+        let games = vec![
+            record(0, "ember", "random", "1-0"),
+            record(1, "random", "ember", "1/2-1/2"),
+            record(2, "ember", "random", "0-1"),
+        ];
+        let table = standings(&games);
+        assert_eq!(table.len(), 2);
+        let ember = table.iter().find(|s| s.engine_id == "ember").unwrap();
+        assert_eq!((ember.played, ember.wins, ember.draws, ember.losses, ember.points_x2), (3, 1, 1, 1, 3));
+        // random has more points here? ember: W+D+L = 3 x2-points; random same 3 -> wins tie,
+        // then id order: ember first.
+        assert_eq!(table[0].engine_id, "ember");
+    }
+
+    #[test]
+    fn adjudication_mate_repetition_and_max_plies() {
+        let mut mate = Board::startpos();
+        for u in ["f2f3", "e7e5", "g2g4", "d8h4"] {
+            mate.play_uci(u).unwrap();
+        }
+        let hist = vec![mate.to_fen()];
+        assert_eq!(
+            adjudicate(&mate, &hist, 4, 200),
+            Some(("0-1", EndReason::Checkmate))
+        );
+
+        let start = Board::startpos();
+        let fen = start.to_fen();
+        let hist3 = vec![fen.clone(), fen.clone(), fen.clone()];
+        assert_eq!(
+            adjudicate(&start, &hist3, 0, 200),
+            Some(("1/2-1/2", EndReason::Repetition))
+        );
+        // Same position with different move counters is still a repetition.
+        let base = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -";
+        let hist_counters = vec![
+            format!("{base} 0 1"),
+            format!("{base} 4 9"),
+            format!("{base} 8 13"),
+        ];
+        assert_eq!(
+            adjudicate(&start, &hist_counters, 8, 200),
+            Some(("1/2-1/2", EndReason::Repetition))
+        );
+        assert_eq!(
+            adjudicate(&start, &[fen], 200, 200),
+            Some(("1/2-1/2", EndReason::MaxPlies))
+        );
+    }
+
+    #[test]
+    fn pgn_contains_match_headers() {
+        let mut g = record(0, "ember", "random", "1-0");
+        g.moves_uci = vec!["e2e4".into(), "e7e5".into()];
+        let pgn = match_pgn(&[g], "depth 3", 1);
+        assert!(pgn.contains("[White \"ember 0.1.0\"]"), "{pgn}");
+        assert!(pgn.contains("[Black \"random 0.1.0\"]"), "{pgn}");
+        assert!(pgn.contains("[Seed \"1\"]"));
+        assert!(pgn.contains("[Budget \"depth 3\"]"));
+        assert!(pgn.contains("1. e4 e5 1-0"), "{pgn}");
+    }
+
+    struct IllegalEngine;
+    struct PanicEngine;
+
+    impl crate::engine::ChessEngine for IllegalEngine {
+        fn info(&self) -> crate::engine::EngineInfo {
+            crate::engine::EngineInfo {
+                id: "ember",
+                name: "Illegal",
+                author: "test",
+                version: "0",
+                description_key: "engine.ember.desc",
+            }
+        }
+        fn search(
+            &mut self,
+            _board: &Board,
+            _req: &SearchRequest,
+            _ctx: &mut SearchContext<'_>,
+        ) -> Option<crate::engine::SearchOutput> {
+            Some(crate::engine::SearchOutput {
+                depth: 1,
+                nodes: 1,
+                ranked: vec![crate::engine::Candidate {
+                    rank: 1,
+                    score: crate::engine::Score::Cp(0),
+                    depth: 1,
+                    move_uci: "a1a1".into(),
+                    pv: vec!["a1a1".into()],
+                }],
+            })
+        }
+    }
+
+    impl crate::engine::ChessEngine for PanicEngine {
+        fn info(&self) -> crate::engine::EngineInfo {
+            IllegalEngine.info()
+        }
+        fn search(
+            &mut self,
+            _board: &Board,
+            _req: &SearchRequest,
+            _ctx: &mut SearchContext<'_>,
+        ) -> Option<crate::engine::SearchOutput> {
+            panic!("test engine explodes");
+        }
+    }
+
+    #[test]
+    fn illegal_move_forfeits_the_game() {
+        let cancel = AtomicBool::new(false);
+        let req = MatchRequest {
+            match_id: 9,
+            engine_a: "ember",
+            engine_b: "random",
+            games: 1,
+            start_fen: Board::startpos().to_fen(),
+            budget: MatchBudget::FixedDepth(1),
+            max_plies: 10,
+            seed: 3,
+            delay_ms: 0,
+        };
+        let factory = |id: EngineId| {
+            if id == "ember" {
+                Some(Box::new(IllegalEngine) as Box<dyn crate::engine::ChessEngine>)
+            } else {
+                crate::engines::create_engine(id)
+            }
+        };
+        let records = run_match_with(&req, &cancel, |_| {}, &factory);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].result, "0-1", "White faulted, Black wins");
+        assert_eq!(records[0].reason, EndReason::IllegalMove);
+        assert_eq!(records[0].fault_engine, Some("ember"));
+        assert_eq!(records[0].fault_move.as_deref(), Some("a1a1"));
+        assert!(records[0].moves_uci.is_empty());
+    }
+
+    #[test]
+    fn panicking_engine_forfeits_the_game() {
+        let cancel = AtomicBool::new(false);
+        let req = MatchRequest {
+            match_id: 10,
+            engine_a: "ember",
+            engine_b: "random",
+            games: 1,
+            start_fen: Board::startpos().to_fen(),
+            budget: MatchBudget::FixedDepth(1),
+            max_plies: 10,
+            seed: 3,
+            delay_ms: 0,
+        };
+        let factory = |id: EngineId| {
+            if id == "ember" {
+                Some(Box::new(PanicEngine) as Box<dyn crate::engine::ChessEngine>)
+            } else {
+                crate::engines::create_engine(id)
+            }
+        };
+        let records = run_match_with(&req, &cancel, |_| {}, &factory);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].result, "0-1");
+        assert_eq!(records[0].reason, EndReason::IllegalMove);
+        assert_eq!(records[0].fault_move.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn deterministic_smoke_random_vs_ember() {
+        let cancel = AtomicBool::new(false);
+        let req = MatchRequest {
+            match_id: 1,
+            engine_a: "random",
+            engine_b: "ember",
+            games: 1,
+            start_fen: Board::startpos().to_fen(),
+            budget: MatchBudget::FixedDepth(1),
+            max_plies: 12,
+            seed: 7,
+            delay_ms: 0,
+        };
+        let first = run_match(&req, &cancel, |_| {});
+        let second = run_match(&req, &cancel, |_| {});
+        assert_eq!(first.len(), 1);
+        assert!(first[0].moves_uci.len() <= 12);
+        assert_eq!(first, second, "same seed and depth must replay identically");
+    }
+}

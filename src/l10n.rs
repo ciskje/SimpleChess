@@ -1,0 +1,664 @@
+//! EFIGS UI strings (AGENTS.md §Languages): every user-visible string in
+//! English, Français, Italiano, Deutsch, Español. Table rows are
+//! `[en, fr, it, de, es]`; English is the fallback. Language names in
+//! menus are autonyms and never translated. This table is the ONLY
+//! place in the tree where non-English prose may appear as data.
+
+pub const CODES: [&str; 5] = ["en", "fr", "it", "de", "es"];
+pub const AUTONYMS: [&str; 5] = ["English", "Français", "Italiano", "Deutsch", "Español"];
+
+fn row(key: &str) -> Option<[&'static str; 5]> {
+    Some(match key {
+        "app.new_game" => [
+            "New game",
+            "Nouvelle partie",
+            "Nuova partita",
+            "Neues Spiel",
+            "Nueva partida",
+        ],
+        "app.undo" => ["Undo", "Annuler", "Annulla", "Rückgängig", "Deshacer"],
+        "app.flip" => [
+            "Flip board",
+            "Inverser l'échiquier",
+            "Inverti scacchiera",
+            "Brett drehen",
+            "Girar tablero",
+        ],
+        "app.turn" => ["Turn", "Trait aux", "Turno", "Zug", "Turno"],
+        "app.white" => ["White", "Blancs", "Bianchi", "Weiß", "Blancas"],
+        "app.black" => ["Black", "Noirs", "Neri", "Schwarz", "Negras"],
+        "app.check" => ["Check!", "Échec !", "Scacco!", "Schach!", "¡Jaque!"],
+        "app.checkmate" => [
+            "Checkmate — {0} wins",
+            "Échec et mat — {0} gagne",
+            "Scacco matto — vincono i {0}",
+            "Schachmatt — {0} gewinnt",
+            "Jaque mate — ganan {0}",
+        ],
+        "app.stalemate" => ["Stalemate", "Pat", "Stallo", "Patt", "Ahogado"],
+        "app.draw" => ["Draw", "Nulle", "Patta", "Unentschieden", "Tablas"],
+        "app.engines" => ["Engines", "Moteurs", "Motori", "Engines", "Motores"],
+        "app.engine_ready" => [
+            "Engine ready: {0} {1}",
+            "Moteur prêt : {0} {1}",
+            "Motore pronto: {0} {1}",
+            "Engine bereit: {0} {1}",
+            "Motor listo: {0} {1}",
+        ],
+        "app.language" => ["Language", "Langue", "Lingua", "Sprache", "Lenguaje"],
+        "app.hint_click" => [
+            "Click: select/move",
+            "Cliquer : sélectionner/jouer",
+            "Clic: seleziona/muovi",
+            "Klick: wählen/ziehen",
+            "Clic: seleccionar/mover",
+        ],
+        "app.mode_vs" => [
+            "Against engine",
+            "Contre le moteur",
+            "Contro il motore",
+            "Gegen die Engine",
+            "Contra el motor",
+        ],
+        "app.mode_match" => [
+            "Engine vs engine",
+            "Moteur contre moteur",
+            "Motore vs motore",
+            "Engine gegen Engine",
+            "Motor contra motor",
+        ],
+        "app.mode_analysis" => ["Analysis", "Analyse", "Analisi", "Analyse", "Análisis"],
+        "app.mode_two" => [
+            "Two players",
+            "Deux joueurs",
+            "Due giocatori",
+            "Zwei Spieler",
+            "Dos jugadores",
+        ],
+        "app.difficulty" => [
+            "Difficulty",
+            "Difficulté",
+            "Difficoltà",
+            "Schwierigkeit",
+            "Dificultad",
+        ],
+        "app.level1" => ["Beginner", "Débutant", "Principiante", "Einsteiger", "Principiante"],
+        "app.level2" => ["Easy", "Facile", "Facile", "Leicht", "Fácil"],
+        "app.level3" => ["Medium", "Moyen", "Medio", "Mittel", "Medio"],
+        "app.level4" => ["Hard", "Difficile", "Difficile", "Schwer", "Difícil"],
+        "app.level5" => ["Advanced", "Avancé", "Avanzato", "Fortgeschritten", "Avanzado"],
+        "app.opponent_engine" => [
+            "Opponent engine",
+            "Moteur adverse",
+            "Motore avversario",
+            "Gegner-Engine",
+            "Motor rival",
+        ],
+        "app.analysis_engine" => [
+            "Analysis engine",
+            "Moteur d\"analyse",
+            "Motore di analisi",
+            "Analyse-Engine",
+            "Motor de análisis",
+        ],
+        "app.hint" => ["Hint", "Indice", "Suggerimento", "Tipp", "Sugerencia"],
+        "app.best_moves" => [
+            "Best moves",
+            "Meilleurs coups",
+            "Mosse migliori",
+            "Beste Züge",
+            "Mejores jugadas",
+        ],
+        "app.engine_thinking" => [
+            "Engine thinking — depth {0}…",
+            "Le moteur réfléchit — profondeur {0}…",
+            "Il motore pensa — profondità {0}…",
+            "Engine denkt nach — Tiefe {0}…",
+            "El motor piensa — profundidad {0}…",
+        ],
+        "app.start_match" => [
+            "Start match",
+            "Lancer le match",
+            "Avvia incontro",
+            "Match starten",
+            "Iniciar encuentro",
+        ],
+        "app.stop_match" => ["Stop", "Arrêter", "Ferma", "Stopp", "Detener"],
+        "app.games" => ["Games", "Parties", "Partite", "Partien", "Partidas"],
+        "app.budget" => ["Budget", "Budget", "Budget", "Budget", "Presupuesto"],
+        "app.speed" => ["Speed", "Vitesse", "Velocità", "Tempo", "Velocidad"],
+        "app.speed_instant" => [
+            "Instant",
+            "Instantané",
+            "Istantaneo",
+            "Sofort",
+            "Instantáneo",
+        ],
+        "app.speed_watch" => ["Watch", "Regarder", "Guardare", "Ansehen", "Mirar"],
+        "app.speed_calm" => ["Calm", "Calme", "Calmo", "Ruhig", "Lento"],
+        "app.standings" => [
+            "Standings",
+            "Classement",
+            "Classifica",
+            "Tabelle",
+            "Clasificación",
+        ],
+        "app.match_progress" => [
+            "Game {0} of {1}",
+            "Partie {0} sur {1}",
+            "Partita {0} di {1}",
+            "Partie {0} von {1}",
+            "Partida {0} de {1}",
+        ],
+        "app.error_same_engine" => [
+            "Choose two different engines",
+            "Choisissez deux moteurs différents",
+            "Scegli due motori diversi",
+            "Wähle zwei verschiedene Engines",
+            "Elige dos motores distintos",
+        ],
+        "app.depth_label" => ["Depth", "Profondeur", "Profondità", "Tiefe", "Profundidad"],
+        "menu.file" => ["File", "Fichier", "File", "Datei", "Archivo"],
+        "menu.game" => ["Game", "Partie", "Partita", "Spiel", "Partida"],
+        "menu.view" => ["View", "Affichage", "Visualizza", "Ansicht", "Vista"],
+        "menu.help" => ["Help", "Aide", "Aiuto", "Hilfe", "Ayuda"],
+        "file.new_white" => [
+            "New game as White",
+            "Nouvelle partie (Blancs)",
+            "Nuova partita (Bianchi)",
+            "Neues Spiel (Weiß)",
+            "Nueva partida (Blancas)",
+        ],
+        "file.new_black" => [
+            "New game as Black",
+            "Nouvelle partie (Noirs)",
+            "Nuova partita (Neri)",
+            "Neues Spiel (Schwarz)",
+            "Nueva partida (Negras)",
+        ],
+        "file.new_random" => [
+            "New game (random color)",
+            "Nouvelle partie (couleur aléatoire)",
+            "Nuova partita (colore casuale)",
+            "Neues Spiel (zufällige Farbe)",
+            "Nueva partida (color aleatorio)",
+        ],
+        "file.load_fen" => [
+            "Load position…",
+            "Charger la position…",
+            "Carica posizione…",
+            "Position laden…",
+            "Cargar posición…",
+        ],
+        "file.copy_fen" => [
+            "Copy FEN",
+            "Copier le FEN",
+            "Copia FEN",
+            "FEN kopieren",
+            "Copiar FEN",
+        ],
+        "file.export_pgn" => ["PGN…", "PGN…", "PGN…", "PGN…", "PGN…"],
+        "file.exit" => ["Exit", "Quitter", "Esci", "Beenden", "Salir"],
+        "game.mode" => ["Mode", "Mode", "Modalità", "Modus", "Modo"],
+        "view.auto_analysis" => [
+            "Automatic analysis",
+            "Analyse automatique",
+            "Analisi automatica",
+            "Automatische Analyse",
+            "Análisis automático",
+        ],
+        "view.coach" => ["Coach", "Entraîneur", "Allenatore", "Trainer", "Entrenador"],
+        "view.visual_hints" => [
+            "Visual hints",
+            "Indices visuels",
+            "Suggerimenti visivi",
+            "Visuelle Hinweise",
+            "Sugerencias visuales",
+        ],
+        "help.about" => ["About…", "À propos…", "Informazioni…", "Info…", "Acerca de…"],
+        "help.show_log" => [
+            "Show log / diagnostics…",
+            "Afficher le journal / diagnostics…",
+            "Mostra log / diagnostica…",
+            "Log / Diagnose anzeigen…",
+            "Mostrar registro / diagnóstico…",
+        ],
+        "app.fen_label" => ["Position (FEN)", "Position (FEN)", "Posizione (FEN)", "Position (FEN)", "Posición (FEN)"],
+        "app.load_position" => ["Load", "Charger", "Carica", "Laden", "Cargar"],
+        "app.system_default" => [
+            "System default",
+            "Système (défaut)",
+            "Sistema (predefinito)",
+            "System (Standard)",
+            "Sistema (predeterminado)",
+        ],
+        "dialog.close" => ["Close", "Fermer", "Chiudi", "Schließen", "Cerrar"],
+        "dialog.copy" => ["Copy", "Copier", "Copia", "Kopieren", "Copiar"],
+        "dialog.about_commands" => [
+            "Click a piece, then a highlighted square to move.\nF1: About · Cmd/Ctrl+N: new game · Cmd/Ctrl+Z: undo",
+            "Cliquez une pièce, puis une case surlignée pour jouer.\nF1 : À propos · Cmd/Ctrl+N : nouvelle partie · Cmd/Ctrl+Z : annuler",
+            "Clicca un pezzo, poi una casa evidenziata per muovere.\nF1: Informazioni · Cmd/Ctrl+N: nuova partita · Cmd/Ctrl+Z: annulla",
+            "Klicke eine Figur, dann auf ein markiertes Feld zum Ziehen.\nF1: Info · Cmd/Ctrl+N: neues Spiel · Cmd/Ctrl+Z: rückgängig",
+            "Haz clic en una pieza y luego en una casilla destacada para mover.\nF1: Acerca de · Cmd/Ctrl+N: nueva partida · Cmd/Ctrl+Z: deshacer",
+        ],
+        "app.fix_black_engine" => [
+            "Set Black to {0}",
+            "Définir les Noirs sur {0}",
+            "Imposta il Nero a {0}",
+            "Schwarz auf {0} setzen",
+            "Poner las Negras a {0}",
+        ],
+        "dialog.error_title" => ["Error", "Erreur", "Errore", "Fehler", "Error"],
+        "dialog.focus_fen" => [
+            "Edit FEN",
+            "Modifier le FEN",
+            "Modifica FEN",
+            "FEN bearbeiten",
+            "Editar FEN",
+        ],
+        "error.fen_invalid" => [
+            "Invalid position (FEN)",
+            "Position invalide (FEN)",
+            "Posizione non valida (FEN)",
+            "Ungültige Position (FEN)",
+            "Posición no válida (FEN)",
+        ],
+        "error.fen_hint" => [
+            "Check the FEN text for typos, then load again — or keep playing the current position.",
+            "Vérifiez le texte FEN, puis rechargez — ou continuez la partie en cours.",
+            "Controlla il testo FEN e ricarica, oppure continua la partita attuale.",
+            "Prüfen Sie den FEN-Text und laden Sie erneut — oder spielen Sie die aktuelle Partie weiter.",
+            "Revisa el texto FEN y vuelve a cargarlo, o sigue la partida actual.",
+        ],
+        "error.match_hint" => [
+            "Choose two different engines, one for White and one for Black.",
+            "Choisissez deux moteurs différents, un pour les Blancs et un pour les Noirs.",
+            "Scegli due motori diversi, uno per il Bianco e uno per il Nero.",
+            "Wählen Sie zwei verschiedene Engines, eine für Weiß und eine für Schwarz.",
+            "Elige dos motores distintos, uno para las Blancas y otro para las Negras.",
+        ],
+        "error.engine_failed" => [
+            "Engine error",
+            "Erreur du moteur",
+            "Errore del motore",
+            "Engine-Fehler",
+            "Error del motor",
+        ],
+        "error.engine_hint" => [
+            "The engine could not continue with this position. Reset to the starting position, or open the log for details.",
+            "Le moteur n'a pas pu continuer avec cette position. Réinitialisez la position de départ, ou ouvrez le journal.",
+            "Il motore non ha potuto continuare con questa posizione. Ripristina la posizione iniziale o apri il log.",
+            "Die Engine konnte mit dieser Position nicht fortfahren. Setzen Sie die Ausgangsstellung zurück oder öffnen Sie das Log.",
+            "El motor no pudo continuar con esta posición. Restablece la posición inicial o abre el registro.",
+        ],
+        "app.history" => ["Moves", "Coups joués", "Mosse giocate", "Züge", "Jugadas"],
+        "app.thinking" => [
+            "Engine thinking",
+            "Réflexion du moteur",
+            "Il motore pensa",
+            "Engine denkt nach",
+            "El motor piensa",
+        ],
+        "app.nodes" => ["Nodes", "Nœuds", "Nodi", "Knoten", "Nodos"],
+        "app.elapsed" => ["Elapsed", "Écoulé", "Trascorso", "Vergangen", "Transcurrido"],
+        "app.best_so_far" => [
+            "Best so far",
+            "Meilleur coup actuel",
+            "Migliore attuale",
+            "Bisher beste",
+            "Mejor hasta ahora",
+        ],
+        "app.none" => ["(none)", "(aucun)", "(nessuna)", "(keine)", "(ninguno)"],
+        "menu.save_game" => [
+            "Save game…",
+            "Enregistrer la partie…",
+            "Salva partita…",
+            "Spiel speichern…",
+            "Guardar partida…",
+        ],
+        "menu.load_game" => [
+            "Load game…",
+            "Charger la partie…",
+            "Carica partita…",
+            "Spiel laden…",
+            "Cargar partida…",
+        ],
+        "dialog.game_files" => [
+            "Game files",
+            "Fichiers de partie",
+            "File di partita",
+            "Spieldateien",
+            "Archivos de partida",
+        ],
+        "dialog.save" => ["Save", "Enregistrer", "Salva", "Speichern", "Guardar"],
+        "dialog.delete" => ["Delete", "Supprimer", "Elimina", "Löschen", "Eliminar"],
+        "dialog.file_name" => [
+            "File name",
+            "Nom du fichier",
+            "Nome file",
+            "Dateiname",
+            "Nombre de archivo",
+        ],
+        "error.save_invalid" => [
+            "Invalid saved game",
+            "Partie enregistrée invalide",
+            "Partita salvata non valida",
+            "Ungültiges gespeichertes Spiel",
+            "Partida guardada no válida",
+        ],
+        "error.save_hint" => [
+            "The file may be damaged or from another version. Delete it and save the current game again.",
+            "Le fichier est peut-être endommagé ou d'une autre version. Supprimez-le et enregistrez à nouveau la partie en cours.",
+            "Il file potrebbe essere danneggiato o di un'altra versione. Eliminalo e salva di nuovo la partita attuale.",
+            "Die Datei ist vielleicht beschädigt oder aus einer anderen Version. Löschen Sie sie und speichern Sie das aktuelle Spiel erneut.",
+            "El archivo puede estar dañado o ser de otra versión. Elimínalo y guarda de nuevo la partida actual.",
+        ],
+        "error.save_failed" => [
+            "Could not save game",
+            "Impossible d'enregistrer la partie",
+            "Impossibile salvare la partita",
+            "Spiel konnte nicht gespeichert werden",
+            "No se pudo guardar la partida",
+        ],
+        "error.save_io_hint" => [
+            "Check the available disk space and the data directory permissions, then try again.",
+            "Vérifiez l'espace disque disponible et les permissions du dossier de données, puis réessayez.",
+            "Controlla lo spazio libero su disco e i permessi della cartella dati, poi riprova.",
+            "Prüfen Sie den freien Speicherplatz und die Rechte des Datenverzeichnisses und versuchen Sie es erneut.",
+            "Revisa el espacio libre en disco y los permisos de la carpeta de datos, y vuelve a intentarlo.",
+        ],
+        "error.illegal_move" => [
+            "Illegal move by engine",
+            "Coup illégal du moteur",
+            "Mossa illegale del motore",
+            "Ungültiger Zug der Engine",
+            "Jugada ilegal del motor",
+        ],
+        "error.illegal_move_message" => [
+            "{0} played illegal move '{1}'",
+            "{0} a joué un coup illégal '{1}'",
+            "{0} ha giocato la mossa illegale '{1}'",
+            "{0} spielte den ungültigen Zug '{1}'",
+            "{0} jugó la jugada ilegal '{1}'",
+        ],
+        "error.illegal_hint" => [
+            "The game is lost by forfeit. The details are in the log.",
+            "La partie est perdue par forfait. Les détails sont dans le journal.",
+            "La partita è persa per abbandono. I dettagli sono nel log.",
+            "Die Partie ist durch Aufgabe verloren. Details stehen im Log.",
+            "La partida se pierde por abandono. Los detalles están en el registro.",
+        ],
+        "dialog.overwrite" => [
+            "Overwrite this saved game?",
+            "Écraser cette partie enregistrée ?",
+            "Sovrascrivere questa partita salvata?",
+            "Dieses gespeicherte Spiel überschreiben?",
+            "¿Sobrescribir esta partida guardada?",
+        ],
+        "dialog.overwrite_confirm" => [
+            "Overwrite",
+            "Écraser",
+            "Sovrascrivi",
+            "Überschreiben",
+            "Sobrescribir",
+        ],
+        "error.port_hint" => [
+            "Another SimpleChess window may already be running, or the port is taken. Close the other window or restart with --port off / another port.",
+            "Une autre fenêtre SimpleChess est peut-être déjà ouverte, ou le port est occupé. Fermez l'autre fenêtre ou redémarrez avec --port off / un autre port.",
+            "Un'altra finestra SimpleChess potrebbe essere già aperta, o la porta è occupata. Chiudi l'altra finestra o riavvia con --port off / un'altra porta.",
+            "Ein anderes SimpleChess-Fenster läuft möglicherweise bereits, oder der Port ist belegt. Schließen Sie das andere Fenster oder starten Sie mit --port off / einem anderen Port neu.",
+            "Puede que ya haya otra ventana de SimpleChess abierta, o el puerto está ocupado. Cierra la otra ventana o reinicia con --port off / otro puerto.",
+        ],
+        "engine.ember.desc" => [
+            "Baseline alpha-beta engine (Muse Ember).",
+            "Moteur alpha-beta de base (Muse Ember).",
+            "Motore alpha-beta di base (Muse Ember).",
+            "Basis-Alpha-Beta-Engine (Muse Ember).",
+            "Motor alpha-beta base (Muse Ember).",
+        ],
+        "engine.qwen4.desc" => [
+            "Independent engine by Qwen4 (in development, see QWEN4_SPEC.md).",
+            "Moteur indépendant de Qwen4 (en développement, voir QWEN4_SPEC.md).",
+            "Motore indipendente di Qwen4 (in sviluppo, vedi QWEN4_SPEC.md).",
+            "Unabhängige Engine von Qwen4 (in Entwicklung, siehe QWEN4_SPEC.md).",
+            "Motor independiente de Qwen4 (en desarrollo, ver QWEN4_SPEC.md).",
+        ],
+        "engine.random.desc" => [
+            "Seeded random legal moves, for tests only.",
+            "Coups légaux aléatoires (graine), pour tests uniquement.",
+            "Mosse legali casuali con seed, solo per test.",
+            "Zufällige legale Züge mit Seed, nur für Tests.",
+            "Movimientos legales aleatorios con semilla, solo para pruebas.",
+        ],
+        _ => return None,
+    })
+}
+
+pub const KEYS: &[&str] = &[
+    "app.new_game",
+    "app.undo",
+    "app.flip",
+    "app.turn",
+    "app.white",
+    "app.black",
+    "app.check",
+    "app.checkmate",
+    "app.stalemate",
+    "app.draw",
+    "app.engines",
+    "app.engine_ready",
+    "app.language",
+    "app.hint_click",
+    "app.mode_vs",
+    "app.mode_match",
+    "app.mode_analysis",
+    "app.mode_two",
+    "app.difficulty",
+    "app.level1",
+    "app.level2",
+    "app.level3",
+    "app.level4",
+    "app.level5",
+    "app.opponent_engine",
+    "app.analysis_engine",
+    "app.hint",
+    "app.best_moves",
+    "app.engine_thinking",
+    "app.start_match",
+    "app.stop_match",
+    "app.games",
+    "app.budget",
+    "app.speed",
+    "app.speed_instant",
+    "app.speed_watch",
+    "app.speed_calm",
+    "app.standings",
+    "app.match_progress",
+    "app.error_same_engine",
+    "app.fix_black_engine",
+    "app.depth_label",
+    "menu.file",
+    "menu.game",
+    "menu.view",
+    "menu.help",
+    "file.new_white",
+    "file.new_black",
+    "file.new_random",
+    "file.load_fen",
+    "file.copy_fen",
+    "file.export_pgn",
+    "file.exit",
+    "game.mode",
+    "view.auto_analysis",
+    "view.coach",
+    "view.visual_hints",
+    "help.about",
+    "help.show_log",
+    "app.fen_label",
+    "app.load_position",
+    "app.system_default",
+    "dialog.close",
+    "dialog.copy",
+    "dialog.about_commands",
+    "dialog.error_title",
+    "dialog.focus_fen",
+    "error.fen_invalid",
+    "error.fen_hint",
+    "error.match_hint",
+    "error.engine_failed",
+    "error.engine_hint",
+    "app.history",
+    "app.thinking",
+    "app.nodes",
+    "app.elapsed",
+    "app.best_so_far",
+    "app.none",
+    "menu.save_game",
+    "menu.load_game",
+    "dialog.game_files",
+    "dialog.save",
+    "dialog.delete",
+    "dialog.file_name",
+    "dialog.overwrite",
+    "dialog.overwrite_confirm",
+    "error.save_invalid",
+    "error.save_hint",
+    "error.save_failed",
+    "error.save_io_hint",
+    "error.illegal_move",
+    "error.illegal_move_message",
+    "error.illegal_hint",
+    "error.port_hint",
+    "engine.ember.desc",
+    "engine.qwen4.desc",
+    "engine.random.desc",
+];
+
+/// Resolve `auto`/unknown codes: follow the given system locale when it
+/// is one of the five (`it_IT.UTF-8` → `it`), else English.
+pub fn resolve(code: &str, system_locale: Option<&str>) -> &'static str {
+    let code = code.trim().to_lowercase();
+    if code != "auto" && !code.is_empty() {
+        return CODES.iter().find(|c| **c == code).copied().unwrap_or("en");
+    }
+    if let Some(loc) = system_locale {
+        let prefix: String = loc
+            .trim()
+            .to_lowercase()
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase())
+            .collect();
+        if let Some(found) = CODES.iter().find(|c| **c == prefix) {
+            return found;
+        }
+    }
+    "en"
+}
+
+/// System locale from the environment (`LC_ALL`, `LC_MESSAGES`, `LANG`).
+pub fn system_locale() -> Option<String> {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+        if let Ok(v) = std::env::var(var) {
+            if !v.trim().is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// Translate `key` for `code`, substituting `{0}`, `{1}`… from `args`.
+/// Missing keys fall back to the key text itself; missing translations
+/// (empty cells) fall back to English.
+pub fn tr(code: &str, key: &str, args: &[&str]) -> String {
+    let Some(row) = row(key) else { return key.to_string() };
+    let idx = CODES.iter().position(|c| *c == code).unwrap_or(0);
+    let cell = row[idx];
+    let fmt = if cell.is_empty() { row[0] } else { cell };
+    let mut out = fmt.to_string();
+    for (i, arg) in args.iter().enumerate() {
+        out = out.replace(&format!("{{{i}}}"), arg);
+    }
+    out
+}
+
+/// Test hook: (row count, keys with an incomplete row or bad placeholders).
+pub fn debug_stats() -> (usize, Vec<String>) {
+    let mut bad = Vec::new();
+    for key in KEYS {
+        let Some(r) = row(key) else {
+            bad.push(format!("{key}: missing row"));
+            continue;
+        };
+        if r.iter().any(|c| c.is_empty()) {
+            bad.push(format!("{key}: empty cell"));
+            continue;
+        }
+        let want: Vec<String> = placeholders(r[0]);
+        if r.iter().any(|c| placeholders(c) != want) {
+            bad.push(format!("{key}: placeholder mismatch"));
+        }
+    }
+    (KEYS.len(), bad)
+}
+
+fn placeholders(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'{' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 1 && j < bytes.len() && bytes[j] == b'}' {
+                out.push(s[i..=j].to_string());
+            }
+            i = j;
+        }
+        i += 1;
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_rows_complete_with_matching_placeholders() {
+        let (rows, bad) = debug_stats();
+        assert!(rows >= 10);
+        assert!(bad.is_empty(), "bad l10n rows: {bad:?}");
+        for code in CODES {
+            assert!(!tr(code, "app.new_game", &[]).is_empty());
+        }
+    }
+
+    #[test]
+    fn spots_and_fallbacks() {
+        assert_eq!(tr("fr", "app.turn", &[]), "Trait aux");
+        assert_eq!(tr("it", "app.new_game", &[]), "Nuova partita");
+        assert_eq!(tr("de", "app.check", &[]), "Schach!");
+        assert_eq!(tr("es", "app.undo", &[]), "Deshacer");
+        assert_eq!(tr("en", "no.such.key", &[]), "no.such.key");
+        assert_eq!(
+            tr("it", "app.checkmate", &["Bianchi"]),
+            "Scacco matto — vincono i Bianchi"
+        );
+    }
+
+    #[test]
+    fn resolve_auto_and_unknown() {
+        assert_eq!(resolve("auto", Some("it_IT.UTF-8")), "it");
+        assert_eq!(resolve("auto", Some("fr_FR")), "fr");
+        assert_eq!(resolve("auto", Some("xx_YY")), "en");
+        assert_eq!(resolve("auto", None), "en");
+        assert_eq!(resolve("de", Some("it_IT")), "de");
+        assert_eq!(resolve("xx", None), "en");
+        assert_eq!(resolve("", Some("es_ES")), "es");
+    }
+}

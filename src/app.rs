@@ -1,0 +1,3998 @@
+//! Main window (PLAN.md §6, AGENTS.md §Menus): command bar on top,
+//! evaluation bar + board in the center, status/best-moves panel on
+//! the right, engine status/hint strip at the bottom. The engine runs
+//! on its thread (`engine::run_engine_thread`); this module only sends
+//! `EngineCmd`s and drains `EngineEvent`s every frame.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use eframe::egui;
+use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+
+use crate::board::{Board, Color, Move, PieceKind, Square};
+use crate::engine::{
+    run_engine_thread, Candidate, EngineCmd, EngineEvent, EngineId, SearchPurpose,
+    SearchRequest, Score,
+};
+use crate::engines;
+use crate::l10n;
+use crate::pieces;
+use crate::settings::Settings;
+
+const LIGHT: Color32 = Color32::from_rgb(232, 216, 176);
+const DARK: Color32 = Color32::from_rgb(138, 90, 51);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    VsEngine,
+    EngineMatch,
+    Analysis,
+    TwoPlayers,
+}
+
+/// What the error dialog's primary button does (reason + solution).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ErrorAction {
+    FixMatchEngines,
+    ResetPosition,
+    FocusFen,
+    Dismiss,
+}
+
+/// A user-facing error shown as a dialog: title, concrete reason,
+/// suggested solution hint, and a primary action button.
+#[derive(Clone)]
+struct AppError {
+    title: String,
+    message: String,
+    hint: String,
+    action: ErrorAction,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingKind {
+    Analysis,
+    Opponent,
+}
+
+pub struct App {
+    board: Board,
+    fen_stack: Vec<String>,
+    history: Vec<String>,
+    san_history: Vec<String>,
+    game_start_fullmove: u32,
+    mode: Mode,
+    player_color: Color,
+    selected: Option<Square>,
+    targets: Vec<Move>,
+    pending_promotion: Option<Vec<Move>>,
+    last_move: Option<(Square, Square)>,
+    settings: Settings,
+    lang: String,
+    persist: bool,
+    textures: HashMap<(Color, PieceKind), egui::TextureHandle>,
+    // Engine thread plumbing.
+    engine_tx: Sender<EngineCmd>,
+    engine_rx: Receiver<EngineEvent>,
+    cancel: std::sync::Arc<AtomicBool>,
+    request_counter: u64,
+    match_counter: u64,
+    last_analysis_id: u64,
+    last_opponent_id: u64,
+    analysis_pending: bool,
+    opponent_pending: bool,
+    hint_pending: bool,
+    hint_move: Option<String>,
+    candidates: Vec<Candidate>,
+    search_depth: u32,
+    thinking_engine: Option<EngineId>,
+    thinking_nodes: u64,
+    thinking_max_depth: u32,
+    thinking_started: Option<Instant>,
+    engine_status: String,
+    /// Set when the opponent engine faults (illegal output): the game
+    /// is lost by forfeit and this message stays in the status text.
+    forfeited: Option<String>,
+    // Match mode state (in-memory only; engine ids persist in settings).
+    match_games: u32,
+    match_depth: u32,
+    match_time_ms: u64,
+    match_budget_time: bool,
+    match_delay_ms: u64,
+    match_max_plies: u32,
+    match_records: Vec<crate::r#match::GameRecord>,
+    match_running: bool,
+    match_current: u32,
+    match_total: u32,
+    match_seed: u64,
+    match_white_id: EngineId,
+    match_black_id: EngineId,
+    press_square: Option<Square>,
+    // Menu/dialog state.
+    fen_input: String,
+    fen_focus_pending: bool,
+    fen_focused: bool,
+    game_start_fen: String,
+    show_about: bool,
+    show_log: bool,
+    show_export: bool,
+    show_game_files: bool,
+    game_file_name: String,
+    pending_overwrite: Option<String>,
+    error_dialog: Option<AppError>,
+    // Native macOS menu bar (muda/NSMenu); the Menu handle must stay
+    // alive in the App or AppKit is left with a dangling menu.
+    #[cfg(target_os = "macos")]
+    native_menu: Option<muda::Menu>,
+    #[cfg(target_os = "macos")]
+    native_menu_rx: Option<std::sync::mpsc::Receiver<muda::MenuEvent>>,
+    #[cfg(target_os = "macos")]
+    native_menu_sig_stored: String,
+    // Feedback port: stdin console + TCP commands feed one channel;
+    // the state.json snapshot file is written from the UI thread.
+    console_rx: Option<std::sync::mpsc::Receiver<crate::feedback::ConsoleMsg>>,
+    snapshot_sig_stored: String,
+    latest_analysis_id: std::sync::Arc<AtomicU64>,
+    latest_opponent_id: std::sync::Arc<AtomicU64>,
+    last_snapshot_check: Option<Instant>,
+    game_files_cache: Vec<(String, String, usize)>,
+    export_text_cache: String,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let _ = self.engine_tx.send(EngineCmd::Quit);
+    }
+}
+
+/// (depth, time_ms) per opponent level (§5.2).
+pub fn level_params(level: u8) -> (u32, u64) {
+    match level {
+        1 => (1, 100),
+        2 => (2, 250),
+        3 => (3, 600),
+        4 => (3, 800),
+        _ => (4, 1500),
+    }
+}
+
+fn static_engine_id(id: &str) -> EngineId {
+    engines::all_engines()
+        .into_iter()
+        .find(|i| i.id == id)
+        .map(|i| i.id)
+        .unwrap_or(engines::DEFAULT_ENGINE)
+}
+
+fn engine_name(id: &str) -> String {
+    engines::all_engines()
+        .into_iter()
+        .find(|i| i.id == id)
+        .map(|i| i.name.to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
+impl App {
+    pub fn new_with_console(
+        cc: &eframe::CreationContext<'_>,
+        console: bool,
+        port_override: Option<String>,
+    ) -> Self {
+        Self::init(Settings::load(), true, Some(cc.egui_ctx.clone()), console, port_override)
+    }
+
+    #[cfg(test)]
+    fn new_headless() -> Self {
+        Self::init(Settings::default(), false, None, false, None)
+    }
+
+    fn init(
+        settings: Settings,
+        persist: bool,
+        egui_ctx: Option<egui::Context>,
+        console_arg: bool,
+        port_override: Option<String>,
+    ) -> Self {
+        let lang =
+            l10n::resolve(&settings.language, l10n::system_locale().as_deref()).to_string();
+        let mode = match settings.mode.as_str() {
+            "match" => Mode::EngineMatch,
+            "analysis" => Mode::Analysis,
+            "two" => Mode::TwoPlayers,
+            _ => Mode::VsEngine,
+        };
+        let player_color = if settings.player_color == "black" {
+            Color::Black
+        } else {
+            Color::White
+        };
+        let (engine_tx, cmd_rx) = channel::<EngineCmd>();
+        let (event_tx, engine_rx) = channel::<EngineEvent>();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let thread_cancel = cancel.clone();
+        let latest_analysis_id = std::sync::Arc::new(AtomicU64::new(0));
+        let latest_opponent_id = std::sync::Arc::new(AtomicU64::new(0));
+        let thread_latest_a = latest_analysis_id.clone();
+        let thread_latest_o = latest_opponent_id.clone();
+        std::thread::spawn(move || {
+            run_engine_thread(cmd_rx, event_tx, thread_cancel, thread_latest_a, thread_latest_o)
+        });
+        let mut app = App {
+            board: Board::startpos(),
+            fen_stack: Vec::new(),
+            history: Vec::new(),
+            san_history: Vec::new(),
+            game_start_fullmove: 1,
+            mode,
+            player_color,
+            selected: None,
+            targets: Vec::new(),
+            pending_promotion: None,
+            last_move: None,
+            settings,
+            lang,
+            persist,
+            textures: HashMap::new(),
+            engine_tx,
+            engine_rx,
+            cancel,
+            request_counter: 0,
+            match_counter: 0,
+            last_analysis_id: 0,
+            last_opponent_id: 0,
+            analysis_pending: false,
+            opponent_pending: false,
+            hint_pending: false,
+            hint_move: None,
+            candidates: Vec::new(),
+            search_depth: 0,
+            thinking_engine: None,
+            thinking_nodes: 0,
+            thinking_max_depth: 0,
+            thinking_started: None,
+            engine_status: String::new(),
+            forfeited: None,
+            match_games: 2,
+            match_depth: 3,
+            match_time_ms: 500,
+            match_budget_time: false,
+            match_delay_ms: 0,
+            match_max_plies: 200,
+            match_records: Vec::new(),
+            match_running: false,
+            match_current: 0,
+            match_total: 0,
+            match_seed: 1,
+            match_white_id: "ember",
+            match_black_id: "random",
+            press_square: None,
+            fen_input: String::new(),
+            fen_focus_pending: false,
+            fen_focused: false,
+            game_start_fen: Board::startpos().to_fen(),
+            show_about: false,
+            show_log: false,
+            show_export: false,
+            show_game_files: false,
+            game_file_name: String::new(),
+            pending_overwrite: None,
+            error_dialog: None,
+            #[cfg(target_os = "macos")]
+            native_menu: None,
+            #[cfg(target_os = "macos")]
+            native_menu_rx: None,
+            #[cfg(target_os = "macos")]
+            native_menu_sig_stored: String::new(),
+            console_rx: None,
+            snapshot_sig_stored: String::new(),
+            latest_analysis_id,
+            latest_opponent_id,
+            last_snapshot_check: None,
+            game_files_cache: Vec::new(),
+            export_text_cache: String::new(),
+        };
+        if let Some(ctx) = &egui_ctx {
+            app.setup_native_menu_handler(ctx);
+            app.rebuild_native_menu();
+        }
+        let mut port_bind_error: Option<String> = None;
+        let console_enabled = console_arg
+            || std::env::var("SIMPLECHESS_CONSOLE").map(|v| v == "1").unwrap_or(false);
+        let port_spec = if egui_ctx.is_some() {
+            Self::resolve_port_spec(port_override)
+        } else {
+            None
+        };
+        if console_enabled || port_spec.is_some() {
+            let (tx, rx) = std::sync::mpsc::channel::<crate::feedback::ConsoleMsg>();
+            app.console_rx = Some(rx);
+            if console_enabled {
+                Self::spawn_stdin_console(tx.clone());
+                println!("SimpleChess console ready. Type 'help'.");
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+            }
+            if let Some(spec) = port_spec {
+                // Bind synchronously: a port clash (second instance) must
+                // be visible, not just a line in the log file.
+                match crate::feedback::bind_server(&spec) {
+                    Ok((listener, addr)) => {
+                        crate::log::add(&format!("feedback port listening on {addr}"));
+                        crate::feedback::spawn_with_listener(
+                            listener,
+                            tx,
+                            egui_ctx.clone(),
+                        );
+                    }
+                    Err(e) => {
+                        crate::log::add(&format!("feedback port bind {spec} failed: {e}"));
+                        port_bind_error = Some(format!(
+                            "Feedback port {spec} unavailable: {e}"
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(err) = port_bind_error {
+            app.show_error(
+                app.tr("dialog.error_title", &[]),
+                err,
+                app.tr("error.port_hint", &[]),
+                ErrorAction::Dismiss,
+            );
+        }
+        crate::log::add(&format!(
+            "startup v{} mode={:?} lang={} opponent={} analysis={} level={}",
+            crate::version::FULL,
+            app.mode,
+            app.lang,
+            app.settings.opponent_engine,
+            app.settings.analysis_engine,
+            app.settings.level,
+        ));
+        if app.mode == Mode::VsEngine && app.board.turn() != app.player_color {
+            app.after_position_change();
+        }
+        app
+    }
+
+    fn save_settings(&self) {
+        if self.persist {
+            self.settings.save();
+        }
+    }
+
+    /// Single language-setting path used by every menu/bar control.
+    fn set_language(&mut self, setting: &str) {
+        self.settings.language = setting.to_string();
+        self.lang = l10n::resolve(setting, l10n::system_locale().as_deref()).to_string();
+        self.save_settings();
+    }
+
+    fn tr(&self, key: &str, args: &[&str]) -> String {
+        l10n::tr(&self.lang, key, args)
+    }
+
+    fn color_name(&self, c: Color) -> String {
+        match c {
+            Color::White => self.tr("app.white", &[]),
+            Color::Black => self.tr("app.black", &[]),
+        }
+    }
+
+    fn is_game_over(&self) -> bool {
+        self.board.is_checkmate() || self.board.is_stalemate() || self.board.is_draw()
+    }
+
+    fn status_text(&self) -> String {
+        if let Some(f) = &self.forfeited {
+            return f.clone();
+        }
+        let turn = self.board.turn();
+        if self.board.is_checkmate() {
+            let winner = self.color_name(turn.opposite());
+            return self.tr("app.checkmate", &[&winner]);
+        }
+        if self.board.is_stalemate() {
+            return self.tr("app.stalemate", &[]);
+        }
+        if self.board.is_draw() {
+            return self.tr("app.draw", &[]);
+        }
+        let who = self.color_name(turn);
+        let mut s = format!("{}: {}", self.tr("app.turn", &[]), who);
+        if self.board.is_check() {
+            s.push_str(&format!(" — {}", self.tr("app.check", &[])));
+        }
+        s
+    }
+
+    fn reset_board(&mut self) {
+        self.forfeited = None;
+        self.game_start_fen = Board::startpos().to_fen();
+        self.board = Board::startpos();
+        self.fen_stack.clear();
+        self.history.clear();
+        self.san_history.clear();
+        self.game_start_fullmove = 1;
+        self.selected = None;
+        self.targets.clear();
+        self.pending_promotion = None;
+        self.last_move = None;
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+    }
+
+    fn new_game(&mut self) {
+        self.cancel_searches();
+        self.reset_board();
+        if self.settings.player_color == "random" {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0);
+            self.player_color = if nanos % 2 == 0 { Color::White } else { Color::Black };
+        } else {
+            self.player_color = if self.settings.player_color == "black" {
+                Color::Black
+            } else {
+                Color::White
+            };
+        }
+        self.after_position_change();
+    }
+
+    fn new_game_as(&mut self, color: &str) {
+        self.settings.player_color = color.to_string();
+        self.save_settings();
+        self.new_game();
+    }
+
+    fn load_fen_from_input(&mut self) {
+        match Board::from_fen(&self.fen_input) {
+            Ok(b) => {
+                self.error_dialog = None;
+                self.forfeited = None;
+                self.cancel_searches();
+                self.game_start_fullmove = b.fullmove_number();
+                self.game_start_fen = b.to_fen();
+                self.board = b;
+                self.fen_stack.clear();
+                self.history.clear();
+                self.san_history.clear();
+                self.selected = None;
+                self.targets.clear();
+                self.last_move = None;
+                self.candidates.clear();
+                self.search_depth = 0;
+                self.hint_move = None;
+                self.pending_promotion = None;
+                self.engine_status.clear();
+                crate::log::add("loaded position from FEN");
+                self.after_position_change();
+            }
+            Err(e) => {
+                self.engine_status = e.clone();
+                crate::log::add(&format!("FEN load failed: {e}"));
+                self.show_error(
+                    self.tr("error.fen_invalid", &[]),
+                    e,
+                    self.tr("error.fen_hint", &[]),
+                    ErrorAction::FocusFen,
+                );
+            }
+        }
+    }
+
+    fn result_token(&self) -> &'static str {
+        if self.board.is_checkmate() {
+            if self.board.turn() == Color::White {
+                "0-1"
+            } else {
+                "1-0"
+            }
+        } else if self.board.is_stalemate() || self.board.is_draw() {
+            "1/2-1/2"
+        } else {
+            "*"
+        }
+    }
+
+    fn current_pgn(&self) -> String {
+        if self.mode == Mode::EngineMatch && !self.match_records.is_empty() {
+            let label = if self.match_budget_time {
+                crate::r#match::MatchBudget::FixedTimeMs(self.match_time_ms).label()
+            } else {
+                crate::r#match::MatchBudget::FixedDepth(self.match_depth).label()
+            };
+            return crate::r#match::match_pgn(&self.match_records, &label, self.match_seed);
+        }
+        let mut out = String::new();
+        out.push_str("[Event \"SimpleChess\"]\n");
+        let (white_lbl, black_lbl) = match self.mode {
+            Mode::VsEngine => {
+                let opp = engine_name(&self.settings.opponent_engine);
+                if self.player_color == Color::White {
+                    ("White".to_string(), opp)
+                } else {
+                    (opp, "White".to_string())
+                }
+            }
+            Mode::EngineMatch => (
+                engine_name(&self.settings.match_white),
+                engine_name(&self.settings.match_black),
+            ),
+            _ => ("White".to_string(), "Black".to_string()),
+        };
+        out.push_str(&format!("[White \"{white_lbl}\"]\n"));
+        out.push_str(&format!("[Black \"{black_lbl}\"]\n"));
+        out.push_str(&format!("[Result \"{}\"]\n\n", self.result_token()));
+        let mut board = Board::from_fen(&self.game_start_fen).unwrap_or_else(|_| Board::startpos());
+        let start_black = board.turn() == Color::Black;
+        let mut line = String::new();
+        for (i, uci) in self.history.iter().enumerate() {
+            let is_white_move = (i % 2 == 0) == !start_black;
+            let move_no = self.game_start_fullmove + ((i + start_black as usize) / 2) as u32;
+            if is_white_move {
+                line.push_str(&format!("{move_no}. "));
+            } else if i == 0 {
+                line.push_str(&format!("{move_no}... "));
+            }
+            let san = board
+                .legal_moves()
+                .into_iter()
+                .find(|m| &m.uci == uci)
+                .map(|m| board.san_of(&m))
+                .unwrap_or_else(|| uci.clone());
+            line.push_str(&san);
+            line.push(' ');
+            let _ = board.play_uci(uci);
+        }
+        out.push_str(&format!("{line}{}\n", self.result_token()));
+        out
+    }
+
+    fn games_dir() -> Option<std::path::PathBuf> {
+        if let Ok(p) = std::env::var("SIMPLECHESS_GAMES_DIR") {
+            if !p.trim().is_empty() {
+                return Some(std::path::PathBuf::from(p));
+            }
+        }
+        Settings::data_dir().map(|d| d.join("games"))
+    }
+
+    fn open_game_files(&mut self) {
+        if self.game_file_name.is_empty() {
+            self.game_file_name = format!("game-{}", crate::log::now_stamp());
+        }
+        self.game_files_cache = self.list_game_files();
+        self.show_game_files = true;
+    }
+
+    fn open_export(&mut self) {
+        self.export_text_cache = self.current_pgn();
+        self.show_export = true;
+    }
+
+    fn refresh_game_files(&mut self) {
+        self.game_files_cache = self.list_game_files();
+    }
+
+    fn save_named(&self, raw_name: &str) -> Result<std::path::PathBuf, String> {
+        let dir = Self::games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let name = sanitize_game_name(raw_name);
+        let path = dir.join(format!("{name}.json"));
+        let mode = match self.mode {
+            Mode::VsEngine => "engine",
+            Mode::EngineMatch => "match",
+            Mode::Analysis => "analysis",
+            Mode::TwoPlayers => "two",
+        };
+        let save = GameSave {
+            game_start_fen: self.game_start_fen.clone(),
+            history_uci: self.history.clone(),
+            mode: mode.into(),
+            player_color: self.settings.player_color.clone(),
+            player_current: match self.player_color {
+                Color::White => "white".into(),
+                Color::Black => "black".into(),
+            },
+            level: self.settings.level,
+            flipped: self.settings.flipped,
+            opponent_engine: self.settings.opponent_engine.clone(),
+            analysis_engine: self.settings.analysis_engine.clone(),
+            match_white: self.settings.match_white.clone(),
+            match_black: self.settings.match_black.clone(),
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        crate::settings::write_atomic(&path, &save.serialize(now))?;
+        crate::log::add(&format!(
+            "saved game {name} ({} plies) to {}",
+            save.history_uci.len(),
+            path.display()
+        ));
+        Ok(path)
+    }
+
+    fn load_named(&mut self, raw_name: &str) -> Result<(), String> {
+        match self.load_named_inner(raw_name) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.show_error(
+                    self.tr("error.save_invalid", &[]),
+                    e.clone(),
+                    self.tr("error.save_hint", &[]),
+                    ErrorAction::Dismiss,
+                );
+                Err(e)
+            }
+        }
+    }
+
+    fn load_named_inner(&mut self, raw_name: &str) -> Result<(), String> {
+        let dir = Self::games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
+        let name = sanitize_game_name(raw_name);
+        let path = dir.join(format!("{name}.json"));
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let save = GameSave::parse(&text)?;
+
+        // Replay into temporaries first: a broken file must not half-apply.
+        let start_fullmove = Board::from_fen(&save.game_start_fen)?.fullmove_number();
+        let mut board = Board::from_fen(&save.game_start_fen)?;
+        let mut fen_stack: Vec<String> = Vec::new();
+        let mut san_history: Vec<String> = Vec::new();
+        let mut last_move: Option<(Square, Square)> = None;
+        for uci in &save.history_uci {
+            let m = board
+                .legal_moves()
+                .into_iter()
+                .find(|m| &m.uci == uci)
+                .ok_or_else(|| format!("illegal move '{uci}' in saved game"))?;
+            fen_stack.push(board.to_fen());
+            let san = board.san_of(&m);
+            board.play(&m).map_err(|e| e.to_string())?;
+            san_history.push(san);
+            last_move = Some((m.from, m.to));
+        }
+
+        self.cancel_searches();
+        self.game_start_fen = save.game_start_fen.clone();
+        self.game_start_fullmove = start_fullmove;
+        self.board = board;
+        self.fen_stack = fen_stack;
+        self.history = save.history_uci.clone();
+        self.san_history = san_history;
+        self.last_move = last_move;
+        self.selected = None;
+        self.targets.clear();
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+        self.hint_pending = false;
+        self.pending_promotion = None;
+        self.engine_status.clear();
+
+        let ids = engines::engine_ids();
+        let valid_engine = |id: &str, fallback: &str| -> String {
+            if ids.contains(&id) {
+                id.to_string()
+            } else {
+                fallback.to_string()
+            }
+        };
+        self.settings.level = save.level;
+        self.settings.flipped = save.flipped;
+        self.settings.opponent_engine =
+            valid_engine(&save.opponent_engine, &self.settings.opponent_engine.clone());
+        self.settings.analysis_engine =
+            valid_engine(&save.analysis_engine, &self.settings.analysis_engine.clone());
+        self.settings.match_white =
+            valid_engine(&save.match_white, &self.settings.match_white.clone());
+        self.settings.match_black =
+            valid_engine(&save.match_black, &self.settings.match_black.clone());
+        if ["white", "black", "random"].contains(&save.player_color.as_str()) {
+            self.settings.player_color = save.player_color.clone();
+        }
+        self.player_color = match save.player_current.as_str() {
+            "black" => Color::Black,
+            _ => {
+                if save.player_color == "black" {
+                    Color::Black
+                } else {
+                    Color::White
+                }
+            }
+        };
+        self.mode = match save.mode.as_str() {
+            "match" => Mode::EngineMatch,
+            "analysis" => Mode::Analysis,
+            "two" => Mode::TwoPlayers,
+            _ => Mode::VsEngine,
+        };
+        self.settings.mode = save.mode.clone();
+        if self.settings.match_white == self.settings.match_black {
+            if let Some(other) = ids.iter().find(|id| *id != &self.settings.match_white) {
+                self.settings.match_black = other.to_string();
+            }
+        }
+        self.save_settings();
+        crate::log::add(&format!(
+            "loaded game {name} ({} plies) fen={}",
+            self.history.len(),
+            self.board.to_fen()
+        ));
+        self.after_position_change();
+        Ok(())
+    }
+
+    /// (file stem, modified timestamp text, played plies) newest first.
+    fn list_game_files(&self) -> Vec<(String, String, usize)> {
+        let Some(dir) = Self::games_dir() else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(String, String, usize, u64)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map(|e| e != "json").unwrap_or(true) {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let plies = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| GameSave::parse(&t).ok())
+                .map(|g| g.history_uci.len())
+                .unwrap_or(0);
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            rows.push((stem, crate::log::format_timestamp(modified), plies, modified));
+        }
+        rows.sort_by(|a, b| b.3.cmp(&a.3));
+        rows.into_iter().map(|(s, d, p, _)| (s, d, p)).collect()
+    }
+
+    fn log_text(&self) -> String {
+        let mut s = format!(
+            "SimpleChess   v{}\nopen: {}\nplatform: {} / {}\n\n=== Engine ===\nopponent: {} · analysis: {}\nlevel: {}\n\n=== Saved settings ===\n{}\n\n=== Event log ===\n",
+            crate::version::FULL,
+            "session",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            self.settings.opponent_engine,
+            self.settings.analysis_engine,
+            self.settings.level,
+            self.settings.to_json().trim(),
+        );
+        let lines = crate::log::lines();
+        if lines.is_empty() {
+            s.push_str("(empty)\n");
+        } else {
+            for line in lines {
+                s.push_str(&line);
+                s.push('\n');
+            }
+        }
+        s
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        if self.mode == mode {
+            return;
+        }
+        self.cancel_searches();
+        self.forfeited = None;
+        self.match_counter += 1;
+        self.match_running = false;
+        self.mode = mode;
+        self.settings.mode = match mode {
+            Mode::VsEngine => "engine".into(),
+            Mode::EngineMatch => "match".into(),
+            Mode::Analysis => "analysis".into(),
+            Mode::TwoPlayers => "two".into(),
+        };
+        self.save_settings();
+        crate::log::add(&format!("mode -> {:?}", self.mode));
+        self.selected = None;
+        self.targets.clear();
+        self.hint_move = None;
+        self.after_position_change();
+    }
+
+    fn cancel_searches(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.last_analysis_id = 0;
+        self.last_opponent_id = 0;
+        self.analysis_pending = false;
+        self.opponent_pending = false;
+        self.hint_pending = false;
+        // Invalidate any in-flight match: its remaining events carry
+        // the old match_id and must never land on a new/loaded board.
+        self.match_counter += 1;
+        self.match_running = false;
+        self.thinking_started = None;
+    }
+
+    fn next_request_id(&mut self) -> u64 {
+        self.request_counter += 1;
+        self.request_counter
+    }
+
+    fn send_search(
+        &mut self,
+        kind: PendingKind,
+        engine_id: EngineId,
+        purpose: SearchPurpose,
+        multipv: u32,
+        depth: u32,
+        time_ms: u64,
+    ) {
+        let supersede = match kind {
+            PendingKind::Analysis => self.analysis_pending,
+            PendingKind::Opponent => self.opponent_pending,
+        };
+        if supersede {
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+        self.thinking_engine = Some(engine_id);
+        self.thinking_max_depth = depth;
+        if self.thinking_started.is_none() {
+            self.thinking_started = Some(Instant::now());
+        }
+        let id = self.next_request_id();
+        match kind {
+            PendingKind::Analysis => {
+                self.last_analysis_id = id;
+                self.latest_analysis_id.store(id, Ordering::Relaxed);
+                self.analysis_pending = true;
+            }
+            PendingKind::Opponent => {
+                self.last_opponent_id = id;
+                self.latest_opponent_id.store(id, Ordering::Relaxed);
+                self.opponent_pending = true;
+            }
+        }
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ id.wrapping_mul(0xD1B5_4A32_D192_ED03);
+        let req = SearchRequest {
+            engine_id,
+            fen: self.board.to_fen(),
+            request_id: id,
+            purpose,
+            multipv,
+            max_depth: depth,
+            time_ms,
+            seed,
+        };
+        let _ = self.engine_tx.send(EngineCmd::Search(req));
+    }
+
+    fn send_analysis(&mut self, hint: bool) {
+        let time_ms = if hint { 1500 } else { 1200 };
+        let id = static_engine_id(&self.settings.analysis_engine.clone());
+        self.send_search(PendingKind::Analysis, id, SearchPurpose::Analysis, 3, 4, time_ms);
+    }
+
+    fn send_opponent(&mut self, merged_analysis: bool) {
+        let id = static_engine_id(&self.settings.opponent_engine.clone());
+        if merged_analysis {
+            self.send_search(
+                PendingKind::Opponent,
+                id,
+                SearchPurpose::Opponent { level: self.settings.level },
+                3,
+                4,
+                1200,
+            );
+        } else {
+            let (depth, time_ms) = level_params(self.settings.level);
+            self.send_search(
+                PendingKind::Opponent,
+                id,
+                SearchPurpose::Opponent { level: self.settings.level },
+                1,
+                depth,
+                time_ms,
+            );
+        }
+    }
+
+    /// Decide which searches (if any) the current position needs (§5.2).
+    fn after_position_change(&mut self) {
+        if self.is_game_over() || self.mode == Mode::EngineMatch {
+            return;
+        }
+        match self.mode {
+            Mode::VsEngine => {
+                if self.board.turn() != self.player_color {
+                    let same_engine = self.settings.opponent_engine == self.settings.analysis_engine;
+                    if same_engine && self.settings.analysis_on {
+                        self.send_opponent(true);
+                    } else {
+                        if self.settings.analysis_on || self.settings.coach_on {
+                            self.send_analysis(false);
+                        }
+                        self.send_opponent(false);
+                    }
+                } else if self.settings.analysis_on {
+                    self.send_analysis(false);
+                }
+            }
+            Mode::Analysis => {
+                if self.settings.analysis_on {
+                    self.send_analysis(false);
+                }
+            }
+            Mode::TwoPlayers | Mode::EngineMatch => {}
+        }
+    }
+
+    fn play_recorded(&mut self, m: Move, push_undo: bool) -> bool {
+        if push_undo {
+            self.fen_stack.push(self.board.to_fen());
+        }
+        let san = self.board.san_of(&m);
+        if self.board.play(&m).is_err() {
+            return false;
+        }
+        self.history.push(m.uci.clone());
+        self.san_history.push(san);
+        self.last_move = Some((m.from, m.to));
+        self.selected = None;
+        self.targets.clear();
+        self.pending_promotion = None;
+        true
+    }
+
+    fn can_user_move(&self) -> bool {
+        if self.is_game_over() || self.mode == Mode::EngineMatch {
+            return false;
+        }
+        match self.mode {
+            Mode::VsEngine => {
+                self.board.turn() == self.player_color && !self.opponent_pending
+            }
+            _ => true,
+        }
+    }
+
+    fn apply_user_move(&mut self, m: Move) -> bool {
+        if !self.can_user_move() {
+            return false;
+        }
+        if !self.play_recorded(m, true) {
+            return false;
+        }
+        crate::log::add(&format!(
+            "move {} fen={}",
+            self.history.last().cloned().unwrap_or_default(),
+            self.board.to_fen()
+        ));
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+        self.hint_pending = false;
+        self.after_position_change();
+        true
+    }
+
+    fn try_move_uci(&mut self, uci: &str) -> bool {
+        let Some(m) = self.board.legal_moves().into_iter().find(|m| m.uci == uci) else {
+            return false;
+        };
+        self.apply_user_move(m)
+    }
+
+    fn apply_engine_uci(&mut self, uci: &str) {
+        if uci.is_empty() {
+            return;
+        }
+        if let Some(m) = self.board.legal_moves().into_iter().find(|m| m.uci == uci) {
+            self.play_recorded(m, true);
+        }
+    }
+
+    fn undo(&mut self) {
+        if self.mode == Mode::EngineMatch {
+            return;
+        }
+        self.cancel_searches();
+        let max_pops = if self.mode == Mode::VsEngine { 2 } else { 1 };
+        for _ in 0..max_pops {
+            let Some(fen) = self.fen_stack.pop() else { break };
+            if let Ok(b) = Board::from_fen(&fen) {
+                self.board = b;
+            }
+            self.history.pop();
+            self.san_history.pop();
+            self.last_move = None;
+            if self.mode == Mode::VsEngine && self.board.turn() == self.player_color {
+                break;
+            }
+        }
+        self.selected = None;
+        self.targets.clear();
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+        self.after_position_change();
+    }
+
+    /// Pointer pressed on `sq`: select on press (immediate feedback for
+    /// mouse, trackpad tap and drag alike), or move if `sq` is a legal
+    /// destination of the current selection (click→click second press).
+    fn handle_board_press(&mut self, sq: Square) {
+        if self.pending_promotion.is_some() || !self.can_user_move() {
+            return;
+        }
+        if let Some(sel) = self.selected {
+            let dest: Vec<Move> = self
+                .targets
+                .iter()
+                .filter(|m| m.from == sel && m.to == sq)
+                .cloned()
+                .collect();
+            if dest.len() > 1 {
+                self.pending_promotion = Some(dest);
+                return;
+            }
+            if let Some(m) = dest.into_iter().next() {
+                let _ = self.apply_user_move(m);
+                return;
+            }
+        }
+        match self.board.piece_at(sq) {
+            Some((color, _)) if color == self.board.turn() => {
+                self.selected = Some(sq);
+                self.targets = self.board.legal_from(sq);
+            }
+            _ => {
+                self.selected = None;
+                self.targets.clear();
+            }
+        }
+    }
+
+    /// Pointer released on `sq`: completes a drag (press on a piece,
+    /// release on its destination). A release on the press square is a
+    /// plain click, keeping the click→click selection alive.
+    fn handle_board_release(&mut self, sq: Square) {
+        let Some(from) = self.press_square.take() else {
+            return;
+        };
+        if self.pending_promotion.is_some() || sq == from || !self.can_user_move() {
+            return;
+        }
+        if self.selected == Some(from) {
+            let dest: Vec<Move> = self
+                .targets
+                .iter()
+                .filter(|m| m.from == from && m.to == sq)
+                .cloned()
+                .collect();
+            if dest.len() > 1 {
+                self.pending_promotion = Some(dest);
+            } else if let Some(m) = dest.into_iter().next() {
+                let _ = self.apply_user_move(m);
+            }
+        }
+    }
+
+    /// Any engine work in flight (opponent/analysis search, or a
+    /// running engine-vs-engine match whose thread searches between
+    /// move events): drives the thinking feedback everywhere.
+    fn thinking_active(&self) -> bool {
+        self.opponent_pending || self.analysis_pending || self.match_running
+    }
+
+    fn can_hint(&self) -> bool {
+        !self.is_game_over()
+            && self.mode != Mode::EngineMatch
+            && !self.opponent_pending
+            && (self.mode != Mode::VsEngine || self.board.turn() == self.player_color)
+    }
+
+    fn request_hint(&mut self) {
+        if !self.can_hint() {
+            return;
+        }
+        self.hint_pending = true;
+        self.send_analysis(true);
+    }
+
+    /// Open the (single) error dialog with reason + solution hint.
+    /// Every user-facing error goes through here — a status-bar line
+    /// alone is not an error report.
+    fn show_error(&mut self, title: String, message: String, hint: String, action: ErrorAction) {
+        crate::log::add(&format!("error dialog: {title}: {message}"));
+        self.error_dialog = Some(AppError { title, message, hint, action });
+    }
+
+    /// Repair a same-vs-same match pair: Black becomes the first
+    /// registered engine different from White.
+    fn fix_same_engine_match(&mut self) {
+        if let Some(other) = engines::all_engines()
+            .into_iter()
+            .find(|i| i.id != self.settings.match_white)
+        {
+            self.settings.match_black = other.id.to_string();
+        }
+        if self
+            .error_dialog
+            .as_ref()
+            .map(|e| e.action == ErrorAction::FixMatchEngines)
+            .unwrap_or(false)
+        {
+            self.error_dialog = None;
+        }
+        self.engine_status.clear();
+        self.save_settings();
+        crate::log::add(&format!(
+            "match engines repaired: white={} black={}",
+            self.settings.match_white, self.settings.match_black
+        ));
+    }
+
+    fn start_match(&mut self) {
+        if self.settings.match_white == self.settings.match_black {
+            let msg = self.tr("app.error_same_engine", &[]);
+            self.engine_status = msg.clone();
+            let detail = format!(
+                "{msg}: {} vs {}",
+                engine_name(&self.settings.match_white),
+                engine_name(&self.settings.match_black)
+            );
+            self.show_error(
+                self.tr("app.error_same_engine", &[]),
+                detail,
+                self.tr("error.match_hint", &[]),
+                ErrorAction::FixMatchEngines,
+            );
+            crate::log::add("match refused: same engine on both sides");
+            return;
+        }
+        self.cancel_searches();
+        self.match_counter += 1;
+        let match_id = self.match_counter;
+        self.match_records.clear();
+        self.match_running = true;
+        self.match_current = 0;
+        self.match_total = self.match_games;
+        self.engine_status.clear();
+        self.reset_board();
+        let budget = if self.match_budget_time {
+            crate::r#match::MatchBudget::FixedTimeMs(self.match_time_ms)
+        } else {
+            crate::r#match::MatchBudget::FixedDepth(self.match_depth)
+        };
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1);
+        self.match_seed = seed;
+        self.match_white_id = static_engine_id(&self.settings.match_white.clone());
+        self.match_black_id = static_engine_id(&self.settings.match_black.clone());
+        let req = crate::r#match::MatchRequest {
+            match_id,
+            engine_a: self.match_white_id,
+            engine_b: self.match_black_id,
+            games: self.match_games,
+            start_fen: self.board.to_fen(),
+            budget,
+            max_plies: self.match_max_plies,
+            seed,
+            delay_ms: self.match_delay_ms,
+        };
+        crate::log::add(&format!(
+            "match start {} vs {} games={} budget={}",
+            req.engine_a,
+            req.engine_b,
+            req.games,
+            req.budget.label()
+        ));
+        let _ = self.engine_tx.send(EngineCmd::StartMatch(req));
+    }
+
+    fn stop_match(&mut self) {
+        crate::log::add("match stopped by user");
+        self.cancel.store(true, Ordering::Relaxed);
+        self.match_counter += 1;
+        self.match_running = false;
+        self.thinking_started = None;
+    }
+
+    fn poll_events(&mut self) {
+        loop {
+            match self.engine_rx.try_recv() {
+                Ok(ev) => self.on_engine_event(ev),
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn on_engine_event(&mut self, ev: EngineEvent) {
+        match ev {
+            EngineEvent::Info { request_id, depth, nodes, engine_id, candidates } => {
+                if request_id == self.last_analysis_id || request_id == self.last_opponent_id {
+                    self.candidates = candidates;
+                    self.search_depth = depth;
+                    self.thinking_engine = Some(engine_id);
+                    self.thinking_nodes = nodes;
+                }
+                if self.hint_pending && request_id == self.last_analysis_id {
+                    self.hint_move = self
+                        .candidates
+                        .first()
+                        .map(|c| c.move_uci.clone());
+                }
+            }
+            EngineEvent::Done { request_id, depth, nodes, engine_id, candidates, chosen_uci } => {
+                if request_id == self.last_analysis_id || request_id == self.last_opponent_id {
+                    self.thinking_engine = Some(engine_id);
+                    self.thinking_nodes = nodes;
+                }
+                if request_id == self.last_opponent_id && self.opponent_pending {
+                    self.opponent_pending = false;
+                    self.candidates = candidates;
+                    self.search_depth = depth;
+                    crate::log::add(&format!(
+                        "engine {} chose {} depth {} score {} fen={}",
+                        self.settings.opponent_engine,
+                        chosen_uci,
+                        depth,
+                        self.candidates
+                            .first()
+                            .map(|c| c.score.format())
+                            .unwrap_or_default(),
+                        self.board.to_fen(),
+                    ));
+                    if self.mode == Mode::VsEngine {
+                        self.apply_engine_uci(&chosen_uci);
+                    }
+                    if !self.is_game_over() && self.settings.analysis_on {
+                        self.send_analysis(false);
+                    }
+                } else if request_id == self.last_analysis_id && self.analysis_pending {
+                    self.analysis_pending = false;
+                    self.candidates = candidates;
+                    self.search_depth = depth;
+                    crate::log::add(&format!(
+                        "analysis {} depth {} best {} score {}",
+                        self.settings.analysis_engine,
+                        depth,
+                        self.candidates
+                            .first()
+                            .map(|c| c.move_uci.as_str())
+                            .unwrap_or("-"),
+                        self.candidates
+                            .first()
+                            .map(|c| c.score.format())
+                            .unwrap_or_default(),
+                    ));
+                    if self.hint_pending {
+                        self.hint_move =
+                            self.candidates.first().map(|c| c.move_uci.clone());
+                        self.hint_pending = false;
+                    }
+                }
+                if !self.opponent_pending && !self.analysis_pending {
+                    self.thinking_started = None;
+                }
+            }
+            EngineEvent::EngineFault { engine_id, move_uci, reason, purpose } => {
+                let who = engine_name(engine_id);
+                let mv = if move_uci.is_empty() { "-".to_string() } else { move_uci.clone() };
+                let msg = format!(
+                    "{} — {}: {}",
+                    self.tr("error.illegal_move_message", &[&who, &mv]),
+                    reason,
+                    self.board.to_fen()
+                );
+                crate::log::add(&format!("engine fault {engine_id}: {reason} move='{move_uci}'"));
+                // Only an opponent fault forfeits the human's game; an
+                // analysis fault is reported but play continues.
+                let opponent_fault =
+                    matches!(purpose, SearchPurpose::Opponent { .. });
+                if opponent_fault {
+                    self.forfeited = Some(msg.clone());
+                }
+                self.engine_status = msg.clone();
+                self.show_error(
+                    self.tr("error.illegal_move", &[]),
+                    msg,
+                    self.tr("error.illegal_hint", &[]),
+                    if opponent_fault {
+                        ErrorAction::ResetPosition
+                    } else {
+                        ErrorAction::Dismiss
+                    },
+                );
+                self.analysis_pending = false;
+                self.opponent_pending = false;
+                self.hint_pending = false;
+                self.thinking_started = None;
+            }
+            EngineEvent::Failed(msg) => {
+                crate::log::add(&msg);
+                self.match_running = false;
+                self.engine_status = msg.clone();
+                self.show_error(
+                    self.tr("error.engine_failed", &[]),
+                    msg,
+                    self.tr("error.engine_hint", &[]),
+                    ErrorAction::ResetPosition,
+                );
+                self.analysis_pending = false;
+                self.opponent_pending = false;
+                self.hint_pending = false;
+                self.thinking_started = None;
+            }
+            EngineEvent::MatchGameStarted { match_id, game_index, white, black, fen } => {
+                if match_id == self.match_counter {
+                    self.match_current = game_index + 1;
+                    if let Ok(b) = Board::from_fen(&fen) {
+                        self.board = b;
+                    }
+                    self.history.clear();
+                    self.san_history.clear();
+                    self.game_start_fullmove = self.board.fullmove_number();
+                    self.fen_stack.clear();
+                    self.last_move = None;
+                    self.selected = None;
+                    self.targets.clear();
+                    self.match_white_id = white;
+                    self.match_black_id = black;
+                    self.thinking_engine = Some(if self.board.turn() == Color::White {
+                        white
+                    } else {
+                        black
+                    });
+                    self.thinking_nodes = 0;
+                    self.thinking_max_depth = if self.match_budget_time {
+                        0
+                    } else {
+                        self.match_depth
+                    };
+                    self.thinking_started = Some(Instant::now());
+                }
+            }
+            EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, .. } => {
+                if match_id == self.match_counter {
+                    if let Some(m) =
+                        self.board.legal_moves().into_iter().find(|m| m.uci == uci)
+                    {
+                        self.play_recorded(m, false);
+                    }
+                    crate::log::add(&format!(
+                        "match g{} ply{} {} {}",
+                        game_index + 1,
+                        ply,
+                        engine_id,
+                        uci
+                    ));
+                    self.thinking_engine = Some(if engine_id == self.match_white_id {
+                        self.match_black_id
+                    } else {
+                        self.match_white_id
+                    });
+                    self.thinking_nodes = nodes;
+                    self.thinking_started = Some(Instant::now());
+                }
+            }
+            EngineEvent::MatchGameEnded { match_id, record, .. } => {
+                if match_id == self.match_counter
+                    && self
+                        .match_records
+                        .iter()
+                        .all(|r| r.game_index != record.game_index)
+                {
+                    crate::log::add(&format!(
+                        "match game {} {} vs {} = {} ({:?}) plies={}",
+                        record.game_index,
+                        record.white,
+                        record.black,
+                        record.result,
+                        record.reason,
+                        record.moves_uci.len()
+                    ));
+                    let fault = if record.reason == crate::r#match::EndReason::IllegalMove {
+                        let who = record
+                            .fault_engine
+                            .map(engine_name)
+                            .unwrap_or_default();
+                        let mv = record.fault_move.clone().unwrap_or_default();
+                        Some(self.tr("error.illegal_move_message", &[&who, &mv]))
+                    } else {
+                        None
+                    };
+                    self.match_records.push(record);
+                    self.thinking_started = None;
+                    if let Some(msg) = fault {
+                        self.engine_status = msg.clone();
+                        self.show_error(
+                            self.tr("error.illegal_move", &[]),
+                            msg,
+                            self.tr("error.illegal_hint", &[]),
+                            ErrorAction::Dismiss,
+                        );
+                    }
+                }
+            }
+            EngineEvent::MatchEnded { match_id, games } => {
+                if match_id == self.match_counter {
+                    self.match_records = games;
+                    self.match_running = false;
+                    self.thinking_started = None;
+                }
+            }
+        }
+    }
+
+    // — Native macOS menu bar via muda (NSMenu); egui bar is fallback. —
+
+    #[cfg(target_os = "macos")]
+    fn setup_native_menu_handler(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = std::sync::mpsc::channel::<muda::MenuEvent>();
+        self.native_menu_rx = Some(rx);
+        let repaint = ctx.clone();
+        muda::MenuEvent::set_event_handler(Some(move |event| {
+            let _ = tx.send(event);
+            repaint.request_repaint();
+        }));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn setup_native_menu_handler(&mut self, _ctx: &egui::Context) {}
+
+    #[cfg(target_os = "macos")]
+    fn native_menu_signature(&self) -> String {
+        format!(
+            "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.mode,
+            self.settings.level,
+            self.settings.analysis_on,
+            self.settings.coach_on,
+            self.settings.show_hints,
+            self.lang,
+            self.settings.language,
+            self.settings.opponent_engine,
+            self.settings.analysis_engine,
+            self.settings.match_white,
+            self.can_hint(),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn rebuild_native_menu(&mut self) {
+        use muda::accelerator::{Accelerator, Code, Modifiers};
+        use muda::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+        fn acc(key: Code) -> Option<Accelerator> {
+            Some(Accelerator::new(Some(Modifiers::SUPER), key))
+        }
+        let menu = Menu::new();
+
+        // Application menu (first menu on macOS).
+        let app_menu = Submenu::new("SimpleChess", true);
+        let _ = app_menu.append(&MenuItem::with_id(
+            "help.about_app",
+            self.tr("help.about", &[]),
+            true,
+            None,
+        ));
+        let _ = app_menu.append(&PredefinedMenuItem::separator());
+        let _ = app_menu.append(&PredefinedMenuItem::services(None));
+        let _ = app_menu.append(&PredefinedMenuItem::separator());
+        let _ = app_menu.append(&PredefinedMenuItem::hide(None));
+        let _ = app_menu.append(&PredefinedMenuItem::hide_others(None));
+        let _ = app_menu.append(&PredefinedMenuItem::show_all(None));
+        let _ = app_menu.append(&PredefinedMenuItem::separator());
+        let _ = app_menu.append(&MenuItem::with_id(
+            "file.exit_app",
+            format!("{} SimpleChess", self.tr("file.exit", &[])),
+            true,
+            acc(Code::KeyQ),
+        ));
+        let _ = menu.append(&app_menu);
+
+        // File
+        let file = Submenu::new(self.tr("menu.file", &[]), true);
+        let _ = file.append(&MenuItem::with_id(
+            "file.new_white",
+            self.tr("file.new_white", &[]),
+            true,
+            acc(Code::KeyN),
+        ));
+        let _ = file.append(&MenuItem::with_id(
+            "file.new_black",
+            self.tr("file.new_black", &[]),
+            true,
+            None,
+        ));
+        let _ = file.append(&MenuItem::with_id(
+            "file.new_random",
+            self.tr("file.new_random", &[]),
+            true,
+            None,
+        ));
+        let _ = file.append(&PredefinedMenuItem::separator());
+        let _ = file.append(&MenuItem::with_id(
+            "file.load_fen",
+            self.tr("file.load_fen", &[]),
+            true,
+            acc(Code::KeyO),
+        ));
+        let _ = file.append(&MenuItem::with_id(
+            "file.save_game",
+            self.tr("menu.save_game", &[]),
+            true,
+            Some(Accelerator::new(
+                Some(Modifiers::SUPER | Modifiers::SHIFT),
+                Code::KeyS,
+            )),
+        ));
+        let _ = file.append(&MenuItem::with_id(
+            "file.load_game",
+            self.tr("menu.load_game", &[]),
+            true,
+            None,
+        ));
+        let _ = file.append(&MenuItem::with_id(
+            "file.copy_fen",
+            self.tr("file.copy_fen", &[]),
+            true,
+            None,
+        ));
+        let _ = file.append(&MenuItem::with_id(
+            "file.export_pgn",
+            self.tr("file.export_pgn", &[]),
+            true,
+            acc(Code::KeyS),
+        ));
+        let _ = file.append(&PredefinedMenuItem::separator());
+        let _ = file.append(&MenuItem::with_id(
+            "file.exit",
+            self.tr("file.exit", &[]),
+            true,
+            acc(Code::KeyQ),
+        ));
+        let _ = menu.append(&file);
+
+        // Game
+        let game = Submenu::new(self.tr("menu.game", &[]), true);
+        let _ = game.append(&MenuItem::with_id(
+            "game.hint",
+            self.tr("app.hint", &[]),
+            self.can_hint(),
+            None,
+        ));
+        let _ = game.append(&MenuItem::with_id(
+            "game.undo",
+            self.tr("app.undo", &[]),
+            true,
+            acc(Code::KeyZ),
+        ));
+        let _ = game.append(&MenuItem::with_id(
+            "game.flip",
+            self.tr("app.flip", &[]),
+            true,
+            None,
+        ));
+        let _ = game.append(&PredefinedMenuItem::separator());
+        let mode_sub = Submenu::new(self.tr("game.mode", &[]), true);
+        for (i, (mode, key)) in [
+            (Mode::VsEngine, "app.mode_vs"),
+            (Mode::EngineMatch, "app.mode_match"),
+            (Mode::Analysis, "app.mode_analysis"),
+            (Mode::TwoPlayers, "app.mode_two"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _ = mode_sub.append(&CheckMenuItem::with_id(
+                format!("mode.{i}"),
+                self.tr(key, &[]),
+                true,
+                self.mode == mode,
+                None,
+            ));
+        }
+        let _ = game.append(&mode_sub);
+        let diff_sub = Submenu::new(self.tr("app.difficulty", &[]), true);
+        for lvl in 1..=5u8 {
+            let key = format!("app.level{lvl}");
+            let _ = diff_sub.append(&CheckMenuItem::with_id(
+                format!("level.{lvl}"),
+                self.tr(&key, &[]),
+                true,
+                self.settings.level == lvl,
+                None,
+            ));
+        }
+        let _ = game.append(&diff_sub);
+        let opp_sub = Submenu::new(self.tr("app.opponent_engine", &[]), true);
+        for info in engines::all_engines() {
+            let _ = opp_sub.append(&CheckMenuItem::with_id(
+                format!("opponent.{}", info.id),
+                format!("{} — {}", info.name, info.author),
+                true,
+                self.settings.opponent_engine == info.id,
+                None,
+            ));
+        }
+        let _ = game.append(&opp_sub);
+        let ana_sub = Submenu::new(self.tr("app.analysis_engine", &[]), true);
+        for info in engines::all_engines() {
+            let _ = ana_sub.append(&CheckMenuItem::with_id(
+                format!("analysis.{}", info.id),
+                format!("{} — {}", info.name, info.author),
+                true,
+                self.settings.analysis_engine == info.id,
+                None,
+            ));
+        }
+        let _ = game.append(&ana_sub);
+        let _ = menu.append(&game);
+
+        // View
+        let view = Submenu::new(self.tr("menu.view", &[]), true);
+        let _ = view.append(&CheckMenuItem::with_id(
+            "view.auto_analysis",
+            self.tr("view.auto_analysis", &[]),
+            true,
+            self.settings.analysis_on,
+            None,
+        ));
+        let _ = view.append(&CheckMenuItem::with_id(
+            "view.visual_hints",
+            self.tr("view.visual_hints", &[]),
+            true,
+            self.settings.show_hints,
+            None,
+        ));
+        let _ = view.append(&PredefinedMenuItem::separator());
+        let lang_sub = Submenu::new(self.tr("app.language", &[]), true);
+        let _ = lang_sub.append(&CheckMenuItem::with_id(
+            "lang.auto",
+            self.tr("app.system_default", &[]),
+            true,
+            self.settings.language == "auto",
+            None,
+        ));
+        let _ = lang_sub.append(&PredefinedMenuItem::separator());
+        for (code, name) in l10n::CODES.iter().zip(l10n::AUTONYMS.iter()) {
+            let _ = lang_sub.append(&CheckMenuItem::with_id(
+                format!("lang.{code}"),
+                *name,
+                true,
+                self.settings.language == *code,
+                None,
+            ));
+        }
+        let _ = view.append(&lang_sub);
+        let _ = menu.append(&view);
+
+        // Help
+        let help = Submenu::new(self.tr("menu.help", &[]), true);
+        let _ = help.append(&MenuItem::with_id(
+            "help.about",
+            self.tr("help.about", &[]),
+            true,
+            Some(Accelerator::new(None, Code::F1)),
+        ));
+        let _ = help.append(&PredefinedMenuItem::separator());
+        let _ = help.append(&MenuItem::with_id(
+            "help.show_log",
+            self.tr("help.show_log", &[]),
+            true,
+            None,
+        ));
+        let _ = menu.append(&help);
+
+        if let Some(old) = self.native_menu.take() {
+            old.remove_for_nsapp();
+        }
+        menu.init_for_nsapp();
+        self.native_menu = Some(menu);
+        self.native_menu_sig_stored = self.native_menu_signature();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn rebuild_native_menu(&mut self) {}
+
+    #[cfg(target_os = "macos")]
+    fn native_menu_active(&self) -> bool {
+        self.native_menu.is_some()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn native_menu_active(&self) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn handle_native_event(&mut self, id: &str, ctx: &egui::Context) {
+        match id {
+            "file.new_white" => self.new_game_as("white"),
+            "file.new_black" => self.new_game_as("black"),
+            "file.new_random" => self.new_game_as("random"),
+            "file.load_fen" => self.fen_focus_pending = true,
+            "file.save_game" | "file.load_game" => self.open_game_files(),
+            "file.copy_fen" => ctx.copy_text(self.board.to_fen()),
+            "file.export_pgn" => self.open_export(),
+            "file.exit" | "file.exit_app" => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+            }
+            "game.hint" => self.request_hint(),
+            "game.undo" => {
+                if !self.fen_focused {
+                    self.undo();
+                }
+            }
+            "game.flip" => {
+                self.settings.flipped = !self.settings.flipped;
+                self.save_settings();
+            }
+            "view.auto_analysis" => {
+                self.settings.analysis_on = !self.settings.analysis_on;
+                self.save_settings();
+                if self.settings.analysis_on {
+                    self.after_position_change();
+                }
+            }
+            "view.visual_hints" => {
+                self.settings.show_hints = !self.settings.show_hints;
+                self.save_settings();
+            }
+            "help.about" | "help.about_app" => self.show_about = true,
+            "help.show_log" => self.show_log = true,
+            "lang.auto" => self.set_language("auto"),
+            _ => {
+                if let Some(rest) = id.strip_prefix("mode.") {
+                    match rest {
+                        "0" => self.set_mode(Mode::VsEngine),
+                        "1" => self.set_mode(Mode::EngineMatch),
+                        "2" => self.set_mode(Mode::Analysis),
+                        "3" => self.set_mode(Mode::TwoPlayers),
+                        _ => {}
+                    }
+                } else if let Some(rest) = id.strip_prefix("level.") {
+                    if let Ok(lvl) = rest.parse::<u8>() {
+                        if (1..=5).contains(&lvl) {
+                            self.settings.level = lvl;
+                            self.save_settings();
+                        }
+                    }
+                } else if let Some(rest) = id.strip_prefix("opponent.") {
+                    if engines::all_engines().iter().any(|i| i.id == rest) {
+                        self.settings.opponent_engine = static_engine_id(rest).to_string();
+                        self.save_settings();
+                    }
+                } else if let Some(rest) = id.strip_prefix("analysis.") {
+                    if engines::all_engines().iter().any(|i| i.id == rest) {
+                        self.settings.analysis_engine = static_engine_id(rest).to_string();
+                        self.save_settings();
+                    }
+                } else if let Some(rest) = id.strip_prefix("lang.") {
+                    if l10n::CODES.contains(&rest) {
+                        self.set_language(rest);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn poll_native_menu_events(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.native_menu_rx else { return };
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        for ev in events {
+            self.handle_native_event(&ev.id.0, ctx);
+            // AppKit toggles check items itself; force a rebuild so the
+            // checkmarks re-sync with our state on the next frame.
+            self.native_menu_sig_stored.clear();
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn poll_native_menu_events(&mut self, _ctx: &egui::Context) {}
+
+    // — Feedback port: state.json snapshot + stdin console. —
+
+    fn snapshot_path() -> Option<std::path::PathBuf> {
+        static CACHE: std::sync::OnceLock<Option<std::path::PathBuf>> =
+            std::sync::OnceLock::new();
+        CACHE.get_or_init(Self::snapshot_path_uncached).clone()
+    }
+
+    fn snapshot_path_uncached() -> Option<std::path::PathBuf> {
+        match std::env::var("SIMPLECHESS_STATE_FILE") {
+            Ok(v) if v == "off" => None,
+            Ok(p) => Some(std::path::PathBuf::from(p)),
+            Err(_) => {
+                #[cfg(test)]
+                {
+                    None
+                }
+                #[cfg(not(test))]
+                {
+                    Settings::data_dir().map(|d| d.join("state.json"))
+                }
+            }
+        }
+    }
+
+    fn state_signature(&self) -> String {
+        format!(
+            "{}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}",
+            self.board.to_fen(),
+            self.mode,
+            self.history.len(),
+            self.candidates.first().map(|c| c.move_uci.as_str()).unwrap_or(""),
+            self.search_depth,
+            self.opponent_pending || self.analysis_pending,
+            self.selected,
+            self.match_records.len(),
+            self.match_running,
+            self.engine_status,
+        )
+    }
+
+    fn snapshot_json(&self) -> String {
+        let mode = match self.mode {
+            Mode::VsEngine => "engine",
+            Mode::EngineMatch => "match",
+            Mode::Analysis => "analysis",
+            Mode::TwoPlayers => "two",
+        };
+        let esc = |s: &str| json_escape(s);
+        let mut cands = String::new();
+        for c in &self.candidates {
+            let (kind, value) = match c.score {
+                Score::Cp(v) => ("cp", v),
+                Score::Mate(n) => ("mate", n),
+            };
+            if !cands.is_empty() {
+                cands.push(',');
+            }
+            cands.push_str(&format!(
+                "{{\"rank\":{},\"move\":\"{}\",\"score_kind\":\"{}\",\"score_value\":{},\"score_text\":\"{}\",\"white_value\":{},\"depth\":{},\"pv\":[{}]}}",
+                c.rank,
+                esc(&c.move_uci),
+                kind,
+                value,
+                esc(&c.score.format()),
+                c.score.white_value(),
+                c.depth,
+                c.pv.iter().map(|m| format!("\"{}\"", esc(m))).collect::<Vec<_>>().join(","),
+            ));
+        }
+        let history: Vec<String> = self
+            .history
+            .iter()
+            .map(|u| format!("\"{}\"", esc(u)))
+            .collect();
+        let standings: Vec<String> = crate::r#match::standings(&self.match_records)
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"engine\":\"{}\",\"played\":{},\"wins\":{},\"draws\":{},\"losses\":{},\"points_x2\":{}}}",
+                    esc(s.engine_id), s.played, s.wins, s.draws, s.losses, s.points_x2
+                )
+            })
+            .collect();
+        let records: Vec<String> = self
+            .match_records
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"game\":{},\"white\":\"{}\",\"black\":\"{}\",\"result\":\"{}\",\"reason\":\"{:?}\",\"plies\":{}}}",
+                    r.game_index,
+                    esc(r.white),
+                    esc(r.black),
+                    r.result,
+                    r.reason,
+                    r.moves_uci.len()
+                )
+            })
+            .collect();
+        let targets: Vec<String> = self
+            .targets
+            .iter()
+            .map(|m| format!("\"{}\"", esc(&m.uci)))
+            .collect();
+        format!(
+            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}}},\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            crate::version::FULL,
+            mode,
+            esc(&self.board.to_fen()),
+            self.board.turn(),
+            self.board.is_check(),
+            self.board.is_checkmate(),
+            self.board.is_stalemate(),
+            self.board.is_draw(),
+            esc(&self.status_text()),
+            history.join(","),
+            self.san_history
+                .iter()
+                .map(|u| format!("\"{}\"", esc(u)))
+                .collect::<Vec<_>>()
+                .join(","),
+            self.last_move
+                .map(|(f, t)| format!("\"{}-{}\"", f.to_uci(), t.to_uci()))
+                .unwrap_or_else(|| "null".into()),
+            self.selected
+                .map(|s| format!("\"{}\"", s.to_uci()))
+                .unwrap_or_else(|| "null".into()),
+            targets.join(","),
+            self.hint_move
+                .as_ref()
+                .map(|h| format!("\"{}\"", esc(h)))
+                .unwrap_or_else(|| "null".into()),
+            self.search_depth,
+            self.opponent_pending,
+            self.analysis_pending,
+            self.player_color,
+            self.settings.flipped,
+            cands,
+            self.thinking_engine
+                .map(|e| format!("\"{}\"", esc(e)))
+                .unwrap_or_else(|| "null".into()),
+            self.thinking_nodes,
+            self.thinking_max_depth,
+            self.thinking_started.is_some(),
+            esc(&self.engine_status),
+            self.settings.level,
+            esc(&self.settings.language),
+            esc(&self.settings.opponent_engine),
+            esc(&self.settings.analysis_engine),
+            self.settings.analysis_on,
+            self.settings.coach_on,
+            self.settings.show_hints,
+            esc(&self.settings.match_white),
+            esc(&self.settings.match_black),
+            self.match_running,
+            self.match_current,
+            self.match_total,
+            records.join(","),
+            standings.join(","),
+            match crate::log::file_path() {
+                Some(p) => format!("\"{}\"", esc(&p)),
+                None => "null".into(),
+            },
+        )
+    }
+
+    fn write_state_if_changed(&mut self) {
+        // Throttle signature checks: at most 5 writes/sec is plenty
+        // for a feedback snapshot (the FEN string is rebuilt here).
+        if let Some(t) = self.last_snapshot_check {
+            if t.elapsed() < std::time::Duration::from_millis(200) {
+                return;
+            }
+        }
+        self.last_snapshot_check = Some(Instant::now());
+        let Some(path) = Self::snapshot_path() else { return };
+        let sig = self.state_signature();
+        if sig == self.snapshot_sig_stored {
+            return;
+        }
+        self.snapshot_sig_stored = sig;
+        let json = self.snapshot_json();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
+    /// Bind address for the TCP feedback port: `--port` override wins,
+    /// then `SIMPLECHESS_BIND` (full addr), then `SIMPLECHESS_PORT`
+    /// (number → `0.0.0.0:N`, or full addr, or `off`), else localhost
+    /// `127.0.0.1:8765` (LAN exposure is explicit opt-in). GUI only.
+    fn resolve_port_spec(override_arg: Option<String>) -> Option<String> {
+        if let Some(v) = override_arg {
+            return if v == "off" { None } else { Some(v) };
+        }
+        if let Ok(v) = std::env::var("SIMPLECHESS_BIND") {
+            return if v == "off" { None } else { Some(v) };
+        }
+        if let Ok(v) = std::env::var("SIMPLECHESS_PORT") {
+            if v == "off" {
+                return None;
+            }
+            return if v.contains(':') {
+                Some(v)
+            } else {
+                Some(format!("0.0.0.0:{v}"))
+            };
+        }
+        // Localhost by default: LAN exposure is an explicit opt-in
+        // (`--port 0.0.0.0:8765`), never the silent default.
+        Some("127.0.0.1:8765".to_string())
+    }
+
+    fn spawn_stdin_console(tx: std::sync::mpsc::Sender<crate::feedback::ConsoleMsg>) {
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                match line {
+                    Ok(l) => {
+                        if tx.send(crate::feedback::ConsoleMsg::Line(l)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
+    fn board_ascii(&self) -> String {
+        let mut out = String::new();
+        for rank in (0..8u8).rev() {
+            out.push_str(&format!("{} ", rank + 1));
+            for file in 0..8u8 {
+                let sq = Square::from_coords(file, rank);
+                match self.board.piece_at(sq) {
+                    Some((Color::White, kind)) => out.push(kind.letter()),
+                    Some((Color::Black, kind)) => {
+                        out.push_str(&kind.letter().to_lowercase().to_string())
+                    }
+                    None => out.push('.'),
+                }
+                out.push(' ');
+            }
+            out.push('\n');
+        }
+        out.push_str("  a b c d e f g h");
+        out
+    }
+
+    fn poll_console(&mut self, ctx: &egui::Context) {
+        use crate::feedback::ConsoleMsg;
+        use std::io::Write;
+        let mut msgs = Vec::new();
+        if let Some(rx) = &self.console_rx {
+            while let Ok(msg) = rx.try_recv() {
+                msgs.push(msg);
+            }
+        }
+        for msg in msgs {
+            match msg {
+                ConsoleMsg::Line(line) => {
+                    let out = self.execute_console(&line, ctx);
+                    print!("{out}");
+                    let _ = std::io::stdout().flush();
+                }
+                ConsoleMsg::Request { line, reply } => {
+                    let out = self.execute_console(&line, ctx);
+                    let _ = reply.send(out);
+                }
+            }
+        }
+    }
+
+    fn execute_console(&mut self, raw: &str, ctx: &egui::Context) -> String {
+        let line = raw.trim();
+        if line.is_empty() {
+            return String::new();
+        }
+        crate::log::add(&format!("console: {line}"));
+        let (cmd, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let rest = rest.trim();
+        let mut out = String::new();
+        match cmd {
+            "help" => out.push_str(
+                "commands: ping | state | fen | board | moves | eval | engines | settings | log [N] | new [white|black|random] | undo | hint | mode <vs|match|analysis|two> | load <FEN> | matchengines <white> <black> | startmatch | stopmatch | quit\n",
+            ),
+            "ping" => out.push_str("pong\n"),
+            "state" => {
+                out.push_str(&self.snapshot_json());
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            "fen" => out.push_str(&format!("{}\n", self.board.to_fen())),
+            "board" => out.push_str(&format!("{}\n", self.board_ascii())),
+            "moves" => out.push_str(&format!(
+                "{}\n",
+                if self.history.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    self.history.join(" ")
+                }
+            )),
+            "eval" => {
+                if self.candidates.is_empty() {
+                    out.push_str(&format!(
+                        "no candidates yet (pending: opponent={} analysis={})\n",
+                        self.opponent_pending, self.analysis_pending
+                    ));
+                } else {
+                    for c in &self.candidates {
+                        out.push_str(&format!(
+                            "{}. {} {} (depth {}) pv: {}\n",
+                            c.rank,
+                            c.move_uci,
+                            c.score.format(),
+                            c.depth,
+                            c.pv.join(" ")
+                        ));
+                    }
+                }
+            }
+            "engines" => {
+                for info in engines::all_engines() {
+                    out.push_str(&format!(
+                        "{} {} — {} {} ({})\n",
+                        info.id,
+                        info.version,
+                        info.name,
+                        info.author,
+                        self.tr(info.description_key, &[])
+                    ));
+                }
+            }
+            "settings" => out.push_str(&format!("{}\n", self.settings.to_json().trim())),
+            "log" => {
+                let n: usize = rest.parse().unwrap_or(20);
+                let lines = crate::log::lines();
+                for l in lines.iter().rev().take(n.max(1)).rev() {
+                    out.push_str(&format!("{l}\n"));
+                }
+            }
+            "new" => match rest {
+                "white" | "black" | "random" => self.new_game_as(rest),
+                _ => self.new_game(),
+            },
+            "undo" => self.undo(),
+            "hint" => {
+                let before = self.hint_move.clone();
+                self.request_hint();
+                out.push_str(&format!(
+                    "hint: {}\n",
+                    self.hint_move.clone().or(before).unwrap_or_else(|| "(searching)".into())
+                ));
+            }
+            "mode" => match rest {
+                "vs" => self.set_mode(Mode::VsEngine),
+                "match" => self.set_mode(Mode::EngineMatch),
+                "analysis" => self.set_mode(Mode::Analysis),
+                "two" => self.set_mode(Mode::TwoPlayers),
+                _ => out.push_str("usage: mode <vs|match|analysis|two>\n"),
+            },
+            "load" => {
+                self.fen_input = rest.to_string();
+                self.load_fen_from_input();
+                if self.engine_status.is_empty() {
+                    out.push_str(&format!("loaded {}\n", self.board.to_fen()));
+                } else {
+                    out.push_str(&format!("error: {}\n", self.engine_status.clone()));
+                }
+            }
+            "matchengines" => {
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                let ids = engines::engine_ids();
+                if parts.len() == 2
+                    && ids.contains(&parts[0])
+                    && ids.contains(&parts[1])
+                    && parts[0] != parts[1]
+                {
+                    self.settings.match_white = parts[0].to_string();
+                    self.settings.match_black = parts[1].to_string();
+                    self.save_settings();
+                    out.push_str(&format!(
+                        "match engines: white={} black={}\n",
+                        self.settings.match_white, self.settings.match_black
+                    ));
+                } else {
+                    out.push_str("error: usage: matchengines <white-id> <black-id> (two different registered engines)\n");
+                }
+            }
+            "startmatch" => {
+                self.set_mode(Mode::EngineMatch);
+                self.start_match();
+                if self
+                    .error_dialog
+                    .as_ref()
+                    .map(|e| e.action == ErrorAction::FixMatchEngines)
+                    .unwrap_or(false)
+                {
+                    out.push_str(&format!("error: {}\n", self.engine_status.clone()));
+                } else {
+                    out.push_str(&format!(
+                        "match started: {} vs {} games={}\n",
+                        self.settings.match_white, self.settings.match_black, self.match_games
+                    ));
+                }
+            }
+            "stopmatch" => {
+                self.stop_match();
+                out.push_str("match stopped\n");
+            }
+            "quit" | "exit" => {
+                out.push_str("bye\n");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            other => out.push_str(&format!("unknown command '{other}' — type 'help'\n")),
+        }
+        out
+    }
+
+    fn show_dialogs(&mut self, ctx: &egui::Context) {
+        if self.show_game_files {
+            let mut open = self.show_game_files;
+            let saves = self.game_files_cache.clone();
+            let title = self.tr("dialog.game_files", &[]);
+            let name_label = self.tr("dialog.file_name", &[]);
+            let save_label = self.tr("dialog.save", &[]);
+            let close_label = self.tr("dialog.close", &[]);
+            let load_label = self.tr("app.load_position", &[]);
+            let delete_label = self.tr("dialog.delete", &[]);
+            let none_label = self.tr("app.none", &[]);
+            let mut do_save = false;
+            let mut do_overwrite = false;
+            let mut cancel_overwrite = false;
+            let mut load_name: Option<String> = None;
+            let mut delete_name: Option<String> = None;
+            let mut close_clicked = false;
+            let pending_overwrite = self.pending_overwrite.clone();
+            let overwrite_prompt = pending_overwrite
+                .as_ref()
+                .map(|p| format!("{}: {p}", self.tr("dialog.overwrite", &[])))
+                .unwrap_or_default();
+            let overwrite_label = self.tr("dialog.overwrite_confirm", &[]);
+            egui::Window::new(title)
+                .open(&mut open)
+                .default_width(520.0)
+                .show(ctx, |ui| {
+                    ui.label(&name_label);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.game_file_name)
+                            .desired_width(320.0),
+                    );
+                    if ui.button(&save_label).clicked() {
+                        do_save = true;
+                    }
+                    if pending_overwrite.is_some() {
+                        ui.label(&overwrite_prompt);
+                        ui.horizontal(|ui| {
+                            if ui.button(&overwrite_label).clicked() {
+                                do_overwrite = true;
+                            }
+                            if ui.button(&close_label).clicked() {
+                                cancel_overwrite = true;
+                            }
+                        });
+                    }
+                    ui.separator();
+                    if saves.is_empty() {
+                        ui.label(&none_label);
+                    }
+                    for (stem, date, plies) in &saves {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{stem} · {date} · {plies}"));
+                            if ui.button(&load_label).clicked() {
+                                load_name = Some(stem.clone());
+                            }
+                            if ui.button(&delete_label).clicked() {
+                                delete_name = Some(stem.clone());
+                            }
+                        });
+                    }
+                    if ui.button(&close_label).clicked() {
+                        close_clicked = true;
+                    }
+                });
+            if cancel_overwrite {
+                self.pending_overwrite = None;
+            }
+            let do_save_now = do_save || do_overwrite;
+            if do_save_now {
+                let name = self.game_file_name.clone();
+                let sanitized = sanitize_game_name(&name);
+                let exists = Self::games_dir()
+                    .map(|d| d.join(format!("{sanitized}.json")).exists())
+                    .unwrap_or(false);
+                if exists && !do_overwrite && self.pending_overwrite.as_deref() != Some(sanitized.as_str()) {
+                    self.pending_overwrite = Some(sanitized);
+                } else {
+                    match self.save_named(&name) {
+                        Ok(_) => {
+                            self.pending_overwrite = None;
+                            self.refresh_game_files();
+                        }
+                        Err(e) => {
+                            self.show_error(
+                                self.tr("error.save_failed", &[]),
+                                e,
+                                self.tr("error.save_io_hint", &[]),
+                                ErrorAction::Dismiss,
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(name) = load_name {
+                if self.load_named(&name).is_ok() {
+                    self.show_game_files = false;
+                }
+            }
+            if let Some(name) = delete_name {
+                if let Some(dir) = Self::games_dir() {
+                    let path = dir.join(format!("{}.json", sanitize_game_name(&name)));
+                    let _ = std::fs::remove_file(&path);
+                    crate::log::add(&format!("deleted saved game {name}"));
+                    self.refresh_game_files();
+                }
+            }
+            if close_clicked || !open {
+                self.show_game_files = false;
+            }
+        }
+        if let Some(err) = self.error_dialog.clone() {
+            let mut open = true;
+            let mut clicked_action = false;
+            let mut clicked_log = false;
+            let mut close_clicked = false;
+            let action_label = match err.action {
+                ErrorAction::FixMatchEngines => engines::all_engines()
+                    .into_iter()
+                    .find(|i| i.id != self.settings.match_white)
+                    .map(|o| self.tr("app.fix_black_engine", &[o.name])),
+                ErrorAction::ResetPosition => Some(self.tr("app.new_game", &[])),
+                ErrorAction::FocusFen => Some(self.tr("dialog.focus_fen", &[])),
+                ErrorAction::Dismiss => None,
+            };
+            let close_label = self.tr("dialog.close", &[]);
+            let log_label = self.tr("help.show_log", &[]);
+            egui::Window::new(err.title.clone())
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(egui::RichText::new(&err.message).strong());
+                    ui.label(
+                        egui::RichText::new(&err.hint)
+                            .italics()
+                            .color(Color32::from_rgb(120, 120, 120)),
+                    );
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if let Some(label) = &action_label {
+                            if ui.button(label).clicked() {
+                                clicked_action = true;
+                            }
+                        }
+                        if err.action == ErrorAction::ResetPosition
+                            && ui.button(&log_label).clicked()
+                        {
+                            clicked_log = true;
+                        }
+                        if ui.button(&close_label).clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            if clicked_action {
+                match err.action {
+                    ErrorAction::FixMatchEngines => self.fix_same_engine_match(),
+                    ErrorAction::ResetPosition => {
+                        self.error_dialog = None;
+                        self.new_game();
+                    }
+                    ErrorAction::FocusFen => {
+                        self.error_dialog = None;
+                        self.fen_focus_pending = true;
+                    }
+                    ErrorAction::Dismiss => {
+                        self.error_dialog = None;
+                    }
+                }
+            } else if clicked_log {
+                self.show_log = true;
+            } else if close_clicked || !open {
+                self.error_dialog = None;
+            }
+        }
+        if self.show_about {
+            let mut open = self.show_about;
+            let mut text = format!("SimpleChess v{}\n\n", crate::version::DISPLAY);
+            for info in engines::all_engines() {
+                text.push_str(&format!(
+                    "{} {} ({}) — {}\n",
+                    info.name,
+                    info.version,
+                    info.author,
+                    self.tr(info.description_key, &[])
+                ));
+            }
+            text.push_str(&format!(
+                "\nv{}\n\n{}",
+                crate::version::FULL,
+                self.tr("dialog.about_commands", &[])
+            ));
+            let close_label = self.tr("dialog.close", &[]);
+            let mut close_clicked = false;
+            egui::Window::new(self.tr("help.about", &[]))
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(text.clone());
+                    if ui.button(&close_label).clicked() {
+                        close_clicked = true;
+                    }
+                });
+            if close_clicked {
+                open = false;
+            }
+            self.show_about = open;
+        }
+        if self.show_log {
+            let mut open = self.show_log;
+            let text = self.log_text();
+            let copy_label = self.tr("dialog.copy", &[]);
+            let close_label = self.tr("dialog.close", &[]);
+            let mut close_clicked = false;
+            egui::Window::new(self.tr("help.show_log", &[]))
+                .open(&mut open)
+                .default_width(560.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(&text).monospace());
+                        });
+                    ui.horizontal(|ui| {
+                        if ui.button(&copy_label).clicked() {
+                            ui.ctx().copy_text(text.clone());
+                        }
+                        if ui.button(&close_label).clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            if close_clicked {
+                open = false;
+            }
+            self.show_log = open;
+        }
+        if self.show_export {
+            let mut open = self.show_export;
+            let text = self.export_text_cache.clone();
+            let copy_label = self.tr("dialog.copy", &[]);
+            let close_label = self.tr("dialog.close", &[]);
+            let mut close_clicked = false;
+            egui::Window::new(self.tr("file.export_pgn", &[]))
+                .open(&mut open)
+                .default_width(560.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(&text).monospace());
+                        });
+                    ui.horizontal(|ui| {
+                        if ui.button(&copy_label).clicked() {
+                            ui.ctx().copy_text(text.clone());
+                        }
+                        if ui.button(&close_label).clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            if close_clicked {
+                open = false;
+            }
+            self.show_export = open;
+        }
+    }
+
+    fn ensure_textures(&mut self, ctx: &egui::Context) {
+        for (color, kind) in pieces::ALL {
+            if !self.textures.contains_key(&(color, kind)) {
+                if let Some(tex) = pieces::load_texture(ctx, color, kind) {
+                    self.textures.insert((color, kind), tex);
+                }
+            }
+        }
+    }
+}
+
+fn display_square(col: usize, row: usize, flipped: bool) -> Square {
+    let file = if flipped { 7 - col } else { col } as u8;
+    let rank = if flipped { row } else { 7 - row } as u8;
+    Square::from_coords(file, rank)
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Compact node count for the thinking panel: 999, 12.3k, 2.5M.
+fn format_nodes(n: u64) -> String {
+    if n < 1_000 {
+        n.to_string()
+    } else if n < 1_000_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    }
+}
+
+/// A saved game: starting position + played moves + the settings that
+/// give them context. Serialized as flat JSON (all values are codes,
+/// numbers or UCI strings — no escaping surprises).
+struct GameSave {
+    game_start_fen: String,
+    history_uci: Vec<String>,
+    mode: String,
+    player_color: String,
+    player_current: String,
+    level: u8,
+    flipped: bool,
+    opponent_engine: String,
+    analysis_engine: String,
+    match_white: String,
+    match_black: String,
+}
+
+impl GameSave {
+    fn serialize(&self, saved_at_unix: u64) -> String {
+        let hist: Vec<String> = self
+            .history_uci
+            .iter()
+            .map(|u| format!("\"{}\"", json_escape(u)))
+            .collect();
+        format!(
+            "{{\n  \"format_version\": 1,\n  \"saved_at_unix\": {saved_at_unix},\n  \"game_start_fen\": \"{}\",\n  \"history_uci\": [{}],\n  \"mode\": \"{}\",\n  \"player_color\": \"{}\",\n  \"player_current\": \"{}\",\n  \"level\": {},\n  \"flipped\": {},\n  \"opponent_engine\": \"{}\",\n  \"analysis_engine\": \"{}\",\n  \"match_white\": \"{}\",\n  \"match_black\": \"{}\"\n}}\n",
+            json_escape(&self.game_start_fen),
+            hist.join(", "),
+            json_escape(&self.mode),
+            json_escape(&self.player_color),
+            json_escape(&self.player_current),
+            self.level,
+            self.flipped,
+            json_escape(&self.opponent_engine),
+            json_escape(&self.analysis_engine),
+            json_escape(&self.match_white),
+            json_escape(&self.match_black),
+        )
+    }
+
+    fn parse(text: &str) -> Result<GameSave, String> {
+        let game_start_fen = crate::settings::get_str(text, "game_start_fen")
+            .ok_or_else(|| "missing game_start_fen".to_string())?;
+        let history_uci =
+            save_get_str_array(text, "history_uci").ok_or_else(|| "missing history_uci".to_string())?;
+        Board::from_fen(&game_start_fen)?;
+        Ok(GameSave {
+            game_start_fen,
+            history_uci,
+            mode: crate::settings::get_str(text, "mode").unwrap_or_else(|| "engine".into()),
+            player_color: crate::settings::get_str(text, "player_color").unwrap_or_else(|| "white".into()),
+            player_current: crate::settings::get_str(text, "player_current").unwrap_or_default(),
+            level: crate::settings::get_int(text, "level").unwrap_or(3).clamp(1, 5) as u8,
+            flipped: crate::settings::get_bool(text, "flipped").unwrap_or(false),
+            opponent_engine: crate::settings::get_str(text, "opponent_engine")
+                .unwrap_or_else(|| engines::DEFAULT_ENGINE.into()),
+            analysis_engine: crate::settings::get_str(text, "analysis_engine")
+                .unwrap_or_else(|| engines::DEFAULT_ENGINE.into()),
+            match_white: crate::settings::get_str(text, "match_white").unwrap_or_else(|| "ember".into()),
+            match_black: crate::settings::get_str(text, "match_black").unwrap_or_else(|| "random".into()),
+        })
+    }
+}
+
+fn save_get_str_array(text: &str, key: &str) -> Option<Vec<String>> {
+    let needle = format!("\"{key}\"");
+    let pos = text.find(&needle)?;
+    let rest = &text[pos + needle.len()..];
+    let start = rest.find('[')?;
+    let end = rest[start..].find(']')? + start;
+    let inner = &rest[start + 1..end];
+    let mut out = Vec::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            let mut s = String::new();
+            while let Some(c2) = chars.next() {
+                if c2 == '\\' {
+                    if let Some(n) = chars.next() {
+                        s.push(n);
+                    }
+                } else if c2 == '"' {
+                    break;
+                } else {
+                    s.push(c2);
+                }
+            }
+            out.push(s);
+        }
+    }
+    Some(out)
+}
+
+/// File-stem-safe save name: trimmed, `.json` stripped, unsafe chars → `-`.
+fn sanitize_game_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stem = trimmed.strip_suffix(".json").unwrap_or(trimmed);
+    let mut out: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while out.starts_with('-') {
+        out.remove(0);
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        format!("game-{}", crate::log::now_stamp())
+    } else {
+        out
+    }
+}
+
+/// Depth argument for the thinking label: "…" until the first search
+/// iteration completes, then the current depth number.
+fn thinking_depth_arg(depth: u32) -> String {
+    if depth == 0 {
+        "…".to_string()
+    } else {
+        depth.to_string()
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_events();
+        self.poll_native_menu_events(ctx);
+        self.poll_console(ctx);
+        #[cfg(target_os = "macos")]
+        if self.native_menu_rx.is_some() {
+            let sig = self.native_menu_signature();
+            if sig != self.native_menu_sig_stored {
+                self.rebuild_native_menu();
+            }
+        }
+        if self.thinking_active() {
+            ctx.set_cursor_icon(egui::CursorIcon::Progress);
+        }
+        // Menu shortcuts (AGENTS.md §Menus): platform primary modifier.
+        if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+            self.show_about = !self.show_about;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_about = false;
+            self.show_log = false;
+            self.show_export = false;
+            self.show_game_files = false;
+        }
+        let cmd = |key: egui::Key| {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key))
+        };
+        let cmd_shift_s = ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)
+        });
+        if cmd_shift_s {
+            self.open_game_files();
+        } else if cmd(egui::Key::N) {
+            self.new_game_as("white");
+        } else if cmd(egui::Key::O) {
+            self.fen_focus_pending = true;
+        } else if cmd(egui::Key::S) {
+            self.open_export();
+        } else if cmd(egui::Key::Q) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if !self.fen_focused && cmd(egui::Key::Z) {
+            self.undo();
+        }
+
+        // Menu bar (AGENTS.md §Menus): native NSMenu on macOS (muda);
+        // this in-window egui bar is the fallback on other platforms
+        // or if the native menu could not be installed. The command
+        // bar below mirrors the primary actions either way.
+        if !self.native_menu_active() {
+            egui::TopBottomPanel::top("menubar").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button(self.tr("menu.file", &[]), |ui| {
+                    if ui.button(self.tr("file.new_white", &[])).clicked() {
+                        self.new_game_as("white");
+                    }
+                    if ui.button(self.tr("file.new_black", &[])).clicked() {
+                        self.new_game_as("black");
+                    }
+                    if ui.button(self.tr("file.new_random", &[])).clicked() {
+                        self.new_game_as("random");
+                    }
+                    ui.separator();
+                    if ui.button(self.tr("file.load_fen", &[])).clicked() {
+                        self.fen_focus_pending = true;
+                    }
+                    if ui.button(self.tr("menu.save_game", &[])).clicked() {
+                        self.open_game_files();
+                    }
+                    if ui.button(self.tr("menu.load_game", &[])).clicked() {
+                        self.open_game_files();
+                    }
+                    if ui.button(self.tr("file.copy_fen", &[])).clicked() {
+                        let fen = self.board.to_fen();
+                        ui.ctx().copy_text(fen);
+                    }
+                    if ui.button(self.tr("file.export_pgn", &[])).clicked() {
+                        self.open_export();
+                    }
+                    ui.separator();
+                    if ui.button(self.tr("file.exit", &[])).clicked() {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+                let engines_before = (
+                    self.settings.opponent_engine.clone(),
+                    self.settings.analysis_engine.clone(),
+                );
+                ui.menu_button(self.tr("menu.game", &[]), |ui| {
+                    if ui
+                        .add_enabled(self.can_hint(), egui::Button::new(self.tr("app.hint", &[])))
+                        .clicked()
+                    {
+                        self.request_hint();
+                    }
+                    if ui.button(self.tr("app.undo", &[])).clicked() {
+                        self.undo();
+                    }
+                    if ui.button(self.tr("app.flip", &[])).clicked() {
+                        self.settings.flipped = !self.settings.flipped;
+                        self.save_settings();
+                    }
+                    ui.separator();
+                    ui.menu_button(self.tr("game.mode", &[]), |ui| {
+                        for (mode, key) in [
+                            (Mode::VsEngine, "app.mode_vs"),
+                            (Mode::EngineMatch, "app.mode_match"),
+                            (Mode::Analysis, "app.mode_analysis"),
+                            (Mode::TwoPlayers, "app.mode_two"),
+                        ] {
+                            let mark = if self.mode == mode { "✓ " } else { "" };
+                            if ui.button(format!("{mark}{}", self.tr(key, &[]))).clicked() {
+                                self.set_mode(mode);
+                            }
+                        }
+                    });
+                    ui.menu_button(self.tr("app.difficulty", &[]), |ui| {
+                        for lvl in 1..=5u8 {
+                            let key = format!("app.level{lvl}");
+                            let mark = if self.settings.level == lvl { "✓ " } else { "" };
+                            if ui.button(format!("{mark}{}", self.tr(&key, &[]))).clicked() {
+                                self.settings.level = lvl;
+                                self.save_settings();
+                            }
+                        }
+                    });
+                    ui.menu_button(self.tr("app.opponent_engine", &[]), |ui| {
+                        for info in engines::all_engines() {
+                            ui.selectable_value(
+                                &mut self.settings.opponent_engine,
+                                info.id.to_string(),
+                                format!("{} — {}", info.name, info.author),
+                            );
+                        }
+                    });
+                    ui.menu_button(self.tr("app.analysis_engine", &[]), |ui| {
+                        for info in engines::all_engines() {
+                            ui.selectable_value(
+                                &mut self.settings.analysis_engine,
+                                info.id.to_string(),
+                                format!("{} — {}", info.name, info.author),
+                            );
+                        }
+                    });
+                });
+                if self.settings.opponent_engine != engines_before.0
+                    || self.settings.analysis_engine != engines_before.1
+                {
+                    self.save_settings();
+                }
+                ui.menu_button(self.tr("menu.view", &[]), |ui| {
+                    let mut analysis_on = self.settings.analysis_on;
+                    if ui.checkbox(&mut analysis_on, self.tr("view.auto_analysis", &[])).changed() {
+                        self.settings.analysis_on = analysis_on;
+                        self.save_settings();
+                        if analysis_on {
+                            self.after_position_change();
+                        }
+                    }
+                    let mut show_hints = self.settings.show_hints;
+                    if ui.checkbox(&mut show_hints, self.tr("view.visual_hints", &[])).changed() {
+                        self.settings.show_hints = show_hints;
+                        self.save_settings();
+                    }
+                    ui.separator();
+                    ui.menu_button(self.tr("app.language", &[]), |ui| {
+                        let mark = if self.settings.language == "auto" { "✓ " } else { "" };
+                        if ui
+                            .button(format!("{mark}{}", self.tr("app.system_default", &[])))
+                            .clicked()
+                        {
+                            self.set_language("auto");
+                        }
+                        ui.separator();
+                        for (code, name) in l10n::CODES.iter().zip(l10n::AUTONYMS.iter()) {
+                            let mark = if self.lang == *code { "✓ " } else { "" };
+                            if ui.button(format!("{mark}{name}")).clicked() {
+                                self.set_language(code);
+                            }
+                        }
+                    });
+                });
+                ui.menu_button(self.tr("menu.help", &[]), |ui| {
+                    if ui.button(self.tr("help.about", &[])).clicked() {
+                        self.show_about = true;
+                    }
+                    ui.separator();
+                    if ui.button(self.tr("help.show_log", &[])).clicked() {
+                        self.show_log = true;
+                    }
+                });
+            });
+            });
+        }
+
+        egui::TopBottomPanel::top("command").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button(self.tr("app.new_game", &[])).clicked() {
+                    self.new_game();
+                }
+                let undo_enabled = !self.fen_stack.is_empty() && self.mode != Mode::EngineMatch;
+                if ui
+                    .add_enabled(undo_enabled, egui::Button::new(self.tr("app.undo", &[])))
+                    .clicked()
+                {
+                    self.undo();
+                }
+                let flipped = self.settings.flipped;
+                if ui.button(self.tr("app.flip", &[])).clicked() {
+                    self.settings.flipped = !flipped;
+                    self.save_settings();
+                }
+                if ui
+                    .add_enabled(self.can_hint(), egui::Button::new(self.tr("app.hint", &[])))
+                    .clicked()
+                {
+                    self.request_hint();
+                }
+                if self.thinking_active() {
+                    ui.spinner();
+                }
+                ui.separator();
+                ui.label(self.tr("app.language", &[]));
+                for (code, name) in l10n::CODES.iter().zip(l10n::AUTONYMS.iter()) {
+                    let mark = if self.lang == *code { "✓ " } else { "" };
+                    if ui.button(format!("{mark}{name}")).clicked() {
+                        self.set_language(code);
+                    }
+                }
+            });
+
+            ui.horizontal(|ui| {
+                let modes = [
+                    (Mode::VsEngine, "app.mode_vs"),
+                    (Mode::EngineMatch, "app.mode_match"),
+                    (Mode::Analysis, "app.mode_analysis"),
+                    (Mode::TwoPlayers, "app.mode_two"),
+                ];
+                for (mode, key) in modes {
+                    let mark = if self.mode == mode { "✓ " } else { "" };
+                    if ui.button(format!("{mark}{}", self.tr(key, &[]))).clicked() {
+                        self.set_mode(mode);
+                    }
+                }
+                if self.mode == Mode::VsEngine {
+                    ui.separator();
+                    ui.label(self.tr("app.difficulty", &[]));
+                    for lvl in 1..=5u8 {
+                        let key = format!("app.level{lvl}");
+                        let mark = if self.settings.level == lvl { "✓ " } else { "" };
+                        if ui.button(format!("{mark}{}", self.tr(&key, &[]))).clicked() {
+                            self.settings.level = lvl;
+                            self.save_settings();
+                        }
+                    }
+                    ui.separator();
+                    for (color, key) in [
+                        (Color::White, "app.white"),
+                        (Color::Black, "app.black"),
+                    ] {
+                        let mark = if self.player_color == color { "✓ " } else { "" };
+                        if ui.button(format!("{mark}{}", self.tr(key, &[]))).clicked() {
+                            self.player_color = color;
+                            self.settings.player_color =
+                                if color == Color::White { "white" } else { "black" }.into();
+                            self.save_settings();
+                            self.new_game();
+                        }
+                    }
+                }
+            });
+
+            if self.mode == Mode::VsEngine || self.mode == Mode::Analysis {
+                ui.horizontal(|ui| {
+                    if self.mode == Mode::VsEngine {
+                        ui.label(self.tr("app.opponent_engine", &[]));
+                        let before = self.settings.opponent_engine.clone();
+                        egui::ComboBox::from_id_salt("opponent_engine")
+                            .selected_text(engine_name(&before))
+                            .show_ui(ui, |ui| {
+                                for info in engines::all_engines() {
+                                    ui.selectable_value(
+                                        &mut self.settings.opponent_engine,
+                                        info.id.to_string(),
+                                        info.name,
+                                    );
+                                }
+                            });
+                        if self.settings.opponent_engine != before {
+                            self.save_settings();
+                        }
+                    }
+                    ui.label(self.tr("app.analysis_engine", &[]));
+                    let before = self.settings.analysis_engine.clone();
+                    egui::ComboBox::from_id_salt("analysis_engine")
+                        .selected_text(engine_name(&before))
+                        .show_ui(ui, |ui| {
+                            for info in engines::all_engines() {
+                                ui.selectable_value(
+                                    &mut self.settings.analysis_engine,
+                                    info.id.to_string(),
+                                    info.name,
+                                );
+                            }
+                        });
+                    if self.settings.analysis_engine != before {
+                        self.save_settings();
+                        if self.mode == Mode::Analysis && self.settings.analysis_on {
+                            self.send_analysis(false);
+                        }
+                    }
+                });
+            }
+
+            if let Some(options) = &self.pending_promotion.clone() {
+                ui.horizontal(|ui| {
+                    for m in options {
+                        let label = m
+                            .promotion
+                            .map(|p| p.letter().to_string())
+                            .unwrap_or_else(|| m.uci.clone());
+                        if ui.button(label).clicked() {
+                            let chosen = m.clone();
+                            let _ = self.apply_user_move(chosen);
+                        }
+                    }
+                });
+            }
+        });
+
+        egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if !self.engine_status.is_empty() {
+                    ui.label(&self.engine_status.clone());
+                } else if self.match_running {
+                    ui.spinner();
+                    let who = self
+                        .thinking_engine
+                        .map(engine_name)
+                        .unwrap_or_default();
+                    let txt = if who.is_empty() {
+                        self.tr("app.thinking", &[])
+                    } else {
+                        format!("{}: {}", self.tr("app.thinking", &[]), who)
+                    };
+                    ui.label(
+                        egui::RichText::new(txt)
+                            .color(Color32::from_rgb(230, 170, 60)),
+                    );
+                } else if self.opponent_pending || self.analysis_pending {
+                    ui.spinner();
+                    let d = thinking_depth_arg(self.search_depth);
+                    ui.label(
+                        egui::RichText::new(self.tr("app.engine_thinking", &[&d]))
+                            .color(Color32::from_rgb(230, 170, 60)),
+                    );
+                } else {
+                    ui.label(self.status_text());
+                }
+                ui.separator();
+                ui.label(self.tr("app.hint_click", &[]));
+            });
+        });
+
+        egui::SidePanel::right("panel")
+            .default_width(270.0)
+            .show(ctx, |ui| {
+                ui.heading("SimpleChess");
+                ui.label(self.status_text());
+                if let Some(best) = self.candidates.first() {
+                    let d = self.search_depth.to_string();
+                    ui.label(format!(
+                        "{} · {} {}",
+                        best.score.format(),
+                        self.tr("app.depth_label", &[]),
+                        d
+                    ));
+                }
+                ui.separator();
+                ui.heading(self.tr("app.best_moves", &[]));
+                let clickable = self.can_user_move();
+                let best_moves: Vec<Candidate> = self.candidates.iter().take(3).cloned().collect();
+                for cand in best_moves {
+                    let san = self
+                        .board
+                        .legal_moves()
+                        .into_iter()
+                        .find(|m| m.uci == cand.move_uci)
+                        .map(|m| self.board.san_of(&m))
+                        .unwrap_or_else(|| cand.move_uci.clone());
+                    let label = format!("{}. {} {}", cand.rank, san, cand.score.format());
+                    if ui.add_enabled(clickable, egui::Button::new(label)).clicked() {
+                        let _ = self.try_move_uci(&cand.move_uci.clone());
+                    }
+                }
+                if let Some(first) = self.candidates.first() {
+                    ui.label(format!("line: {}", first.pv.join(" ")));
+                }
+
+                // Live engine thinking: who is searching, how deep, how
+                // many nodes, for how long, and the best line so far.
+                if let Some(eid) = self.thinking_engine {
+                    ui.separator();
+                    ui.heading(self.tr("app.thinking", &[]));
+                    let pending = self.opponent_pending || self.analysis_pending;
+                    let depth_text = if self.search_depth == 0 && self.thinking_max_depth > 0 {
+                        // Match searches report no per-depth progress.
+                        format!("<={}", self.thinking_max_depth)
+                    } else if self.thinking_max_depth > 0 {
+                        format!("{}/{}", self.search_depth, self.thinking_max_depth)
+                    } else {
+                        self.search_depth.to_string()
+                    };
+                    ui.horizontal(|ui| {
+                        if pending {
+                            ui.spinner();
+                        }
+                        ui.label(format!(
+                            "{} · {} {}",
+                            engine_name(eid),
+                            self.tr("app.depth_label", &[]),
+                            depth_text
+                        ));
+                    });
+                    let elapsed = self
+                        .thinking_started
+                        .map(|t| t.elapsed().as_secs_f64())
+                        .unwrap_or(0.0);
+                    ui.label(format!(
+                        "{}: {} · {}: {:.1}s",
+                        self.tr("app.nodes", &[]),
+                        format_nodes(self.thinking_nodes),
+                        self.tr("app.elapsed", &[]),
+                        elapsed
+                    ));
+                    if let Some(best) = self.candidates.first() {
+                        let san = self
+                            .board
+                            .legal_moves()
+                            .into_iter()
+                            .find(|m| m.uci == best.move_uci)
+                            .map(|m| self.board.san_of(&m))
+                            .unwrap_or_else(|| best.move_uci.clone());
+                        ui.label(format!(
+                            "{}: {} {}",
+                            self.tr("app.best_so_far", &[]),
+                            san,
+                            best.score.format()
+                        ));
+                        ui.label(format!("pv: {}", best.pv.join(" ")));
+                    }
+                }
+
+                // Game history: SAN moves in two columns, auto-scrolled.
+                ui.separator();
+                ui.heading(self.tr("app.history", &[]));
+                if self.san_history.is_empty() {
+                    ui.label(self.tr("app.none", &[]));
+                } else {
+                    let total = self.san_history.len();
+                    let start_no = self.game_start_fullmove;
+                    egui::ScrollArea::vertical()
+                        .id_salt("move_history")
+                        .auto_shrink([false, false])
+                        .max_height(170.0)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            let mut i = 0;
+                            while i < total {
+                                let num = start_no + (i / 2) as u32;
+                                let white = self.san_history[i].clone();
+                                let black = self.san_history.get(i + 1).cloned();
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("{num}."));
+                                    if i + 1 == total {
+                                        ui.label(egui::RichText::new(white).strong());
+                                    } else {
+                                        ui.label(white);
+                                    }
+                                    if let Some(b) = black {
+                                        if i + 2 == total {
+                                            ui.label(egui::RichText::new(b).strong());
+                                        } else {
+                                            ui.label(b);
+                                        }
+                                    }
+                                });
+                                i += 2;
+                            }
+                        });
+                }
+
+                if self.mode == Mode::EngineMatch {
+                    ui.separator();
+                    ui.heading(self.tr("app.mode_match", &[]));
+                    if self.match_total > 0 {
+                        let cur = self.match_current.to_string();
+                        let tot = self.match_total.to_string();
+                        ui.label(self.tr("app.match_progress", &[&cur, &tot]));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(self.tr("app.white", &[]));
+                        let before = self.settings.match_white.clone();
+                        egui::ComboBox::from_id_salt("match_white")
+                            .selected_text(engine_name(&before))
+                            .show_ui(ui, |ui| {
+                                for info in engines::all_engines() {
+                                    ui.selectable_value(
+                                        &mut self.settings.match_white,
+                                        info.id.to_string(),
+                                        info.name,
+                                    );
+                                }
+                            });
+                        if self.settings.match_white != before {
+                            self.save_settings();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(self.tr("app.black", &[]));
+                        let before = self.settings.match_black.clone();
+                        egui::ComboBox::from_id_salt("match_black")
+                            .selected_text(engine_name(&before))
+                            .show_ui(ui, |ui| {
+                                for info in engines::all_engines() {
+                                    ui.selectable_value(
+                                        &mut self.settings.match_black,
+                                        info.id.to_string(),
+                                        info.name,
+                                    );
+                                }
+                            });
+                        if self.settings.match_black != before {
+                            self.save_settings();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(self.tr("app.games", &[]));
+                        for n in [2u32, 4, 6, 10] {
+                            let mark = if self.match_games == n { "✓ " } else { "" };
+                            if ui.button(format!("{mark}{n}")).clicked() {
+                                self.match_games = n;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(self.tr("app.budget", &[]));
+                        if ui.button(self.tr("app.depth_label", &[])).clicked() {
+                            self.match_budget_time = false;
+                        }
+                        if ui.button(self.tr("app.speed", &[])).clicked() {
+                            // Time budget shares the speed row's label space; values below.
+                        }
+                        for d in 1..=4u32 {
+                            let mark = if !self.match_budget_time && self.match_depth == d { "✓ " } else { "" };
+                            if ui.button(format!("{mark}{d}")).clicked() {
+                                self.match_budget_time = false;
+                                self.match_depth = d;
+                            }
+                        }
+                        for ms in [250u64, 500, 1000] {
+                            let mark = if self.match_budget_time && self.match_time_ms == ms { "✓ " } else { "" };
+                            if ui.button(format!("{mark}{ms}ms")).clicked() {
+                                self.match_budget_time = true;
+                                self.match_time_ms = ms;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for (delay, key) in [
+                            (0u64, "app.speed_instant"),
+                            (500, "app.speed_watch"),
+                            (1500, "app.speed_calm"),
+                        ] {
+                            let mark = if self.match_delay_ms == delay { "✓ " } else { "" };
+                            if ui.button(format!("{mark}{}", self.tr(key, &[]))).clicked() {
+                                self.match_delay_ms = delay;
+                            }
+                        }
+                    });
+                    if self.match_running {
+                        if ui.button(self.tr("app.stop_match", &[])).clicked() {
+                            self.stop_match();
+                        }
+                    } else if ui.button(self.tr("app.start_match", &[])).clicked() {
+                        self.start_match();
+                    }
+                    ui.separator();
+                    ui.heading(self.tr("app.standings", &[]));
+                    for s in crate::r#match::standings(&self.match_records) {
+                        let pts = if s.points_x2 % 2 == 0 {
+                            format!("{}", s.points_x2 / 2)
+                        } else {
+                            format!("{}.5", s.points_x2 / 2)
+                        };
+                        ui.label(format!(
+                            "{}: {pts} ({}W {}D {}L)",
+                            engine_name(s.engine_id),
+                            s.wins,
+                            s.draws,
+                            s.losses
+                        ));
+                    }
+                }
+
+                ui.separator();
+                ui.label(self.tr("app.fen_label", &[]));
+                let fen_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.fen_input)
+                        .desired_width(ui.available_width()),
+                );
+                if self.fen_focus_pending {
+                    fen_resp.request_focus();
+                    self.fen_focus_pending = false;
+                }
+                self.fen_focused = fen_resp.has_focus();
+                let load_clicked = ui.button(self.tr("app.load_position", &[])).clicked();
+                let enter_pressed = fen_resp.has_focus()
+                    && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
+                if load_clicked || enter_pressed {
+                    self.load_fen_from_input();
+                }
+                ui.separator();
+                ui.heading(self.tr("app.engines", &[]));
+                for info in engines::all_engines() {
+                    ui.label(format!(
+                        "{} {} — {}",
+                        info.name,
+                        info.version,
+                        self.tr(info.description_key, &[])
+                    ));
+                }
+            });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.ensure_textures(ctx);
+            let avail = ui.available_size();
+            let bar_w = 22.0_f32;
+            let gap = 10.0_f32;
+            let size = (avail.x - bar_w - gap).min(avail.y).max(50.0);
+            let total_w = size + bar_w + gap;
+            let origin = Pos2::new(
+                ui.min_rect().min.x + (avail.x - total_w) / 2.0,
+                ui.min_rect().min.y + (avail.y - size) / 2.0,
+            );
+
+            // Evaluation bar (White's perspective; white grows from bottom).
+            let bar_rect = Rect::from_min_size(origin, Vec2::new(bar_w, size));
+            let p_white = match self.candidates.first() {
+                Some(c) => {
+                    let cp = (c.score.white_value() as f32).clamp(-1200.0, 1200.0);
+                    1.0 / (1.0 + (-cp / 500.0).exp())
+                }
+                None => 0.5,
+            };
+            painter_rect(ui, bar_rect, Color32::from_rgb(25, 25, 25));
+            let white_h = size * p_white;
+            let white_rect = Rect::from_min_size(
+                Pos2::new(origin.x, origin.y + size - white_h),
+                Vec2::new(bar_w, white_h),
+            );
+            painter_rect(ui, white_rect, Color32::WHITE);
+            ui.painter().rect_stroke(
+                bar_rect,
+                0.0,
+                Stroke::new(1.0_f32, Color32::from_rgb(120, 120, 120)),
+            );
+
+            let board_origin = Pos2::new(origin.x + bar_w + gap, origin.y);
+            let flipped = self.settings.flipped;
+            let cell = size / 8.0;
+            let painter = ui.painter().clone();
+
+            // Hint arrow is drawn after the squares.
+            let hint_from_to: Option<(Square, Square)> = self
+                .hint_move
+                .as_ref()
+                .filter(|_| self.settings.show_hints)
+                .and_then(|uci| {
+                self.board
+                    .legal_moves()
+                    .into_iter()
+                    .find(|m| &m.uci == uci)
+                    .map(|m| (m.from, m.to))
+            });
+
+            for row in 0..8 {
+                for col in 0..8 {
+                    let sq = display_square(col, row, flipped);
+                    let min = Pos2::new(
+                        board_origin.x + col as f32 * cell,
+                        board_origin.y + row as f32 * cell,
+                    );
+                    let rect = Rect::from_min_size(min, Vec2::new(cell, cell));
+                    let dark = (sq.file() + sq.rank()) % 2 == 0;
+                    painter.rect_filled(rect, 0.0, if dark { DARK } else { LIGHT });
+
+                    if let Some((f, t)) = self.last_move {
+                        if sq == f || sq == t {
+                            painter.rect_filled(
+                                rect,
+                                0.0,
+                                Color32::from_rgba_unmultiplied(255, 220, 80, 90),
+                            );
+                        }
+                    }
+                    if self.selected == Some(sq) {
+                        painter.rect_stroke(
+                            rect,
+                            0.0,
+                            Stroke::new(3.0_f32, Color32::from_rgb(40, 40, 40)),
+                        );
+                    }
+                    if self.board.is_check()
+                        && self.board.king_square(self.board.turn()) == Some(sq)
+                    {
+                        painter.rect_filled(
+                            rect,
+                            0.0,
+                            Color32::from_rgba_unmultiplied(230, 60, 50, 110),
+                        );
+                    }
+                    for target in self.targets.iter().filter(|_| self.settings.show_hints) {
+                        if target.to == sq && self.selected == Some(target.from) {
+                            let center = rect.center();
+                            if target.captured.is_some() {
+                                painter.circle_stroke(
+                                    center,
+                                    cell * 0.42,
+                                    Stroke::new(
+                                        3.0_f32,
+                                        Color32::from_rgba_unmultiplied(30, 30, 30, 170),
+                                    ),
+                                );
+                            } else {
+                                painter.circle_filled(
+                                    center,
+                                    cell * 0.16,
+                                    Color32::from_rgba_unmultiplied(30, 30, 30, 130),
+                                );
+                            }
+                        }
+                    }
+                    if let Some((color, kind)) = self.board.piece_at(sq) {
+                        let center = rect.center();
+                        if let Some(tex) = self.textures.get(&(color, kind)) {
+                            let trect = Rect::from_center_size(
+                                center,
+                                Vec2::new(cell * 0.88, cell * 0.88),
+                            );
+                            painter.image(
+                                tex.id(),
+                                trect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0_f32, 1.0_f32)),
+                                Color32::WHITE,
+                            );
+                        } else {
+                            let font = FontId::proportional(cell * 0.62);
+                            let letter = kind.letter().to_string();
+                            let (fg, shadow) = match color {
+                                Color::White => {
+                                    (Color32::WHITE, Color32::from_rgb(30, 30, 30))
+                                }
+                                Color::Black => (
+                                    Color32::from_rgb(15, 15, 15),
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 90),
+                                ),
+                            };
+                            painter.text(
+                                center + Vec2::new(2.0_f32, 2.0_f32),
+                                Align2::CENTER_CENTER,
+                                &letter,
+                                font.clone(),
+                                shadow,
+                            );
+                            painter.text(center, Align2::CENTER_CENTER, &letter, font, fg);
+                        }
+                    }
+                    let small = FontId::proportional(cell * 0.22);
+                    let coord_color = if dark { LIGHT } else { DARK };
+                    if col == 0 {
+                        painter.text(
+                            Pos2::new(rect.min.x + 3.0_f32, rect.min.y + 2.0_f32),
+                            Align2::LEFT_TOP,
+                            format!("{}", sq.rank() + 1),
+                            small.clone(),
+                            coord_color,
+                        );
+                    }
+                    if row == 7 {
+                        painter.text(
+                            Pos2::new(rect.max.x - 3.0_f32, rect.max.y - 2.0_f32),
+                            Align2::RIGHT_BOTTOM,
+                            (b'a' + sq.file()) as char,
+                            small.clone(),
+                            coord_color,
+                        );
+                    }
+                }
+            }
+
+            if let Some((from, to)) = hint_from_to {
+                let square_center = |sq: Square| {
+                    let flipped = self.settings.flipped;
+                    let col = if flipped { 7 - sq.file() as usize } else { sq.file() as usize };
+                    let row = if flipped { sq.rank() as usize } else { 7 - sq.rank() as usize };
+                    Pos2::new(
+                        board_origin.x + (col as f32 + 0.5) * cell,
+                        board_origin.y + (row as f32 + 0.5) * cell,
+                    )
+                };
+                let a = square_center(from);
+                let b = square_center(to);
+                let dir = b - a;
+                let len = dir.length().max(1.0_f32);
+                let unit = dir / len;
+                let tip = b - unit * cell * 0.18;
+                let tail = a + unit * cell * 0.18;
+                let green = Color32::from_rgba_unmultiplied(40, 180, 80, 200);
+                painter.line_segment([tail, tip], Stroke::new(5.0_f32, green));
+                let perp = Vec2::new(-unit.y, unit.x);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![tip, tip - unit * cell * 0.22 + perp * cell * 0.13, tip - unit * cell * 0.22 - perp * cell * 0.13],
+                    green,
+                    Stroke::NONE,
+                ));
+            }
+
+            // No on-board thinking overlay (owner feedback): thinking is
+            // shown only by the spinners in the bars outside the board
+            // plus the side-panel thinking section.
+
+            // Board input from the raw pointer (not per-square widgets):
+            // select on press, move on second press or on drag-release.
+            // This works identically for mouse clicks, trackpad taps
+            // and trackpad drags, and shows legal moves immediately.
+            let (pressed, released, hover) = ui.ctx().input(|i| {
+                (
+                    i.pointer.primary_pressed(),
+                    i.pointer.primary_released(),
+                    i.pointer.hover_pos(),
+                )
+            });
+            self.press_square = if pressed {
+                match hover {
+                    Some(pos) => {
+                        let col = ((pos.x - board_origin.x) / cell).floor() as i32;
+                        let row = ((pos.y - board_origin.y) / cell).floor() as i32;
+                        if (0..8).contains(&col) && (0..8).contains(&row) {
+                            let sq = display_square(col as usize, row as usize, flipped);
+                            self.handle_board_press(sq);
+                            Some(sq)
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                }
+            } else {
+                self.press_square
+            };
+            if released {
+                if let Some(pos) = hover {
+                    let col = ((pos.x - board_origin.x) / cell).floor() as i32;
+                    let row = ((pos.y - board_origin.y) / cell).floor() as i32;
+                    if (0..8).contains(&col) && (0..8).contains(&row) {
+                        let sq = display_square(col as usize, row as usize, flipped);
+                        self.handle_board_release(sq);
+                    } else {
+                        self.press_square = None;
+                    }
+                } else {
+                    self.press_square = None;
+                }
+            }
+        });
+        self.show_dialogs(ctx);
+        self.write_state_if_changed();
+        if self.thinking_active() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+fn painter_rect(ui: &egui::Ui, rect: Rect, color: Color32) {
+    ui.painter().rect_filled(rect, 0.0, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn wait_for(app: &mut App, cond: impl Fn(&App) -> bool) -> bool {
+        for _ in 0..300 {
+            app.poll_events();
+            if cond(app) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.poll_events();
+        cond(app)
+    }
+
+    #[test]
+    fn thinking_depth_arg_formats() {
+        assert_eq!(thinking_depth_arg(0), "…");
+        assert_eq!(thinking_depth_arg(3), "3");
+    }
+
+    #[test]
+    fn menu_actions_new_game_as_black_and_fen_load() {
+        let mut app = App::new_headless();
+        app.settings.analysis_on = false;
+        app.settings.coach_on = false;
+        app.settings.level = 1;
+        app.new_game_as("black");
+        assert_eq!(app.player_color, Color::Black);
+        assert!(
+            wait_for(&mut app, |a| !a.history.is_empty()),
+            "engine must play White first when the user picks Black"
+        );
+
+        app.fen_input =
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2".into();
+        app.load_fen_from_input();
+        assert!(app.engine_status.is_empty(), "valid FEN must load: {}", app.engine_status);
+        assert_eq!(app.history.len(), 0);
+
+        let before = app.board.to_fen();
+        app.fen_input = "garbage".into();
+        app.load_fen_from_input();
+        assert!(!app.engine_status.is_empty(), "invalid FEN must report an error");
+        assert_eq!(app.board.to_fen(), before, "invalid FEN must not change the board");
+        let dialog = app.error_dialog.clone().expect("invalid FEN must open the error dialog");
+        assert_eq!(dialog.action, ErrorAction::FocusFen);
+        assert!(dialog.message.contains("invalid FEN"), "dialog must carry the reason: {}", dialog.message);
+        assert!(!dialog.hint.is_empty(), "dialog must carry a solution hint");
+
+        let pgn = app.current_pgn();
+        assert!(pgn.contains("[Event \"SimpleChess\"]"), "{pgn}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_menu_event_mapping() {
+        let mut app = App::new_headless();
+        app.settings.analysis_on = false;
+        app.settings.coach_on = false;
+        app.settings.level = 1;
+        let ctx = egui::Context::default();
+        app.handle_native_event("lang.it", &ctx);
+        assert_eq!(app.lang, "it");
+        app.handle_native_event("opponent.random", &ctx);
+        assert_eq!(app.settings.opponent_engine, "random");
+        app.handle_native_event("level.5", &ctx);
+        assert_eq!(app.settings.level, 5);
+        app.handle_native_event("file.new_black", &ctx);
+        assert_eq!(app.player_color, Color::Black);
+        assert!(app.opponent_pending, "playing Black must ask the engine to move first");
+        app.handle_native_event("help.about", &ctx);
+        assert!(app.show_about);
+        app.handle_native_event("unknown.id", &ctx); // ignored, no panic
+    }
+
+    #[test]
+    fn board_press_release_selects_and_drags() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::TwoPlayers);
+        let sq = |s: &str| Square::from_uci(s).unwrap();
+
+        // Drag: press selects immediately, release on the target moves.
+        app.press_square = Some(sq("e2"));
+        app.handle_board_press(sq("e2"));
+        assert_eq!(app.selected, Some(sq("e2")));
+        assert_eq!(app.targets.len(), 2, "legal pawn moves must show on press");
+        app.handle_board_release(sq("e4"));
+        assert_eq!(app.history, vec!["e2e4".to_string()]);
+
+        // Black drag works the same way.
+        app.press_square = Some(sq("d7"));
+        app.handle_board_press(sq("d7"));
+        app.handle_board_release(sq("d5"));
+        assert_eq!(app.history[1], "d7d5");
+
+        // Click→click: press knight, release on same square keeps the
+        // selection, second press on the target moves.
+        app.press_square = Some(sq("g1"));
+        app.handle_board_press(sq("g1"));
+        assert_eq!(app.selected, Some(sq("g1")));
+        app.handle_board_release(sq("g1"));
+        assert_eq!(app.selected, Some(sq("g1")), "plain click must keep selection");
+        app.press_square = Some(sq("f3"));
+        app.handle_board_press(sq("f3"));
+        assert_eq!(
+            app.history,
+            vec!["e2e4".to_string(), "d7d5".to_string(), "g1f3".to_string()]
+        );
+        app.handle_board_release(sq("f3")); // stale release after the move: no-op
+        assert_eq!(app.history.len(), 3);
+        assert_eq!(app.san_history, vec!["e4", "d5", "Nf3"]);
+    }
+
+    #[test]
+    fn thinking_info_updates_panel_state() {
+        let mut app = App::new_headless();
+        app.last_opponent_id = 7;
+        app.opponent_pending = true;
+        app.on_engine_event(EngineEvent::Info {
+            request_id: 7,
+            depth: 3,
+            nodes: 12_345,
+            engine_id: "ember",
+            candidates: vec![Candidate {
+                rank: 1,
+                score: Score::Cp(42),
+                depth: 3,
+                move_uci: "e2e4".into(),
+                pv: vec!["e2e4".into()],
+            }],
+        });
+        assert_eq!(app.thinking_engine, Some("ember"));
+        assert_eq!(app.thinking_nodes, 12_345);
+        assert_eq!(app.search_depth, 3);
+        assert_eq!(format_nodes(999), "999");
+        assert_eq!(format_nodes(12_345), "12.3k");
+        assert_eq!(format_nodes(2_500_000), "2.5M");
+    }
+
+    #[test]
+    fn snapshot_json_describes_position_and_mode() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::TwoPlayers);
+        assert!(app.try_move_uci("e2e4"));
+        let json = app.snapshot_json();
+        assert!(json.contains("\"board_fen\": \"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1\""), "{json}");
+        assert!(json.contains("\"mode\": \"two\""), "{json}");
+        assert!(json.contains("\"history_uci\": [\"e2e4\"]"), "{json}");
+        assert!(json.contains("\"san_history\": [\"e4\"]"), "{json}");
+        assert!(json.contains("\"thinking\": {\"engine\":"), "{json}");
+        assert!(json.contains("\"selected\": null"), "{json}");
+        assert!(json.contains("\"log_file\":"), "{json}");
+    }
+
+    #[test]
+    fn console_commands_change_state() {
+        let mut app = App::new_headless();
+        let ctx = egui::Context::default();
+        app.execute_console("mode analysis", &ctx);
+        assert_eq!(app.mode, Mode::Analysis);
+        app.execute_console("load garbage fen", &ctx);
+        assert!(!app.engine_status.is_empty());
+        app.execute_console(
+            "load rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+            &ctx,
+        );
+        assert!(app.engine_status.is_empty());
+        assert!(app.board.to_fen().contains("rnbqkbnr/pppp1ppp"));
+        app.execute_console("matchengines ember ember", &ctx);
+        assert_eq!(app.settings.match_black, "random", "same pair must be rejected");
+        app.execute_console("matchengines random ember", &ctx);
+        assert_eq!(
+            (app.settings.match_white.as_str(), app.settings.match_black.as_str()),
+            ("random", "ember")
+        );
+        app.execute_console("ping", &ctx);
+        app.execute_console("board", &ctx);
+        app.execute_console("eval", &ctx);
+        app.execute_console("unknown-command-xyz", &ctx);
+    }
+
+    #[test]
+    fn same_engine_match_refused_then_repaired() {
+        let mut app = App::new_headless();
+        app.settings.match_white = "ember".into();
+        app.settings.match_black = "ember".into();
+        app.match_games = 1;
+        app.match_depth = 1;
+        app.match_max_plies = 12;
+        app.start_match();
+        assert!(app.error_dialog.is_some(), "same-vs-same must open the error dialog");
+        assert_eq!(
+            app.error_dialog.as_ref().unwrap().action,
+            ErrorAction::FixMatchEngines
+        );
+        assert!(!app.match_running);
+        app.fix_same_engine_match();
+        assert_eq!(app.settings.match_black, "random");
+        assert!(app.error_dialog.is_none());
+        app.start_match();
+        assert!(app.match_running, "repaired pair must start");
+        app.stop_match();
+    }
+
+    #[test]
+    fn engine_failure_opens_error_dialog_with_reset_action() {
+        let mut app = App::new_headless();
+        app.on_engine_event(EngineEvent::Failed("boom: unknown engine".into()));
+        let dialog = app.error_dialog.clone().expect("failure must open a dialog");
+        assert_eq!(dialog.action, ErrorAction::ResetPosition);
+        assert!(dialog.message.contains("boom"), "reason missing: {}", dialog.message);
+        assert!(!dialog.hint.is_empty(), "solution hint missing");
+        assert_eq!(app.engine_status, "boom: unknown engine");
+    }
+
+    #[test]
+    fn match_events_drive_thinking_state() {
+        let mut app = App::new_headless();
+        app.match_counter = 3;
+        app.match_running = true;
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 0,
+            white: "ember",
+            black: "random",
+            fen: Board::startpos().to_fen(),
+        });
+        assert_eq!(app.thinking_engine, Some("ember"));
+        assert!(app.thinking_active());
+        assert!(app.thinking_started.is_some());
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 1,
+            uci: "e2e4".into(),
+            engine_id: "ember",
+            nodes: 4321,
+        });
+        assert_eq!(app.thinking_engine, Some("random"), "next side to move thinks next");
+        assert_eq!(app.thinking_nodes, 4321);
+        assert_eq!(app.history, vec!["e2e4".to_string()]);
+    }
+
+    #[test]
+    fn save_and_load_game_roundtrip() {
+        let dir = std::env::temp_dir()
+            .join(format!("simplechess-test-games-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("SIMPLECHESS_GAMES_DIR", &dir);
+        let cleanup = |dir: &std::path::Path| {
+            std::env::remove_var("SIMPLECHESS_GAMES_DIR");
+            let _ = std::fs::remove_dir_all(dir);
+        };
+
+        let mut app = App::new_headless();
+        app.set_mode(Mode::TwoPlayers);
+        assert!(app.try_move_uci("e2e4"));
+        assert!(app.try_move_uci("d7d5"));
+        let path = app.save_named("Test Game 1").expect("save must succeed");
+        assert_eq!(path.file_name().unwrap(), "Test-Game-1.json");
+        assert!(path.exists());
+
+        let mut app2 = App::new_headless();
+        app2.load_named("Test Game 1").expect("load must succeed");
+        assert_eq!(app2.board.to_fen(), app.board.to_fen());
+        assert_eq!(app2.history, app.history);
+        assert_eq!(app2.san_history, vec!["e4", "d5"]);
+        assert_eq!(app2.mode, Mode::TwoPlayers);
+        // Undo stack survives the load.
+        app2.undo();
+        assert_eq!(app2.history, vec!["e2e4".to_string()]);
+
+        // Broken file: error dialog with Dismiss, board untouched.
+        std::fs::write(dir.join("broken.json"), "garbage").unwrap();
+        let before = app2.board.to_fen();
+        assert!(app2.load_named("broken").is_err());
+        assert_eq!(app2.board.to_fen(), before);
+        let dialog = app2.error_dialog.clone().expect("broken save must open a dialog");
+        assert_eq!(dialog.action, ErrorAction::Dismiss);
+        assert!(!dialog.hint.is_empty());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn engine_fault_and_match_forfeit_open_dialogs() {
+        // Human game: an illegal engine move forfeits the game visibly.
+        let mut app = App::new_headless();
+        app.on_engine_event(EngineEvent::EngineFault {
+            engine_id: "ember",
+            move_uci: "a1a1".into(),
+            reason: "illegal ranked move 'a1a1'".into(),
+            purpose: SearchPurpose::Opponent { level: 3 },
+        });
+        let dialog = app.error_dialog.clone().expect("fault must open a dialog");
+        assert_eq!(dialog.action, ErrorAction::ResetPosition);
+        assert!(dialog.message.contains("a1a1"), "{}", dialog.message);
+        assert!(app.forfeited.is_some());
+        assert!(app.status_text().contains("a1a1"));
+
+        // Match: a faulted game record also opens the dialog (Dismiss).
+        let mut app2 = App::new_headless();
+        app2.on_engine_event(EngineEvent::MatchGameEnded {
+            match_id: app2.match_counter,
+            record: crate::r#match::GameRecord {
+                game_index: 0,
+                white: "ember",
+                black: "random",
+                result: "0-1",
+                reason: crate::r#match::EndReason::IllegalMove,
+                moves_uci: Vec::new(),
+                start_fen: Board::startpos().to_fen(),
+                fault_engine: Some("ember"),
+                fault_move: Some("a1a1".into()),
+            },
+        });
+        let dialog2 = app2.error_dialog.clone().expect("forfeit must open a dialog");
+        assert_eq!(dialog2.action, ErrorAction::Dismiss);
+        assert_eq!(app2.match_records.len(), 1);
+        assert_eq!(app2.match_records[0].result, "0-1");
+    }
+
+    #[test]
+    fn analysis_fault_does_not_forfeit() {
+        let mut app = App::new_headless();
+        app.on_engine_event(EngineEvent::EngineFault {
+            engine_id: "ember",
+            move_uci: String::new(),
+            reason: "engine panicked during search".into(),
+            purpose: SearchPurpose::Analysis,
+        });
+        assert!(app.forfeited.is_none(), "analysis faults must not forfeit");
+        let dialog = app.error_dialog.clone().expect("analysis fault still dialogues");
+        assert_eq!(dialog.action, ErrorAction::Dismiss);
+    }
+
+    #[test]
+    fn pgn_numbering_from_loaded_black_position() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::TwoPlayers);
+        app.fen_input =
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 20".into();
+        app.load_fen_from_input();
+        assert!(app.engine_status.is_empty(), "{}", app.engine_status);
+        assert!(app.try_move_uci("e7e5"));
+        assert!(app.try_move_uci("g1f3"));
+        let pgn = app.current_pgn();
+        assert!(pgn.contains("20... e5 21. Nf3"), "{pgn}");
+    }
+
+    #[test]
+    fn stale_match_move_ignored_after_new_game() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.match_counter = 5;
+        app.match_running = true;
+        app.new_game(); // bumps match_counter, invalidating match 5 events
+        assert!(!app.match_running);
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 5,
+            game_index: 0,
+            ply: 1,
+            uci: "e2e4".into(),
+            engine_id: "ember",
+            nodes: 10,
+        });
+        assert!(app.history.is_empty(), "stale match move must not land on the new board");
+    }
+
+    #[test]
+    fn level_params_table() {
+        assert_eq!(level_params(1), (1, 100));
+        assert_eq!(level_params(2), (2, 250));
+        assert_eq!(level_params(3), (3, 600));
+        assert_eq!(level_params(4), (3, 800));
+        assert_eq!(level_params(5), (4, 1500));
+    }
+
+    #[test]
+    fn vs_engine_replies_and_undo_returns_to_start() {
+        let mut app = App::new_headless();
+        app.settings.analysis_on = false;
+        app.settings.coach_on = false;
+        app.settings.level = 1;
+        assert!(app.try_move_uci("e2e4"), "user move e2e4 must apply");
+        assert_eq!(app.history.len(), 1);
+        assert!(
+            wait_for(&mut app, |a| a.history.len() >= 2),
+            "ember at level 1 must reply within the timeout"
+        );
+        assert_eq!(app.board.turn(), Color::White);
+        app.undo();
+        assert!(app.history.is_empty());
+        assert_eq!(app.board.to_fen(), Board::startpos().to_fen());
+        assert_eq!(app.board.turn(), Color::White);
+    }
+
+    #[test]
+    fn engine_match_runs_to_a_record() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.match_games = 1;
+        app.match_depth = 1;
+        app.match_max_plies = 12;
+        app.start_match();
+        assert!(
+            wait_for(&mut app, |a| !a.match_running && a.match_records.len() == 1),
+            "1-game depth-1 match must finish"
+        );
+        assert!(app.match_records[0].moves_uci.len() <= 12);
+    }
+}

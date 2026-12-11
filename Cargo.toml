@@ -1,0 +1,15 @@
+[package]
+name = "simplechess"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+eframe = "0.29"
+shakmaty = "0.27"
+# PNG decoding only, for the embedded piece images (assets/pieces/).
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Native macOS menu bar (NSMenu) via muda; other platforms keep the
+# in-window egui menu bar as fallback.
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = "0.17"

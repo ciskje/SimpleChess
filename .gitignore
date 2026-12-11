@@ -1,0 +1,13 @@
+# Rust defaults (target is redirected to SSD scratch anyway)
+target/
+*.rs.bk
+
+# Build outputs (regenerable)
+dist/
+*.tar.gz
+*.zip
+
+# Local settings / OS junk
+.DS_Store
+._*
+settings.json

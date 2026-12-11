@@ -1,0 +1,1055 @@
+//! Engine framework and the shared alpha-beta baseline (PLAN.md §4.2bis, §5).
+//!
+//! Engines rank moves; the *policy* that picks a move out of a ranking
+//! (difficulty levels for humans, always-best for matches/analysis)
+//! lives here in `choose_candidate`, outside every engine.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use crate::board::{Board, Color, Move, PieceKind, Square};
+use crate::engines;
+use crate::r#match::{GameRecord, MatchRequest};
+
+pub const MATE: i32 = 100_000;
+const INF: i32 = 1_000_000;
+
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+pub enum Score {
+    Cp(i32),
+    Mate(i32),
+}
+
+impl Score {
+    /// White-perspective centipawn value (mate mapped far away).
+    pub fn white_value(self) -> i32 {
+        match self {
+            Score::Cp(cp) => cp,
+            Score::Mate(n) => {
+                let mag = MATE - 100 * n.abs();
+                if n >= 0 { mag } else { -mag }
+            }
+        }
+    }
+
+    pub fn format(self) -> String {
+        match self {
+            Score::Cp(cp) => {
+                if cp == 0 {
+                    "0.00".to_string()
+                } else {
+                    format!("{:+.2}", cp as f64 / 100.0)
+                }
+            }
+            Score::Mate(n) => {
+                if n > 0 {
+                    format!("M{n}")
+                } else {
+                    format!("-M{}", n.abs())
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub rank: u32,
+    pub score: Score,
+    pub depth: u32,
+    pub move_uci: String,
+    pub pv: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchPurpose {
+    Opponent { level: u8 },
+    Analysis,
+    Match,
+}
+
+pub type EngineId = &'static str;
+
+#[derive(Clone, Debug)]
+pub struct SearchRequest {
+    pub engine_id: EngineId,
+    pub fen: String,
+    pub request_id: u64,
+    pub purpose: SearchPurpose,
+    pub multipv: u32,
+    pub max_depth: u32,
+    pub time_ms: u64,
+    pub seed: u64,
+}
+
+pub enum EngineCmd {
+    Search(SearchRequest),
+    StartMatch(MatchRequest),
+    Quit,
+}
+
+pub enum EngineEvent {
+    Info { request_id: u64, depth: u32, nodes: u64, engine_id: EngineId, candidates: Vec<Candidate> },
+    Done { request_id: u64, depth: u32, nodes: u64, engine_id: EngineId, candidates: Vec<Candidate>, chosen_uci: String },
+    MatchGameStarted { match_id: u64, game_index: u32, white: EngineId, black: EngineId, fen: String },
+    MatchMove { match_id: u64, game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64 },
+    MatchGameEnded { match_id: u64, record: GameRecord },
+    MatchEnded { match_id: u64, games: Vec<GameRecord> },
+    /// The engine produced unusable output (illegal/duplicate/absent
+    /// move, broken PV, or a panic): in a human game the engine loses
+    /// by forfeit. `move_uci` is the offending move when there is one.
+    EngineFault { engine_id: EngineId, move_uci: String, reason: String, purpose: SearchPurpose },
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EngineInfo {
+    pub id: EngineId,
+    pub name: &'static str,
+    pub author: &'static str,
+    pub version: &'static str,
+    pub description_key: &'static str,
+}
+
+pub struct SearchContext<'a> {
+    pub deadline: Instant,
+    pub cancel: &'a AtomicBool,
+    pub nodes: u64,
+    pub progress: Option<&'a dyn Fn(u32, &[Candidate], u64)>,
+}
+
+impl<'a> SearchContext<'a> {
+    pub fn new(deadline: Instant, cancel: &'a AtomicBool) -> Self {
+        SearchContext { deadline, cancel, nodes: 0, progress: None }
+    }
+
+    pub fn with_progress(
+        deadline: Instant,
+        cancel: &'a AtomicBool,
+        progress: &'a dyn Fn(u32, &[Candidate], u64),
+    ) -> Self {
+        SearchContext { deadline, cancel, nodes: 0, progress: Some(progress) }
+    }
+
+    /// Count one visited node; true when the search must abort.
+    pub fn tick(&mut self) -> bool {
+        self.nodes += 1;
+        self.nodes % 2048 == 0
+            && (Instant::now() >= self.deadline
+                || self.cancel.load(Ordering::Relaxed))
+    }
+
+    pub fn timed_out_or_cancelled(&self) -> bool {
+        Instant::now() >= self.deadline || self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchOutput {
+    pub depth: u32,
+    pub nodes: u64,
+    pub ranked: Vec<Candidate>,
+}
+
+pub trait ChessEngine: Send {
+    fn info(&self) -> EngineInfo;
+    fn search(
+        &mut self,
+        board: &Board,
+        req: &SearchRequest,
+        ctx: &mut SearchContext<'_>,
+    ) -> Option<SearchOutput>;
+}
+
+/// Convert an internal side-to-move score to White's perspective (§5.6).
+pub fn to_white_score(internal: i32, side_to_move: Color) -> Score {
+    let white_cp = if side_to_move == Color::White { internal } else { -internal };
+    if white_cp > MATE - 1000 {
+        let ply = MATE - white_cp;
+        Score::Mate(((ply + 1) / 2) as i32)
+    } else if white_cp < -(MATE - 1000) {
+        let ply = MATE + white_cp;
+        Score::Mate(-(((ply + 1) / 2) as i32))
+    } else {
+        Score::Cp(white_cp)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct XorShift64Star(pub u64);
+
+impl XorShift64Star {
+    pub fn new(seed: u64) -> Self {
+        Self(if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed })
+    }
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+}
+
+/// Validate a ranked output against the board it was searched on.
+/// Err((offending_uci, reason)) on: empty ranking with legal moves
+/// available, an illegal or duplicate ranked move, a PV that does not
+/// start with its move or leaves the legal tree. Callers treat any
+/// error as an engine fault: in matches the game is lost by forfeit.
+pub fn validate_ranked(board: &Board, ranked: &[Candidate]) -> Result<(), (String, String)> {
+    let legal: Vec<Move> = board.legal_moves();
+    if legal.is_empty() {
+        return Ok(());
+    }
+    if ranked.is_empty() {
+        return Err((String::new(), "engine returned no moves".into()));
+    }
+    let legal_ucis: std::collections::HashSet<&str> =
+        legal.iter().map(|m| m.uci.as_str()).collect();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (i, cand) in ranked.iter().enumerate() {
+        if cand.rank != (i + 1) as u32 {
+            return Err((
+                cand.move_uci.clone(),
+                format!("rank {} out of sequence at position {}", cand.rank, i + 1),
+            ));
+        }
+        let score_ok = match cand.score {
+            Score::Cp(cp) => cp.abs() < 90_000,
+            Score::Mate(n) => n != 0 && n.abs() <= 1000,
+        };
+        if !score_ok {
+            return Err((
+                cand.move_uci.clone(),
+                format!("score out of range for '{}'", cand.move_uci),
+            ));
+        }
+        if !legal_ucis.contains(cand.move_uci.as_str()) {
+            return Err((
+                cand.move_uci.clone(),
+                format!("illegal ranked move '{}'", cand.move_uci),
+            ));
+        }
+        if !seen.insert(cand.move_uci.as_str()) {
+            return Err((
+                cand.move_uci.clone(),
+                format!("duplicate ranked move '{}'", cand.move_uci),
+            ));
+        }
+        if cand.pv.first().map(|s| s.as_str()) != Some(cand.move_uci.as_str()) {
+            return Err((
+                cand.move_uci.clone(),
+                format!("PV of '{}' does not start with the move", cand.move_uci),
+            ));
+        }
+        let mut replay = board.clone();
+        for step in &cand.pv {
+            if replay.play_uci(step).is_err() {
+                return Err((
+                    cand.move_uci.clone(),
+                    format!("illegal PV move '{step}' after '{}'", cand.move_uci),
+                ));
+            }
+        }
+    }
+    if ranked.len() != legal.len() {
+        return Err((
+            String::new(),
+            format!(
+                "engine returned {} of {} legal moves",
+                ranked.len(),
+                legal.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Shared move-selection policy (§5.7): returns an index into `ranked`.
+pub fn choose_candidate(ranked: &[Candidate], purpose: &SearchPurpose, seed: u64) -> usize {
+    let level = match purpose {
+        SearchPurpose::Opponent { level } => *level,
+        _ => return 0,
+    };
+    let n = ranked.len();
+    if n == 0 {
+        return 0;
+    }
+    let pool = match level {
+        1 => n.min(8),
+        2 => n.min(5),
+        3 => n.min(3),
+        _ => 1,
+    };
+    if pool <= 1 {
+        0
+    } else {
+        let mut rng = XorShift64Star::new(seed);
+        (rng.next_u64() % pool as u64) as usize
+    }
+}
+
+/// Parameters distinguishing one baseline configuration from another (§5.9).
+#[derive(Clone, Copy, Debug)]
+pub struct EngineConfig {
+    pub mobility: i32,
+    pub bishop_pair: i32,
+    pub quiescence: bool,
+}
+
+impl EngineConfig {
+    /// The exact historical baseline weights (the Ember configuration).
+    pub const fn ember() -> EngineConfig {
+        EngineConfig { mobility: 2, bishop_pair: 30, quiescence: true }
+    }
+}
+
+// Middlegame piece-square tables, White perspective, rank 8 first (§5.5).
+const PST_PAWN: [i32; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    50, 50, 50, 50, 50, 50, 50, 50,
+    10, 10, 20, 30, 30, 20, 10, 10,
+    5, 5, 10, 25, 25, 10, 5, 5,
+    0, 0, 0, 20, 20, 0, 0, 0,
+    5, -5, -10, 0, 0, -10, -5, 5,
+    5, 10, 10, -20, -20, 10, 10, 5,
+    0, 0, 0, 0, 0, 0, 0, 0,
+];
+const PST_KNIGHT: [i32; 64] = [
+    -50, -40, -30, -30, -30, -30, -40, -50,
+    -40, -20, 0, 0, 0, 0, -20, -40,
+    -30, 0, 10, 15, 15, 10, 0, -30,
+    -30, 5, 15, 20, 20, 15, 5, -30,
+    -30, 0, 15, 20, 20, 15, 0, -30,
+    -30, 5, 10, 15, 15, 10, 5, -30,
+    -40, -20, 0, 5, 5, 0, -20, -40,
+    -50, -40, -30, -30, -30, -30, -40, -50,
+];
+const PST_BISHOP: [i32; 64] = [
+    -20, -10, -10, -10, -10, -10, -10, -20,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -10, 0, 5, 10, 10, 5, 0, -10,
+    -10, 5, 5, 10, 10, 5, 5, -10,
+    -10, 0, 10, 10, 10, 10, 0, -10,
+    -10, 10, 10, 10, 10, 10, 10, -10,
+    -10, 5, 0, 0, 0, 0, 5, -10,
+    -20, -10, -10, -10, -10, -10, -10, -20,
+];
+const PST_ROOK: [i32; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    5, 10, 10, 10, 10, 10, 10, 5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    0, 0, 0, 5, 5, 0, 0, 0,
+];
+const PST_QUEEN: [i32; 64] = [
+    -20, -10, -10, -5, -5, -10, -10, -20,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -10, 0, 5, 5, 5, 5, 0, -10,
+    -5, 0, 5, 5, 5, 5, 0, -5,
+    0, 0, 5, 5, 5, 5, 0, -5,
+    -10, 5, 5, 5, 5, 5, 0, -10,
+    -10, 0, 5, 0, 0, 0, 0, -10,
+    -20, -10, -10, -5, -5, -10, -10, -20,
+];
+const PST_KING_MG: [i32; 64] = [
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -20, -30, -30, -40, -40, -30, -30, -20,
+    -10, -20, -20, -20, -20, -20, -20, -10,
+    20, 20, 0, 0, 0, 0, 20, 20,
+    20, 30, 10, 0, 0, 10, 30, 20,
+];
+fn pst_value(table: &[i32; 64], color: Color, sq: Square) -> i32 {
+    let file = sq.file() as usize;
+    let white_idx = (7 - sq.rank() as usize) * 8 + file; // table: rank 8 first
+    match color {
+        Color::White => table[white_idx],
+        Color::Black => table[sq.rank() as usize * 8 + file], // vertically mirrored
+    }
+}
+
+fn pst_for(kind: PieceKind) -> &'static [i32; 64] {
+    match kind {
+        PieceKind::Pawn => &PST_PAWN,
+        PieceKind::Knight => &PST_KNIGHT,
+        PieceKind::Bishop => &PST_BISHOP,
+        PieceKind::Rook => &PST_ROOK,
+        PieceKind::Queen => &PST_QUEEN,
+        PieceKind::King => &PST_KING_MG,
+    }
+}
+
+/// The shared alpha-beta baseline (§5.3–§5.5), parameterised by `EngineConfig`.
+pub struct AlphaBetaEngine {
+    pub cfg: EngineConfig,
+    info: EngineInfo,
+}
+
+impl AlphaBetaEngine {
+    pub fn new(cfg: EngineConfig, info: EngineInfo) -> Self {
+        AlphaBetaEngine { cfg, info }
+    }
+
+    /// Static evaluation from the side-to-move perspective (§5.5).
+    pub fn evaluate(&self, board: &Board) -> i32 {
+        let mut white = 0i32;
+        let mut bishops = [0i32; 2];
+        for (sq, color, kind) in board.pieces_iter() {
+            let v = kind.material_value() + pst_value(pst_for(kind), color, sq);
+            match color {
+                Color::White => white += v,
+                Color::Black => white -= v,
+            }
+            if kind == PieceKind::Bishop {
+                bishops[color_index(color)] += 1;
+            }
+        }
+        for (i, color) in [Color::White, Color::Black].into_iter().enumerate() {
+            if bishops[i] >= 2 {
+                match color {
+                    Color::White => white += self.cfg.bishop_pair,
+                    Color::Black => white -= self.cfg.bishop_pair,
+                }
+            }
+        }
+        let mobility = board.attacked_count(Color::White) as i32
+            - board.attacked_count(Color::Black) as i32;
+        white += self.cfg.mobility * mobility;
+
+        match board.turn() {
+            Color::White => white,
+            Color::Black => -white,
+        }
+    }
+
+    fn order_moves(&self, board: &Board, moves: &mut [Move], prev_best: Option<&str>) {
+        let score_of = |m: &Move| -> i64 {
+            let mut s: i64 = 0;
+            if let Some(p) = m.promotion {
+                s += 1_000_000 + 1000 * p.material_value() as i64;
+            }
+            if let Some(victim) = m.captured {
+                let attacker = board
+                    .piece_at(m.from)
+                    .map(|(_, k)| k.material_value())
+                    .unwrap_or(100);
+                s += 10 * victim.material_value() as i64 - (attacker / 100) as i64;
+            }
+            if prev_best == Some(m.uci.as_str()) {
+                s += 10_000_000;
+            }
+            s
+        };
+        moves.sort_by_key(|m| std::cmp::Reverse(score_of(m)));
+    }
+
+    fn negamax(
+        &self,
+        board: &Board,
+        ctx: &mut SearchContext<'_>,
+        depth: u32,
+        ply: u32,
+        alpha: i32,
+        beta: i32,
+    ) -> Option<(i32, Vec<String>)> {
+        if ctx.tick() {
+            return None;
+        }
+        // One move generation per node: derive mate/stalemate from it.
+        let mut moves = board.legal_moves();
+        if moves.is_empty() {
+            return Some((
+                if board.is_check() { -MATE + ply as i32 } else { 0 },
+                Vec::new(),
+            ));
+        }
+        if board.is_terminal_draw() {
+            return Some((0, Vec::new()));
+        }
+        if depth == 0 {
+            return if self.cfg.quiescence {
+                self.quiescence(board, ctx, ply, alpha, beta, moves)
+            } else {
+                Some((self.evaluate(board), Vec::new()))
+            };
+        }
+        self.order_moves(board, &mut moves, None);
+        let mut best = -INF;
+        let mut best_pv: Vec<String> = Vec::new();
+        let mut alpha = alpha;
+        for mv in &moves {
+            let mut child = board.clone();
+            if !child.play_trusted(mv) {
+                continue;
+            }
+            let (score_child, pv_child) =
+                self.negamax(&child, ctx, depth - 1, ply + 1, -beta, -alpha)?;
+            let score = -score_child;
+            if score > best {
+                best = score;
+                best_pv = std::iter::once(mv.uci.clone()).chain(pv_child).collect();
+            }
+            if best > alpha {
+                alpha = best;
+            }
+            if alpha >= beta {
+                break;
+            }
+        }
+        Some((best, best_pv))
+    }
+
+    fn quiescence(
+        &self,
+        board: &Board,
+        ctx: &mut SearchContext<'_>,
+        ply: u32,
+        alpha: i32,
+        beta: i32,
+        legal: Vec<Move>,
+    ) -> Option<(i32, Vec<String>)> {
+        if ctx.tick() {
+            return None;
+        }
+        if ply > 32 {
+            return Some((self.evaluate(board), Vec::new()));
+        }
+        let mut alpha = alpha;
+        if board.is_check() {
+            if board.is_checkmate() {
+                return Some((-MATE + ply as i32, Vec::new()));
+            }
+            let mut moves = legal;
+            self.order_moves(board, &mut moves, None);
+            let mut best = -INF;
+            let mut best_pv = Vec::new();
+            for mv in &moves {
+                let mut child = board.clone();
+                if !child.play_trusted(mv) {
+                    continue;
+                }
+                let child_moves = child.legal_moves();
+                let (s_child, pv_child) =
+                    self.quiescence(&child, ctx, ply + 1, -beta, -alpha, child_moves)?;
+                let s = -s_child;
+                if s > best {
+                    best = s;
+                    best_pv = std::iter::once(mv.uci.clone()).chain(pv_child).collect();
+                }
+                if best > alpha {
+                    alpha = best;
+                }
+                if alpha >= beta {
+                    break;
+                }
+            }
+            return Some((best, best_pv));
+        }
+        let stand_pat = self.evaluate(board);
+        let mut best = stand_pat;
+        if stand_pat > alpha {
+            alpha = stand_pat;
+        }
+        if alpha >= beta {
+            return Some((best, Vec::new()));
+        }
+        let mut captures: Vec<Move> = legal
+            .into_iter()
+            .filter(|m| m.captured.is_some())
+            .collect();
+        self.order_moves(board, &mut captures, None);
+        let mut best_pv = Vec::new();
+        for mv in &captures {
+            let mut child = board.clone();
+            if !child.play_trusted(mv) {
+                continue;
+            }
+            let child_moves = child.legal_moves();
+            let (s_child, pv_child) =
+                self.quiescence(&child, ctx, ply + 1, -beta, -alpha, child_moves)?;
+            let s = -s_child;
+            if s > best {
+                best = s;
+                best_pv = std::iter::once(mv.uci.clone()).chain(pv_child).collect();
+            }
+            if best > alpha {
+                alpha = best;
+            }
+            if alpha >= beta {
+                break;
+            }
+        }
+        Some((best, best_pv))
+    }
+}
+
+fn color_index(c: Color) -> usize {
+    match c {
+        Color::White => 0,
+        Color::Black => 1,
+    }
+}
+
+impl ChessEngine for AlphaBetaEngine {
+    fn info(&self) -> EngineInfo {
+        self.info
+    }
+
+    fn search(
+        &mut self,
+        board: &Board,
+        req: &SearchRequest,
+        ctx: &mut SearchContext<'_>,
+    ) -> Option<SearchOutput> {
+        let moves = board.legal_moves();
+        if moves.is_empty() {
+            return Some(SearchOutput { depth: 0, nodes: ctx.nodes, ranked: Vec::new() });
+        }
+        if moves.len() == 1 {
+            let mv = &moves[0];
+            let mut child = board.clone();
+            child.play(mv).ok()?;
+            let internal = -self.evaluate(&child);
+            let cand = Candidate {
+                rank: 1,
+                score: to_white_score(internal, board.turn()),
+                depth: 0,
+                move_uci: mv.uci.clone(),
+                pv: vec![mv.uci.clone()],
+            };
+            return Some(SearchOutput { depth: 0, nodes: ctx.nodes, ranked: vec![cand] });
+        }
+
+        let max_depth = req.max_depth.max(1);
+        let full_window = req.multipv > 1;
+        let mut ordered = moves;
+        self.order_moves(board, &mut ordered, None);
+        let mut last: Option<SearchOutput> = None;
+        let mut prev_scores: Vec<(String, i32)> = Vec::new();
+
+        for depth in 1..=max_depth {
+            if depth > 1 {
+                ordered.sort_by_key(|m| {
+                    std::cmp::Reverse(
+                        prev_scores
+                            .iter()
+                            .find(|(u, _)| *u == m.uci)
+                            .map(|(_, s)| *s)
+                            .unwrap_or(-INF),
+                    )
+                });
+            }
+            let mut results: Vec<(i32, Move, Vec<String>)> = Vec::new();
+            let mut root_alpha = -INF;
+            let mut aborted = false;
+            for mv in &ordered {
+                let mut child = board.clone();
+                if !child.play_trusted(mv) {
+                    continue;
+                }
+                let window = if full_window {
+                    (-INF, INF)
+                } else {
+                    (-INF, -root_alpha)
+                };
+                let got = self.negamax(&child, ctx, depth - 1, 1, window.0, window.1);
+                let (s_child, pv_child) = match got {
+                    Some(v) => v,
+                    None => {
+                        aborted = true;
+                        break;
+                    }
+                };
+                let internal = -s_child;
+                if !full_window && internal > root_alpha {
+                    root_alpha = internal;
+                }
+                let mut pv = vec![mv.uci.clone()];
+                pv.extend(pv_child);
+                results.push((internal, mv.clone(), pv));
+            }
+            if aborted {
+                break;
+            }
+            results.sort_by(|a, b| b.0.cmp(&a.0));
+            prev_scores = results.iter().map(|(s, m, _)| (m.uci.clone(), *s)).collect();
+            let side = board.turn();
+            let ranked: Vec<Candidate> = results
+                .iter()
+                .enumerate()
+                .map(|(i, (s, m, pv))| Candidate {
+                    rank: (i + 1) as u32,
+                    score: to_white_score(*s, side),
+                    depth,
+                    move_uci: m.uci.clone(),
+                    pv: pv.clone(),
+                })
+                .collect();
+            let best_internal = results.first().map(|r| r.0).unwrap_or(0);
+            last = Some(SearchOutput { depth, nodes: ctx.nodes, ranked: ranked.clone() });
+            if let Some(progress) = ctx.progress {
+                let top: Vec<Candidate> = ranked.iter().take(req.multipv.max(1) as usize).cloned().collect();
+                progress(depth, &top, ctx.nodes);
+            }
+            if best_internal >= MATE - 100 {
+                break;
+            }
+            if ctx.timed_out_or_cancelled() {
+                break;
+            }
+        }
+        last
+    }
+}
+
+/// Engine thread loop (§5.1/§5.8): owns one engine factory per search,
+/// streams `Info` from the baseline via the progress callback.
+pub fn run_engine_thread(
+    cmd_rx: Receiver<EngineCmd>,
+    event_tx: Sender<EngineEvent>,
+    cancel: std::sync::Arc<AtomicBool>,
+    latest_analysis: std::sync::Arc<AtomicU64>,
+    latest_opponent: std::sync::Arc<AtomicU64>,
+) {
+    while let Ok(cmd) = cmd_rx.recv() {
+        match cmd {
+            EngineCmd::Quit => break,
+            EngineCmd::Search(req) => {
+                // Skip superseded queued searches: more than one request of the same
+                // kind means only the newest one is worth running.
+                let latest = match req.purpose {
+                    SearchPurpose::Opponent { .. } => &latest_opponent,
+                    _ => &latest_analysis,
+                };
+                if req.request_id != latest.load(Ordering::Relaxed) {
+                    continue;
+                }
+                cancel.store(false, Ordering::Relaxed);
+                let board = match Board::from_fen(&req.fen) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        let _ = event_tx.send(EngineEvent::Failed(e));
+                        continue;
+                    }
+                };
+                let mut engine = match engines::create_engine(req.engine_id) {
+                    Some(e) => e,
+                    None => {
+                        let _ = event_tx.send(EngineEvent::Failed(format!(
+                            "unknown engine id '{}'",
+                            req.engine_id
+                        )));
+                        continue;
+                    }
+                };
+                let deadline = Instant::now() + Duration::from_millis(req.time_ms.max(1));
+                let tx = event_tx.clone();
+                let rid = req.request_id;
+                let eid = req.engine_id;
+                let progress = move |depth: u32, cands: &[Candidate], nodes: u64| {
+                    let _ = tx.send(EngineEvent::Info {
+                        request_id: rid,
+                        depth,
+                        nodes,
+                        engine_id: eid,
+                        candidates: cands.to_vec(),
+                    });
+                };
+                let mut ctx = SearchContext::with_progress(deadline, &cancel, &progress);
+                let searched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    engine.search(&board, &req, &mut ctx)
+                }));
+                let out = match searched {
+                    Ok(Some(out)) => out,
+                    Ok(None) => {
+                        if !cancel.load(Ordering::Relaxed) {
+                            let _ = event_tx.send(EngineEvent::EngineFault {
+                                engine_id: eid,
+                                move_uci: String::new(),
+                                reason: "engine returned no output".into(),
+                                purpose: req.purpose,
+                            });
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        let _ = event_tx.send(EngineEvent::EngineFault {
+                            engine_id: eid,
+                            move_uci: String::new(),
+                            reason: "engine panicked during search".into(),
+                            purpose: req.purpose,
+                        });
+                        continue;
+                    }
+                };
+                if let Err((bad_uci, why)) = validate_ranked(&board, &out.ranked) {
+                    let _ = event_tx.send(EngineEvent::EngineFault {
+                        engine_id: eid,
+                        move_uci: bad_uci,
+                        reason: why,
+                        purpose: req.purpose,
+                    });
+                    continue;
+                }
+                let idx = choose_candidate(&out.ranked, &req.purpose, req.seed);
+                let chosen_uci = out
+                    .ranked
+                    .get(idx)
+                    .map(|c| c.move_uci.clone())
+                    .unwrap_or_default();
+                let top: Vec<Candidate> =
+                    out.ranked.iter().take(req.multipv.max(1) as usize).cloned().collect();
+                let _ = event_tx.send(EngineEvent::Done {
+                    request_id: req.request_id,
+                    depth: out.depth,
+                    nodes: out.nodes,
+                    engine_id: eid,
+                    candidates: top,
+                    chosen_uci,
+                });
+            }
+            EngineCmd::StartMatch(mreq) => {
+                cancel.store(false, Ordering::Relaxed);
+                let match_id = mreq.match_id;
+                let tx = event_tx.clone();
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::r#match::run_match(&mreq, &cancel, |p| {
+                    use crate::r#match::MatchProgress::*;
+                    let ev = match p {
+                        GameStarted { game_index, white, black, fen } => {
+                            Some(EngineEvent::MatchGameStarted { match_id, game_index, white, black, fen })
+                        }
+                        MovePlayed { game_index, ply, uci, engine_id, nodes, .. } => {
+                            Some(EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes })
+                        }
+                        GameEnded { record } => Some(EngineEvent::MatchGameEnded {
+                            match_id,
+                            record,
+                        }),
+                    };
+                    if let Some(ev) = ev {
+                        let _ = tx.send(ev);
+                    }
+                    })
+                }));
+                match ran {
+                    Ok(games) => {
+                        let _ = event_tx.send(EngineEvent::MatchEnded { match_id, games });
+                    }
+                    Err(_) => {
+                        crate::log::add("engine thread panicked during match");
+                        let _ = event_tx.send(EngineEvent::Failed(
+                            "engine thread panicked during match".into(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn search(board: &Board, depth: u32) -> SearchOutput {
+        let mut engine = AlphaBetaEngine::new(
+            EngineConfig::ember(),
+            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc" },
+        );
+        let cancel = AtomicBool::new(false);
+        let req = SearchRequest {
+            engine_id: "ember",
+            fen: board.to_fen(),
+            request_id: 1,
+            purpose: SearchPurpose::Analysis,
+            multipv: 1,
+            max_depth: depth,
+            time_ms: 10_000,
+            seed: 1,
+        };
+        let mut ctx = SearchContext::new(Instant::now() + Duration::from_secs(10), &cancel);
+        engine.search(board, &req, &mut ctx).expect("search must complete")
+    }
+
+    fn ember() -> AlphaBetaEngine {
+        AlphaBetaEngine::new(
+            EngineConfig::ember(),
+            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc" },
+        )
+    }
+
+    #[test]
+    fn evaluate_startpos_is_zero() {
+        assert_eq!(ember().evaluate(&Board::startpos()), 0);
+    }
+
+    #[test]
+    fn pst_orientation_pawn_and_knight() {
+        let e = ember();
+        let pawn_low = Board::from_fen("7k/8/8/8/8/8/4P3/7K w - - 0 1").unwrap();
+        let pawn_high = Board::from_fen("7k/4P3/8/8/8/8/8/7K w - - 0 1").unwrap();
+        assert!(e.evaluate(&pawn_high) > e.evaluate(&pawn_low));
+        let knight_corner = Board::from_fen("7k/8/8/8/8/8/8/N6K w - - 0 1").unwrap();
+        let knight_center = Board::from_fen("7k/8/8/8/3N4/8/8/7K w - - 0 1").unwrap();
+        assert!(e.evaluate(&knight_center) > e.evaluate(&knight_corner));
+    }
+
+    #[test]
+    fn pst_mirror_symmetry() {
+        let e = ember();
+        let white = Board::from_fen("k7/4P3/8/8/8/8/8/7K w - - 0 1").unwrap();
+        let black_mirror = Board::from_fen("7K/8/8/8/8/8/4p3/k7 b - - 0 1").unwrap();
+        assert_eq!(e.evaluate(&white), e.evaluate(&black_mirror));
+    }
+
+    #[test]
+    fn config_variants_diverge_on_mobility() {
+        let board = Board::from_fen("4k3/8/8/4P3/8/8/5PPP/6K1 w - - 0 1").unwrap();
+        let ember_score = ember().evaluate(&board);
+        let custom = AlphaBetaEngine::new(
+            EngineConfig { mobility: 9, bishop_pair: 20, quiescence: true },
+            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc" },
+        );
+        assert_ne!(ember_score, custom.evaluate(&board));
+    }
+
+    #[test]
+    fn validate_ranked_rejects_illegal_outputs() {
+        let board = Board::startpos();
+        let cand = |uci: &str, pv: Vec<String>| Candidate {
+            rank: 1,
+            score: Score::Cp(0),
+            depth: 1,
+            move_uci: uci.into(),
+            pv,
+        };
+        // A complete, correct ranking validates (built from the legal list itself).
+        let full: Vec<Candidate> = board
+            .legal_moves()
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let mut c = cand(&m.uci, vec![m.uci.clone()]);
+                c.rank = (i + 1) as u32;
+                c
+            })
+            .collect();
+        assert!(validate_ranked(&board, &full).is_ok());
+        // A lone legal move is incomplete: the contract is ALL root moves.
+        assert!(validate_ranked(&board, &[cand("e2e4", vec!["e2e4".into()])]).is_err());
+        assert_eq!(
+            validate_ranked(&board, &[cand("a1a1", vec!["a1a1".into()])]).unwrap_err().0,
+            "a1a1"
+        );
+        assert!(validate_ranked(&board, &[]).is_err(), "empty ranking with legal moves");
+        assert!(
+            validate_ranked(
+                &board,
+                &[cand("e2e4", vec!["e2e4".into()]), cand("e2e4", vec!["e2e4".into()])]
+            )
+            .is_err(),
+            "duplicate ranked move"
+        );
+        assert!(
+            validate_ranked(&board, &[cand("e2e4", vec!["e2e4".into(), "e7e9".into()])]).is_err(),
+            "illegal PV step"
+        );
+        assert!(
+            validate_ranked(&board, &[cand("e2e4", vec!["d2d4".into()])]).is_err(),
+            "PV must start with its move"
+        );
+    }
+
+    #[test]
+    fn finds_mate_in_one() {
+        let board = Board::from_fen("6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1").unwrap();
+        let out = search(&board, 3);
+        assert_eq!(out.ranked[0].move_uci, "e1e8");
+        assert_eq!(out.ranked[0].score, Score::Mate(1));
+    }
+
+    #[test]
+    fn captures_free_queen() {
+        let board = Board::from_fen("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1").unwrap();
+        let out = search(&board, 3);
+        assert_eq!(out.ranked[0].move_uci, "d1d5");
+    }
+
+    #[test]
+    fn promotes_to_queen() {
+        let board = Board::from_fen("8/P7/8/8/8/8/k6K/8 w - - 0 1").unwrap();
+        let out = search(&board, 2);
+        assert_eq!(out.ranked[0].move_uci, "a7a8q");
+    }
+
+    #[test]
+    fn stalemate_has_no_ranked_moves() {
+        let board = Board::from_fen("k7/8/1Q6/8/8/8/8/K7 b - - 0 1").unwrap();
+        let out = search(&board, 2);
+        assert!(out.ranked.is_empty());
+    }
+
+    #[test]
+    fn white_score_conversion_signs() {
+        assert_eq!(to_white_score(-50, Color::Black), Score::Cp(50));
+        assert_eq!(to_white_score(50, Color::White), Score::Cp(50));
+        assert_eq!(to_white_score(MATE - 1, Color::White), Score::Mate(1));
+        assert_eq!(to_white_score(MATE - 1, Color::Black), Score::Mate(-1));
+        assert_eq!(to_white_score(-(MATE - 3), Color::White), Score::Mate(-2));
+    }
+
+    #[test]
+    fn choose_candidate_policy() {
+        let ranked: Vec<Candidate> = (0..10i32)
+            .map(|i| Candidate {
+                rank: (i + 1) as u32,
+                score: Score::Cp(100 - 10 * i),
+                depth: 3,
+                move_uci: format!("m{i}"),
+                pv: vec![format!("m{i}")],
+            })
+            .collect();
+        assert_eq!(choose_candidate(&ranked, &SearchPurpose::Match, 42), 0);
+        assert_eq!(choose_candidate(&ranked, &SearchPurpose::Opponent { level: 5 }, 42), 0);
+        let l1: std::collections::HashSet<usize> = (1..40u64)
+            .map(|s| choose_candidate(&ranked, &SearchPurpose::Opponent { level: 1 }, s))
+            .collect();
+        assert!(l1.iter().all(|i| *i < 8));
+        assert!(l1.len() > 1, "level 1 must actually vary by seed");
+        let l3: std::collections::HashSet<usize> = (1..40u64)
+            .map(|s| choose_candidate(&ranked, &SearchPurpose::Opponent { level: 3 }, s))
+            .collect();
+        assert!(l3.iter().all(|i| *i < 3));
+    }
+
+    #[test]
+    fn tiny_budget_still_returns_depth_one() {
+        let mut engine = ember();
+        let cancel = AtomicBool::new(false);
+        let req = SearchRequest {
+            engine_id: "ember",
+            fen: Board::startpos().to_fen(),
+            request_id: 1,
+            purpose: SearchPurpose::Analysis,
+            multipv: 1,
+            max_depth: 4,
+            time_ms: 50,
+            seed: 1,
+        };
+        let mut ctx = SearchContext::new(Instant::now() + Duration::from_millis(50), &cancel);
+        let out = engine
+            .search(&Board::startpos(), &req, &mut ctx)
+            .expect("depth 1 must complete within 50 ms from startpos");
+        assert!(out.depth >= 1);
+        assert!(!out.ranked.is_empty());
+    }
+}

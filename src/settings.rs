@@ -1,0 +1,258 @@
+//! Tolerant settings persistence (AGENTS.md §Persistence): flat JSON
+//! object, hand-written read/write (no extra dependency — every value
+//! is a code, a bool or an int, so no escaping ever occurs).
+//! Missing/corrupt file → defaults; values are clamped/whitelisted.
+
+use std::path::PathBuf;
+
+use crate::engines;
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub language: String,
+    pub level: u8,
+    pub mode: String,
+    pub analysis_on: bool,
+    pub coach_on: bool,
+    pub show_hints: bool,
+    pub flipped: bool,
+    pub player_color: String,
+    pub opponent_engine: String,
+    pub analysis_engine: String,
+    pub match_white: String,
+    pub match_black: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            language: "auto".into(),
+            level: 3,
+            mode: "engine".into(),
+            analysis_on: true,
+            coach_on: true,
+            show_hints: true,
+            flipped: false,
+            player_color: "white".into(),
+            opponent_engine: engines::DEFAULT_ENGINE.into(),
+            analysis_engine: engines::DEFAULT_ENGINE.into(),
+            match_white: "ember".into(),
+            match_black: "random".into(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\n  \"Language\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"Flipped\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\"\n}}\n",
+            self.language,
+            self.level,
+            self.mode,
+            self.analysis_on,
+            self.coach_on,
+            self.show_hints,
+            self.flipped,
+            self.player_color,
+            self.opponent_engine,
+            self.analysis_engine,
+            self.match_white,
+            self.match_black,
+        )
+    }
+
+    /// Tolerant parse: unknown/corrupt/absent keys keep defaults.
+    pub fn from_json(text: &str) -> Settings {
+        let mut s = Settings::default();
+        if let Some(v) = get_str(text, "Language") {
+            s.language = v;
+        }
+        if let Some(v) = get_int(text, "Level") {
+            s.level = v.clamp(1, 5) as u8;
+        }
+        if let Some(v) = get_str(text, "Mode") {
+            if ["engine", "match", "analysis", "two"].contains(&v.as_str()) {
+                s.mode = v;
+            }
+        }
+        if let Some(v) = get_bool(text, "AnalysisOn") {
+            s.analysis_on = v;
+        }
+        if let Some(v) = get_bool(text, "CoachOn") {
+            s.coach_on = v;
+        }
+        if let Some(v) = get_bool(text, "ShowHints") {
+            s.show_hints = v;
+        }
+        if let Some(v) = get_bool(text, "Flipped") {
+            s.flipped = v;
+        }
+        if let Some(v) = get_str(text, "PlayerColor") {
+            if ["white", "black", "random"].contains(&v.as_str()) {
+                s.player_color = v;
+            }
+        }
+        let ids = engines::engine_ids();
+        for (key, slot) in [
+            ("OpponentEngine", &mut s.opponent_engine),
+            ("AnalysisEngine", &mut s.analysis_engine),
+            ("MatchWhite", &mut s.match_white),
+            ("MatchBlack", &mut s.match_black),
+        ] {
+            if let Some(v) = get_str(text, key) {
+                if ids.contains(&v.as_str()) {
+                    *slot = v;
+                }
+            }
+        }
+        // A persisted same-vs-same pair would make Start refuse forever;
+        // repair it to the first different registered engine.
+        if s.match_white == s.match_black {
+            if let Some(other) = ids.iter().find(|id| **id != s.match_white) {
+                s.match_black = other.to_string();
+            }
+        }
+        s
+    }
+
+    pub fn load() -> Settings {
+        match Self::path().and_then(|p| std::fs::read_to_string(p).ok()) {
+            Some(text) => Settings::from_json(&text),
+            None => Settings::default(),
+        }
+    }
+
+    pub fn save(&self) {
+        // Best effort: never block closing, never crash (AGENTS.md).
+        if let Some(path) = Self::path() {
+            let _ = write_atomic(&path, &self.to_json());
+        }
+    }
+
+    pub fn path() -> Option<PathBuf> {
+        Self::data_dir().map(|d| d.join("settings.json"))
+    }
+
+    /// Per-user data directory (feedback snapshot/log live here too).
+    pub fn data_dir() -> Option<PathBuf> {
+        // HOME on Unix; USERPROFILE on Windows (HOME is often unset there).
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+        let mut p = PathBuf::from(home);
+        #[cfg(target_os = "macos")]
+        {
+            p.push("Library");
+            p.push("Application Support");
+            p.push("SimpleChess");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+                if !xdg.is_empty() {
+                    p = PathBuf::from(xdg);
+                } else {
+                    p.push(".config");
+                }
+            } else {
+                p.push(".config");
+            }
+            p.push("simplechess");
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                p = PathBuf::from(appdata);
+            }
+            p.push("SimpleChess");
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        {
+            p.push(".simplechess");
+        }
+        Some(p)
+    }
+}
+
+/// Atomic file write via temp-file + rename (same pattern as the
+/// state snapshot): a crash mid-write never truncates the target.
+pub(crate) fn write_atomic(path: &std::path::Path, contents: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, contents).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+pub(crate) fn get_str(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let pos = text.find(&needle)?;
+    let rest = &text[pos + needle.len()..];
+    let colon = rest.find(':')?;
+    let rest = rest[colon + 1..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+pub(crate) fn get_bool(text: &str, key: &str) -> Option<bool> {
+    let needle = format!("\"{key}\"");
+    let pos = text.find(&needle)?;
+    let rest = text[pos + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn get_int(text: &str, key: &str) -> Option<i64> {
+    let needle = format!("\"{key}\"");
+    let pos = text.find(&needle)?;
+    let rest = text[pos + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let token: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    token.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_defaults() {
+        let mut s = Settings::default();
+        s.level = 5;
+        s.flipped = true;
+        s.language = "it".into();
+        s.opponent_engine = "random".into();
+        let back = Settings::from_json(&s.to_json());
+        assert_eq!(back.level, 5);
+        assert!(back.flipped);
+        assert_eq!(back.language, "it");
+        assert_eq!(back.opponent_engine, "random");
+        assert_eq!(back.match_black, "random");
+    }
+
+    #[test]
+    fn corrupt_or_out_of_range_falls_back() {
+        let d = Settings::default();
+        let back = Settings::from_json("not json at all {{{");
+        assert_eq!(back.level, d.level);
+        assert_eq!(back.language, "auto");
+        let clamped = Settings::from_json("{\"Level\": 99, \"Mode\": \"bogus\"}");
+        assert_eq!(clamped.level, 5);
+        assert_eq!(clamped.mode, "engine");
+        let unknown_engine = Settings::from_json("{\"OpponentEngine\": \"ghost\"}");
+        assert_eq!(unknown_engine.opponent_engine, "ember");
+        let same_pair =
+            Settings::from_json("{\"MatchWhite\": \"ember\", \"MatchBlack\": \"ember\"}");
+        assert_ne!(same_pair.match_white, same_pair.match_black);
+        assert_eq!(same_pair.match_black, "random");
+    }
+}

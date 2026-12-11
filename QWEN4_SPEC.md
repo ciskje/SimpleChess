@@ -1,0 +1,327 @@
+# Qwen4 Engine — Implementation Specification
+
+> **Assignment**: write the `qwen4` chess engine for SimpleChess from
+> scratch, as an original implementation by Qwen4. The deliverable is
+> one file: `src/engines/qwen4.rs` (currently an empty placeholder).
+
+## 0. Isolation rules — FUNDAMENTAL
+
+This engine must be an **independent implementation**. To guarantee
+that, the following are **forbidden reads** in the Qwen4 working
+session. Do not open, grep, copy from, or reconstruct them — including
+via git history (`git log`/`git show` of past versions counts):
+
+- `src/engines/ember.rs` and `src/engines/random.rs` (other engines)
+- the search/evaluation **implementation** inside `src/engine.rs`:
+  `AlphaBetaEngine`, `negamax`, `quiescence`, `evaluate`, move
+  ordering, piece-square tables, `EngineConfig`, root search
+- `PLAN.md` §5.3–§5.5 and §5.9 (baseline algorithm, evaluation
+  weights, PST tables, other engines' configurations)
+- `src/match.rs` runner internals (you only need §2 of this spec)
+
+**Allowed reads** — this file, plus the interface surface reproduced
+verbatim in §2 below. (`src/board.rs` is the shared rules adapter, not
+an engine; reading its public API is allowed and expected. The type
+definitions in §2 are the contract — import exactly those names.)
+
+If anything here is ambiguous, choose the simplest legal behavior
+satisfying the contract and note the assumption in a code comment and
+in your final report. Do not edit any file other than
+`src/engines/qwen4.rs` (registration is done by the integrator after
+delivery — see §6).
+
+## 1. What you are building
+
+A self-contained Rust module implementing the `ChessEngine` trait: given
+a position and a search budget, return every legal root move ranked
+best-first, with a White-perspective score, a principal variation (PV)
+and the completed search depth. How you search and evaluate is **your
+design** (any correct approach that meets §3–§5 is acceptable); the
+project only consumes the ranked output.
+
+Hard constraints (from the project rules):
+
+- No `unsafe`. No new dependencies. No processes, no network, no file
+  I/O, no environment access inside the engine.
+- Chess rules come **only** through `crate::board` (see §2.3). Never
+  use `shakmaty` directly from the engine module.
+- All source text in English (identifiers, comments, test names).
+- The engine is created fresh per game and must keep no mutable state
+  across `search()` calls (immutable configuration fields are fine).
+
+## 2. Allowed API (verbatim)
+
+### 2.1 Module skeleton
+
+```rust
+use crate::board::{Board, Color, PieceKind};
+use crate::engine::{
+    Candidate, ChessEngine, EngineInfo, Score, SearchContext,
+    SearchOutput, SearchPurpose, SearchRequest,
+};
+
+pub fn info() -> EngineInfo {
+    EngineInfo {
+        id: "qwen4",
+        name: "Qwen4",
+        author: "Qwen4",
+        version: "0.1.0",
+        description_key: "engine.qwen4.desc",
+    }
+}
+
+pub struct Qwen4Engine {
+    // your own immutable configuration, if any
+}
+
+pub fn create() -> Qwen4Engine {
+    Qwen4Engine { /* ... */ }
+}
+
+impl ChessEngine for Qwen4Engine {
+    fn info(&self) -> EngineInfo {
+        info()
+    }
+
+    fn search(
+        &mut self,
+        board: &Board,
+        req: &SearchRequest,
+        ctx: &mut SearchContext<'_>,
+    ) -> Option<SearchOutput> {
+        // TODO: your search. Return None only when aborted via ctx.
+        let _ = (board, req, ctx);
+        None
+    }
+}
+```
+
+### 2.2 Types from `crate::engine`
+
+```rust
+pub enum Score {
+    Cp(i32),      // centipawns, WHITE's perspective (+ = White better)
+    Mate(i32),    // mate in N moves for White if N > 0, Black if N < 0
+}
+impl Score {
+    pub fn white_value(self) -> i32;  // cp, or ±(100000 - 100*|n|) for mate
+    pub fn format(self) -> String;    // "+0.35", "M3", "-M2" (UI helper)
+}
+
+pub struct Candidate {
+    pub rank: u32,        // 1 = best
+    pub score: Score,     // WHITE's perspective, always
+    pub depth: u32,       // completed depth this candidate came from
+    pub move_uci: String, // e.g. "e2e4", "e7e8q"
+    pub pv: Vec<String>,  // UCI line; pv[0] == move_uci
+}
+
+pub enum SearchPurpose {
+    Opponent { level: u8 },  // ranked output only; the *caller* applies
+                             // the level policy, you just rank moves
+    Analysis,
+    Match,
+}
+
+pub struct SearchRequest {
+    pub engine_id: &'static str,   // always "qwen4" for you
+    pub fen: String,               // == board position, informational
+    pub request_id: u64,
+    pub purpose: SearchPurpose,
+    pub multipv: u32,              // you may ignore: always return ALL moves
+    pub max_depth: u32,            // respect as your depth cap
+    pub time_ms: u64,              // budget; ctx.deadline encodes it
+    pub seed: u64,                 // only randomness source allowed (see §3)
+}
+
+pub struct SearchContext<'a> {
+    pub deadline: Instant,
+    pub cancel: &'a AtomicBool,
+    pub nodes: u64,
+    pub progress: Option<&'a dyn Fn(u32, &[Candidate], u64)>,
+}
+impl SearchContext<'_> {
+    /// Count one visited node; returns true when you must abort
+    /// (deadline passed or cancellation requested). Call it in your
+    /// search hot loop — this is a hard contract requirement.
+    pub fn tick(&mut self) -> bool;
+}
+
+pub struct SearchOutput {
+    pub depth: u32,              // last *completed* depth
+    pub nodes: u64,              // nodes visited (ctx.nodes at return)
+    pub ranked: Vec<Candidate>,  // ALL legal root moves, best first
+}
+
+pub trait ChessEngine: Send {
+    fn info(&self) -> EngineInfo;
+    fn search(&mut self, board: &Board, req: &SearchRequest,
+              ctx: &mut SearchContext<'_>) -> Option<SearchOutput>;
+}
+```
+
+Also available if useful: `crate::engine::to_white_score(internal: i32,
+side_to_move: Color) -> Score` (converts a side-to-move centipawn score
+with mate encoded near ±100000 into the public `Score`) and
+`crate::engine::XorShift64Star` (seeded PRNG). Using them is optional.
+
+### 2.3 Types from `crate::board`
+
+```rust
+pub enum Color { White, Black }
+impl Color { pub fn opposite(self) -> Color; }
+
+pub enum PieceKind { King, Queen, Rook, Bishop, Knight, Pawn }
+impl PieceKind {
+    pub fn material_value(self) -> i32;  // P100 N320 B330 R500 Q900 K20000
+    pub fn letter(self) -> char;         // 'P' 'N' 'B' 'R' 'Q' 'K'
+}
+
+pub struct Square(u8);  // 0 = a1 .. 63 = h8
+impl Square {
+    pub fn from_coords(file: u8, rank: u8) -> Square;  // both 0..=7
+    pub fn file(self) -> u8;
+    pub fn rank(self) -> u8;
+    pub fn from_uci(s: &str) -> Option<Square>;
+    pub fn to_uci(self) -> String;
+    pub fn to_shak(self) -> ShakSquare; // internal adapter; engines should not need it
+}
+
+pub struct Move {
+    pub from: Square,
+    pub to: Square,
+    pub promotion: Option<PieceKind>,
+    pub captured: Option<PieceKind>,
+    pub uci: String,
+}
+
+pub struct Board { /* opaque, Clone */ }
+impl Board {
+    pub fn startpos() -> Board;
+    pub fn from_fen(s: &str) -> Result<Board, String>;
+    pub fn to_fen(&self) -> String;
+    pub fn turn(&self) -> Color;
+    pub fn piece_at(&self, sq: Square) -> Option<(Color, PieceKind)>;
+    pub fn king_square(&self, color: Color) -> Option<Square>;
+    pub fn legal_moves(&self) -> Vec<Move>;
+    pub fn legal_from(&self, sq: Square) -> Vec<Move>;
+    pub fn play(&mut self, m: &Move) -> Result<(), String>;
+    pub fn play_uci(&mut self, uci: &str) -> Result<(), String>;
+    pub fn san_of(&self, m: &Move) -> String;
+    pub fn is_check(&self) -> bool;
+    pub fn is_checkmate(&self) -> bool;
+    pub fn is_stalemate(&self) -> bool;
+    pub fn is_draw(&self) -> bool;    // stalemate, insufficient material, 50-move
+    pub fn attacked_by(&self, color: Color) -> HashSet<Square>;
+    pub fn attackers_of(&self, sq: Square) -> Vec<(Color, PieceKind)>;
+    pub fn pieces(&self) -> Vec<(Square, Color, PieceKind)>;
+    pub fn perft(&self, depth: u32) -> u64;
+    pub fn fullmove_number(&self) -> u32;
+}
+```
+
+(`Board` is `Clone`; clone-and-play is the intended way to explore.)
+
+## 3. Behavioral contract
+
+1. **Complete ranking**: return *every* legal root move exactly once,
+   sorted best-first for the side to move, `rank` = 1..=n in order.
+2. **Score perspective**: every `Candidate.score` is White-perspective,
+   regardless of who is to move. Mate scores must carry the correct
+   sign and prefer faster mates / slower losses (a mate-in-1 line must
+   outrank any non-mating line).
+3. **PV accuracy**: `pv[0] == move_uci`, and the PV must be a legal
+   sequence from the given board. `depth` is the depth the ranking was
+   computed at.
+4. **Depth & time**: search up to `req.max_depth`; stop at
+   `ctx.deadline`. If time runs out mid-iteration, return the ranking
+   of the last *completed* depth. A single legal move needs no search:
+   return it ranked first. No legal moves (mate/stalemate/drawn
+   terminal): return `Some` with empty `ranked`, `depth` 0.
+5. **Abort**: poll `ctx.tick()` throughout the search; on `true`
+   unwind and return `None` promptly (conformance: with a 1 ms budget
+   from the start position your search must return — `Some` or `None`
+   — within 2 s, never hang). With a merely 50 ms budget from the
+   start position, depth 1 must complete and be returned.
+6. **Determinism**: same board + same `max_depth` + same `seed` →
+  -identical top move and identical scores. Use randomness only
+   from `req.seed` (never system time, never global state), if at all.
+   In `Match` purpose your top move must be your genuine best; level
+   weakening for human games is applied by the caller, not by you.
+7. **Purpose**: you may ignore `purpose` entirely except that
+   `Opponent{level}`/`Match`/`Analysis` all expect the same honest
+   ranking (the caller truncates to `multipv` and picks).
+8. **Nodes**: report `ctx.nodes` (or your own consistent counter)
+   in `SearchOutput.nodes`; progress callback, if you emit it, is
+   `progress(depth, top_candidates, nodes)` after each completed depth.
+9. **Illegal output = automatic loss**: the caller validates your
+   complete output before playing anything. An illegal ranked move,
+   a duplicate move, an empty ranking while legal moves exist, a PV
+   that does not start with its move or leaves the legal tree, a
+   panic, or returning `None` without being aborted all count as an
+   engine fault: in a human game the engine loses by forfeit with a
+   prominent dialog; in matches the game is scored as a loss. There
+   is no partial credit and no silent discard — validate mentally
+   against §4 before delivering.
+
+## 4. Conformance positions (must pass)
+
+Your module must include `#[cfg(test)]` tests covering at least:
+
+| Position (FEN) | Requirement |
+|---|---|
+| `6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1` | best move `e1e8`, score `Mate(1)` |
+| `4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1` | best move `d1d5` (free queen captures it) |
+| `8/P7/8/8/8/8/k6K/8 w - - 0 1` | best move `a7a8q` (promote to queen) |
+| `k7/8/1Q6/8/8/8/8/K7 b - - 0 1` | stalemate: `ranked` empty |
+| start position, `time_ms = 50`, depth 4 | returns completed depth ≥ 1, never panics |
+| start position, `time_ms = 1` | returns within 2 s (`Some` or `None`) |
+| any position above | every returned `ranked` move is legal; PVs start with their move |
+
+(These are behavioral tests only — they constrain *what* your engine
+must find, never *how*.)
+
+## 5. Strength & speed expectations
+
+- Depth 3 from the start position should complete in well under 2 s
+  on a modern laptop core; budget-capped searches must still return
+  their last completed depth (see §3.5).
+- No strength target is mandated beyond §4 — but note `Mate`/free-piece
+  blindness usually means a missing capture-extension (quiescence or
+  equivalent): horizon effects are the classic failure this spec's
+  tests are designed to expose. How you solve it is your design.
+
+## 6. Delivery & registration (integrator steps, not yours)
+
+After you deliver `src/engines/qwen4.rs` and report, the integrator:
+
+1. Adds `"qwen4"` to the registry in `src/engines/mod.rs`
+   (`all_engines()` + `create_engine()` arm).
+2. Runs the project conformance loop (it automatically covers every
+   registered engine: mate-in-1, free queen, legality, deadline abort),
+   `--selfcheck`, and `--diag` (per-engine depth-3 bench showing your
+   engine next to the others).
+3. Records the delivery in `TODO.md`/`CHANGELOG.md` with your engine
+   version from `info()`.
+
+Do not edit `mod.rs`, `app.rs`, `main.rs`, `l10n.rs`, `settings.rs` or
+any other file in your session. If the contract in §2 seems to force
+you to look at a forbidden file, stop and report the ambiguity instead
+of opening it.
+
+## 7. Suggested session prompt for Qwen4
+
+```text
+Read QWEN4_SPEC.md in this repository and implement ONLY
+src/engines/qwen4.rs from it, from scratch. Hard isolation rule: do
+not open src/engines/ember.rs or random.rs, do not read the search /
+evaluation implementation in src/engine.rs (AlphaBetaEngine, negamax,
+quiescence, evaluate, PST tables, EngineConfig) or PLAN.md sections
+5.3-5.5/5.9, and do not use git history to recover any of that code.
+Allowed: QWEN4_SPEC.md itself and the public API of src/board.rs
+(§2.3 of the spec). Include the §4 conformance tests inside
+qwen4.rs. Edit no other file. When done, run `cargo test` filtered to
+your module's tests only if that does not require opening forbidden
+files, and report: your design in 5 lines, the tests you ran, and any
+assumption you made where the spec was ambiguous.
+```
