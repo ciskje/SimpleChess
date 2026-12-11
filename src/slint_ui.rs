@@ -1,0 +1,2262 @@
+//! Slint UI behind `--slint` (PLAN.md section 12, port increment 1).
+//! The egui window remains the default until this reaches parity.
+//! Searches and the match runner run on worker threads; a Slint
+//! `Timer` drains their channels, the feedback console channel and
+//! refreshes the view (mirrors egui's poll_console pattern).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use shakmaty::{Color, Role};
+
+use crate::analysis::{self, HangingPiece};
+use crate::app::{level_params, Mode, MATCH_DEPTH_PRESETS, MATCH_GAME_PRESETS, MATCH_TIME_PRESETS_MS};
+use crate::board::{Board as AppBoard, Color as PieceColor, Move, PieceKind, Square as AppSquare};
+use crate::engine::{
+    choose_candidate, validate_ranked, Candidate, EngineId, Score, SearchContext, SearchPurpose,
+    SearchRequest, SearchOutput,
+};
+use crate::engines;
+use crate::l10n;
+use crate::log;
+use crate::pieces;
+use crate::r#match::{self as match_mod, GameRecord, MatchBudget, MatchProgress, MatchRequest};
+use crate::settings::Settings;
+
+slint::include_modules!();
+
+#[derive(Debug, Clone)]
+struct DoneData {
+    ranked: Vec<Candidate>,
+    top: Vec<Candidate>,
+    depth: u32,
+    nodes: u64,
+    chosen: String,
+}
+
+#[derive(Debug, Clone)]
+enum MatchEventMsg {
+    GameStarted { match_id: u64, game_index: u32, white: EngineId, black: EngineId, fen: String },
+    MovePlayed { match_id: u64, game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
+    SearchProgress { match_id: u64, engine_id: EngineId, depth: u32, nodes: u64, candidates: Vec<Candidate> },
+    GameEnded { match_id: u64, record: GameRecord },
+    Ended { match_id: u64, games: Vec<GameRecord> },
+}
+
+#[derive(Debug, Clone)]
+enum UiEvent {
+    SearchDone {
+        id: u64,
+        kind: JobKind,
+        data: Option<DoneData>,
+    },
+    Match(MatchEventMsg),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    Opponent,
+    Analysis { hint: bool },
+}
+
+struct PendingSearch {
+    id: u64,
+    engine_id: EngineId,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<(u32, u64)>>,
+}
+
+struct PendingCoach {
+    before: Score,
+    mover: PieceColor,
+    best_san: String,
+    captured: Option<PieceKind>,
+    gives_check: bool,
+}
+
+struct UiState {
+    settings: Settings,
+    lang: String,
+    board: AppBoard,
+    fen_stack: Vec<String>,
+    history: Vec<String>,
+    san_history: Vec<String>,
+    game_start_fen: String,
+    game_start_fullmove: u32,
+    mode: Mode,
+    player_color: PieceColor,
+    selected: Option<AppSquare>,
+    targets: Vec<Move>,
+    pending_promotion: Option<Vec<Move>>,
+    last_move: Option<(AppSquare, AppSquare)>,
+    hint_move: Option<String>,
+    candidates: Vec<Candidate>,
+    match_candidates: Vec<Candidate>,
+    match_eval: Option<Score>,
+    book_active: bool,
+    analysis_pending: Option<PendingSearch>,
+    opponent_pending: Option<PendingSearch>,
+    request_counter: u64,
+    search_depth: u32,
+    thinking_engine: Option<EngineId>,
+    thinking_nodes: u64,
+    thinking_max_depth: u32,
+    thinking_started: Option<Instant>,
+    pending_coach: Option<PendingCoach>,
+    coach_message: Option<String>,
+    hanging: Vec<HangingPiece>,
+    engine_status: String,
+    forfeited: Option<String>,
+    fen_input: String,
+    event_tx: mpsc::Sender<UiEvent>,
+    event_rx: mpsc::Receiver<UiEvent>,
+    console_rx: Option<Arc<Mutex<mpsc::Receiver<crate::feedback::ConsoleMsg>>>>,
+    snapshot_sig_stored: String,
+    last_snapshot_check: Option<Instant>,
+    images: HashMap<(Color, Role), slint::Image>,
+    match_games: u32,
+    match_depth: u32,
+    match_time_ms: u64,
+    match_budget_time: bool,
+    match_records: Vec<GameRecord>,
+    match_running: bool,
+    match_paused: bool,
+    match_current: u32,
+    match_total: u32,
+    match_seed: u64,
+    match_counter: u64,
+    match_white_id: EngineId,
+    match_black_id: EngineId,
+    match_cancel: Option<Arc<AtomicBool>>,
+    match_pause: Option<Arc<AtomicBool>>,
+}
+
+fn static_id(id: &str) -> EngineId {
+    engines::all_engines()
+        .into_iter()
+        .find(|i| i.id == id)
+        .map(|i| i.id)
+        .unwrap_or(engines::DEFAULT_ENGINE)
+}
+
+fn engine_name_of(id: &str) -> String {
+    engines::all_engines()
+        .into_iter()
+        .find(|i| i.id == id)
+        .map(|i| i.name.to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
+fn seed_now(tag: u64) -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos ^ tag.wrapping_mul(0xD1B5_4A32_D192_ED03)
+}
+
+fn piece_l10n_key(kind: PieceKind) -> &'static str {
+    match kind {
+        PieceKind::Pawn => "piece.pawn",
+        PieceKind::Knight => "piece.knight",
+        PieceKind::Bishop => "piece.bishop",
+        PieceKind::Rook => "piece.rook",
+        PieceKind::Queen => "piece.queen",
+        PieceKind::King => "app.none",
+    }
+}
+
+fn fmt_half(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.1}")
+    }
+}
+
+fn load_piece_images() -> HashMap<(Color, Role), slint::Image> {
+    let mut map = HashMap::new();
+    for (color, kind) in pieces::ALL {
+        let role = match kind {
+            PieceKind::King => Role::King,
+            PieceKind::Queen => Role::Queen,
+            PieceKind::Rook => Role::Rook,
+            PieceKind::Bishop => Role::Bishop,
+            PieceKind::Knight => Role::Knight,
+            PieceKind::Pawn => Role::Pawn,
+        };
+        let scolor = match color {
+            PieceColor::White => Color::White,
+            PieceColor::Black => Color::Black,
+        };
+        if let Some(rgba) = image::load_from_memory(pieces::bytes_of(color, kind))
+            .ok()
+            .map(|img| img.to_rgba8())
+        {
+            let (w, h) = (rgba.width(), rgba.height());
+            let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+            buffer.make_mut_bytes().copy_from_slice(rgba.as_raw());
+            map.insert((scolor, role), slint::Image::from_rgba8(buffer));
+        }
+    }
+    map
+}
+
+impl UiState {
+    fn new() -> Self {
+        let settings = Settings::load();
+        let lang = l10n::resolve(&settings.language, l10n::system_locale().as_deref()).to_string();
+        let mode = match settings.mode.as_str() {
+            "match" => Mode::EngineMatch,
+            "analysis" => Mode::Analysis,
+            "two" => Mode::TwoPlayers,
+            _ => Mode::VsEngine,
+        };
+        let player_color = if settings.player_color == "black" {
+            PieceColor::Black
+        } else {
+            PieceColor::White
+        };
+        let (event_tx, event_rx) = mpsc::channel();
+        let mut state = UiState {
+            settings,
+            lang,
+            board: AppBoard::startpos(),
+            fen_stack: Vec::new(),
+            history: Vec::new(),
+            san_history: Vec::new(),
+            game_start_fen: AppBoard::startpos().to_fen(),
+            game_start_fullmove: 1,
+            mode,
+            player_color,
+            selected: None,
+            targets: Vec::new(),
+            pending_promotion: None,
+            last_move: None,
+            hint_move: None,
+            candidates: Vec::new(),
+            match_candidates: Vec::new(),
+            match_eval: None,
+            book_active: false,
+            analysis_pending: None,
+            opponent_pending: None,
+            request_counter: 0,
+            search_depth: 0,
+            thinking_engine: None,
+            thinking_nodes: 0,
+            thinking_max_depth: 0,
+            thinking_started: None,
+            pending_coach: None,
+            coach_message: None,
+            hanging: Vec::new(),
+            engine_status: String::new(),
+            forfeited: None,
+            fen_input: String::new(),
+            event_tx,
+            event_rx,
+            console_rx: None,
+            snapshot_sig_stored: String::new(),
+            last_snapshot_check: None,
+            images: load_piece_images(),
+            match_games: 2,
+            match_depth: 2,
+            match_time_ms: 1000,
+            match_budget_time: false,
+            match_records: Vec::new(),
+            match_running: false,
+            match_paused: false,
+            match_current: 0,
+            match_total: 0,
+            match_seed: 1,
+            match_counter: 0,
+            match_white_id: "ember",
+            match_black_id: "random",
+            match_cancel: None,
+            match_pause: None,
+        };
+        state.refresh_hanging();
+        state
+    }
+
+    fn tr(&self, key: &str, args: &[&str]) -> String {
+        l10n::tr(&self.lang, key, args)
+    }
+
+    fn save_settings(&self) {
+        self.settings.save();
+    }
+
+    fn set_language(&mut self, setting: &str) {
+        self.settings.language = setting.to_string();
+        self.lang = l10n::resolve(setting, l10n::system_locale().as_deref()).to_string();
+        self.save_settings();
+    }
+
+    fn is_game_over(&self) -> bool {
+        self.board.is_checkmate() || self.board.is_stalemate() || self.board.is_draw()
+    }
+
+    fn is_eval_engine(&self, id: &str) -> bool {
+        id == self.settings.analysis_engine
+    }
+
+    fn color_name(&self, c: PieceColor) -> String {
+        match c {
+            PieceColor::White => self.tr("app.white", &[]),
+            PieceColor::Black => self.tr("app.black", &[]),
+        }
+    }
+
+    fn refresh_hanging(&mut self) {
+        self.hanging = analysis::hanging_pieces(&self.board);
+    }
+
+    fn can_user_move(&self) -> bool {
+        if self.is_game_over() || self.mode == Mode::EngineMatch {
+            return false;
+        }
+        match self.mode {
+            Mode::VsEngine => {
+                self.board.turn() == self.player_color && self.opponent_pending.is_none()
+            }
+            _ => true,
+        }
+    }
+
+    fn can_hint(&self) -> bool {
+        !self.is_game_over()
+            && self.mode != Mode::EngineMatch
+            && self.opponent_pending.is_none()
+            && (self.mode != Mode::VsEngine || self.board.turn() == self.player_color)
+    }
+
+    fn thinking_best(&self) -> Option<&Candidate> {
+        if self.mode == Mode::EngineMatch {
+            self.match_candidates.first()
+        } else {
+            self.candidates.first()
+        }
+    }
+
+    fn eval_white_share(&self) -> f32 {
+        let score = self
+            .candidates
+            .first()
+            .map(|c| c.score)
+            .or_else(|| {
+                if self.mode == Mode::EngineMatch {
+                    self.match_eval
+                } else {
+                    None
+                }
+            });
+        match score {
+            Some(s) => {
+                let cp = (s.white_value() as f32).clamp(-1200.0, 1200.0);
+                1.0 / (1.0 + (-cp / 500.0).exp())
+            }
+            None => 0.5,
+        }
+    }
+
+    fn board_side_labels(&self) -> [(PieceColor, String); 2] {
+        let name_for = |color: PieceColor| -> String {
+            match self.mode {
+                Mode::EngineMatch => {
+                    if self.match_total > 0 {
+                        engine_name_of(if color == PieceColor::White {
+                            self.match_white_id
+                        } else {
+                            self.match_black_id
+                        })
+                    } else if color == PieceColor::White {
+                        engine_name_of(&self.settings.match_white)
+                    } else {
+                        engine_name_of(&self.settings.match_black)
+                    }
+                }
+                Mode::VsEngine => {
+                    if color == self.player_color {
+                        self.tr("app.human", &[])
+                    } else {
+                        engine_name_of(&self.settings.opponent_engine)
+                    }
+                }
+                Mode::Analysis | Mode::TwoPlayers => self.tr("app.human", &[]),
+            }
+        };
+        let top = if self.settings.flipped {
+            PieceColor::White
+        } else {
+            PieceColor::Black
+        };
+        let bottom = top.opposite();
+        [(top, name_for(top)), (bottom, name_for(bottom))]
+    }
+
+    fn status_text(&self) -> String {
+        if let Some(f) = &self.forfeited {
+            return f.clone();
+        }
+        if self.board.is_checkmate() {
+            let winner = self.color_name(self.board.turn().opposite());
+            return self.tr("app.checkmate", &[&winner]);
+        }
+        if self.board.is_stalemate() {
+            return self.tr("app.stalemate", &[]);
+        }
+        if self.board.is_draw() {
+            return self.tr("app.draw", &[]);
+        }
+        let mut s = format!("{}: {}", self.tr("app.turn", &[]), self.color_name(self.board.turn()));
+        if self.board.is_check() {
+            s.push_str(&format!(" — {}", self.tr("app.check", &[])));
+        }
+        s
+    }
+
+    fn cancel_searches(&mut self) {
+        if let Some(p) = &self.analysis_pending {
+            p.cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(p) = &self.opponent_pending {
+            p.cancel.store(true, Ordering::Relaxed);
+        }
+        self.analysis_pending = None;
+        self.opponent_pending = None;
+        self.thinking_started = None;
+        self.pending_coach = None;
+    }
+
+    fn start_search(
+        &mut self,
+        kind: JobKind,
+        engine_id: EngineId,
+        purpose: SearchPurpose,
+        multipv: u32,
+        depth: u32,
+        time_ms: u64,
+    ) {
+        let slot = match kind {
+            JobKind::Opponent => &mut self.opponent_pending,
+            JobKind::Analysis { .. } => &mut self.analysis_pending,
+        };
+        if let Some(old) = slot.take() {
+            old.cancel.store(true, Ordering::Relaxed);
+        }
+        self.request_counter += 1;
+        let id = self.request_counter;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new((0u32, 0u64)));
+        if self.thinking_started.is_none() || self.thinking_engine != Some(engine_id) {
+            self.thinking_started = Some(Instant::now());
+        }
+        self.thinking_engine = Some(engine_id);
+        self.thinking_max_depth = depth;
+        let pending = PendingSearch {
+            id,
+            engine_id,
+            cancel: cancel.clone(),
+            progress: progress.clone(),
+        };
+        match kind {
+            JobKind::Opponent => self.opponent_pending = Some(pending),
+            JobKind::Analysis { .. } => self.analysis_pending = Some(pending),
+        }
+        let fen = self.board.to_fen();
+        let seed = seed_now(id);
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let data = blocking_search(fen, engine_id, purpose, multipv, depth, time_ms, seed, cancel, progress);
+            let _ = tx.send(UiEvent::SearchDone {
+                id,
+                kind,
+                data,
+            });
+        });
+    }
+
+    fn start_analysis(&mut self, hint: bool) {
+        let time_ms = if hint { 1500 } else { 1200 };
+        let engine_id = static_id(&self.settings.analysis_engine.clone());
+        self.start_search(JobKind::Analysis { hint }, engine_id, SearchPurpose::Analysis, 3, 4, time_ms);
+    }
+
+    fn start_opponent(&mut self, merged_analysis: bool) {
+        let engine_id = static_id(&self.settings.opponent_engine.clone());
+        let level = self.settings.level;
+        if merged_analysis {
+            self.start_search(
+                JobKind::Opponent,
+                engine_id,
+                SearchPurpose::Opponent { level },
+                3,
+                4,
+                1200,
+            );
+        } else {
+            let (depth, time_ms) = level_params(level);
+            self.start_search(
+                JobKind::Opponent,
+                engine_id,
+                SearchPurpose::Opponent { level },
+                1,
+                depth,
+                time_ms,
+            );
+        }
+    }
+
+    fn after_position_change(&mut self) {
+        if self.is_game_over() || self.mode == Mode::EngineMatch {
+            return;
+        }
+        match self.mode {
+            Mode::VsEngine => {
+                if self.board.turn() != self.player_color {
+                    let same_engine = self.settings.opponent_engine == self.settings.analysis_engine;
+                    if same_engine && self.settings.analysis_on {
+                        self.start_opponent(true);
+                    } else {
+                        if self.settings.analysis_on || self.settings.coach_on {
+                            self.start_analysis(false);
+                        }
+                        self.start_opponent(false);
+                    }
+                } else if self.settings.analysis_on {
+                    self.start_analysis(false);
+                }
+            }
+            Mode::Analysis => {
+                if self.settings.analysis_on {
+                    self.start_analysis(false);
+                }
+            }
+            Mode::TwoPlayers | Mode::EngineMatch => {}
+        }
+    }
+
+    fn play_recorded(&mut self, m: Move, push_undo: bool) -> bool {
+        if push_undo {
+            self.fen_stack.push(self.board.to_fen());
+        }
+        let san = self.board.san_of(&m);
+        if self.board.play(&m).is_err() {
+            if push_undo {
+                self.fen_stack.pop();
+            }
+            return false;
+        }
+        self.history.push(m.uci.clone());
+        self.san_history.push(san);
+        self.last_move = Some((m.from, m.to));
+        self.refresh_hanging();
+        self.selected = None;
+        self.targets.clear();
+        self.pending_promotion = None;
+        true
+    }
+
+    fn finish_coach_from_candidates(&mut self, after_candidates: &[Candidate]) {
+        let Some(p) = self.pending_coach.take() else {
+            return;
+        };
+        let after = after_candidates.first().map(|c| c.score).or_else(|| {
+            if self.board.is_checkmate() {
+                let n = if p.mover == PieceColor::White { 1 } else { -1 };
+                Some(Score::Mate(n))
+            } else {
+                None
+            }
+        });
+        let Some(after) = after else { return };
+        let loss = analysis::cp_loss(p.before, after, p.mover);
+        let class = analysis::classify(loss);
+        let loss_text = if loss == 0 {
+            "0.00".to_string()
+        } else {
+            format!("-{:.2}", loss as f64 / 100.0)
+        };
+        let mut msg = match class {
+            analysis::MoveClass::Best | analysis::MoveClass::Good => self.tr(class.l10n_key(), &[]),
+            _ => self.tr(class.l10n_key(), &[&loss_text, &p.best_san]),
+        };
+        if let Some(kind) = p.captured {
+            let piece_name = self.tr(piece_l10n_key(kind), &[]);
+            msg.push_str(&format!(" {}", self.tr("coach.capture", &[&piece_name])));
+        }
+        if p.gives_check {
+            msg.push_str(&format!(" {}", self.tr("coach.check_fact", &[])));
+        }
+        log::add(&format!("coach loss={loss} class={class:?}: {msg}"));
+        self.coach_message = Some(msg);
+    }
+
+    fn apply_engine_uci(&mut self, uci: &str) {
+        if uci.is_empty() {
+            return;
+        }
+        if let Some(m) = self.board.legal_moves().into_iter().find(|m| m.uci == uci) {
+            self.play_recorded(m, true);
+        }
+    }
+
+    fn apply_user_move(&mut self, m: Move) {
+        if !self.can_user_move() {
+            return;
+        }
+        let captured_kind = m.captured;
+        let coach_before = if self.settings.coach_on {
+            self.candidates.first().map(|c| {
+                let best_san = self
+                    .board
+                    .legal_moves()
+                    .into_iter()
+                    .find(|lm| lm.uci == c.move_uci)
+                    .map(|lm| self.board.san_of(&lm))
+                    .unwrap_or_else(|| c.move_uci.clone());
+                (c.score, best_san)
+            })
+        } else {
+            None
+        };
+        let mover = self.board.turn();
+        if !self.play_recorded(m, true) {
+            return;
+        }
+        if let Some((before, best_san)) = coach_before {
+            self.pending_coach = Some(PendingCoach {
+                before,
+                mover,
+                best_san,
+                captured: captured_kind,
+                gives_check: self.board.is_check(),
+            });
+        }
+        log::add(&format!(
+            "move {} fen={}",
+            self.history.last().cloned().unwrap_or_default(),
+            self.board.to_fen()
+        ));
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+        self.after_position_change();
+    }
+
+    fn on_square(&mut self, idx: i32) {
+        if idx < 0 || idx >= 64 {
+            return;
+        }
+        let idx = idx as u8;
+        let col = idx % 8;
+        let row = idx / 8;
+        let file = if self.settings.flipped { 7 - col } else { col };
+        let rank = if self.settings.flipped { row } else { 7 - row };
+        let sq = AppSquare::from_coords(file, rank);
+        if self.pending_promotion.is_some() || !self.can_user_move() {
+            return;
+        }
+        if let Some(sel) = self.selected {
+            let dest: Vec<Move> = self
+                .targets
+                .iter()
+                .filter(|m| m.from == sel && m.to == sq)
+                .cloned()
+                .collect();
+            if dest.len() > 1 {
+                // Spike-grade promotion: auto-queen (picker is a later
+                // increment, noted in the UI status text).
+                if let Some(m) = dest.into_iter().find(|m| m.promotion == Some(PieceKind::Queen)) {
+                    self.apply_user_move(m);
+                }
+                return;
+            }
+            if let Some(m) = dest.into_iter().next() {
+                self.apply_user_move(m);
+                return;
+            }
+        }
+        match self.board.piece_at(sq) {
+            Some((color, _)) if color == self.board.turn() => {
+                self.selected = Some(sq);
+                self.targets = self.board.legal_from(sq);
+            }
+            _ => {
+                self.selected = None;
+                self.targets.clear();
+            }
+        }
+    }
+
+    fn reset_board(&mut self) {
+        self.forfeited = None;
+        self.coach_message = None;
+        self.pending_coach = None;
+        self.game_start_fen = AppBoard::startpos().to_fen();
+        self.board = AppBoard::startpos();
+        self.game_start_fullmove = 1;
+        self.fen_stack.clear();
+        self.history.clear();
+        self.san_history.clear();
+        self.selected = None;
+        self.targets.clear();
+        self.pending_promotion = None;
+        self.last_move = None;
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+        self.refresh_hanging();
+    }
+
+    fn stop_match_internal(&mut self) {
+        if let Some(c) = &self.match_cancel {
+            c.store(true, Ordering::Relaxed);
+        }
+        if let Some(p) = &self.match_pause {
+            p.store(false, Ordering::Relaxed);
+        }
+        self.match_running = false;
+        self.match_paused = false;
+        self.thinking_started = None;
+    }
+
+    fn new_game(&mut self) {
+        self.cancel_searches();
+        self.stop_match_internal();
+        self.reset_board();
+        if self.settings.player_color == "random" {
+            self.player_color = if seed_now(9) % 2 == 0 {
+                PieceColor::White
+            } else {
+                PieceColor::Black
+            };
+        } else {
+            self.player_color = if self.settings.player_color == "black" {
+                PieceColor::Black
+            } else {
+                PieceColor::White
+            };
+        }
+        self.after_position_change();
+    }
+
+    fn undo(&mut self) {
+        if self.mode == Mode::EngineMatch {
+            return;
+        }
+        self.cancel_searches();
+        let max_pops = if self.mode == Mode::VsEngine { 2 } else { 1 };
+        for _ in 0..max_pops {
+            let Some(fen) = self.fen_stack.pop() else { break };
+            if let Ok(b) = AppBoard::from_fen(&fen) {
+                self.board = b;
+            }
+            self.history.pop();
+            self.san_history.pop();
+            self.last_move = None;
+            if self.mode == Mode::VsEngine && self.board.turn() == self.player_color {
+                break;
+            }
+        }
+        self.selected = None;
+        self.targets.clear();
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+        self.coach_message = None;
+        self.refresh_hanging();
+        self.after_position_change();
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        if self.mode == mode {
+            return;
+        }
+        self.cancel_searches();
+        self.stop_match_internal();
+        self.forfeited = None;
+        self.mode = mode;
+        self.settings.mode = match mode {
+            Mode::VsEngine => "engine".into(),
+            Mode::EngineMatch => "match".into(),
+            Mode::Analysis => "analysis".into(),
+            Mode::TwoPlayers => "two".into(),
+        };
+        self.save_settings();
+        log::add(&format!("mode -> {:?}", self.mode));
+        self.selected = None;
+        self.targets.clear();
+        self.hint_move = None;
+        self.after_position_change();
+    }
+
+    fn load_fen(&mut self, fen: &str) {
+        match AppBoard::from_fen(fen) {
+            Ok(b) => {
+                self.cancel_searches();
+                self.stop_match_internal();
+                self.forfeited = None;
+                self.game_start_fullmove = b.fullmove_number();
+                self.game_start_fen = b.to_fen();
+                self.board = b;
+                self.fen_stack.clear();
+                self.history.clear();
+                self.san_history.clear();
+                self.selected = None;
+                self.targets.clear();
+                self.last_move = None;
+                self.candidates.clear();
+                self.search_depth = 0;
+                self.hint_move = None;
+                self.pending_promotion = None;
+                self.engine_status.clear();
+                self.coach_message = None;
+                self.refresh_hanging();
+                log::add("loaded position from FEN");
+                self.after_position_change();
+            }
+            Err(e) => {
+                self.engine_status = e.clone();
+                log::add(&format!("FEN load failed: {e}"));
+            }
+        }
+    }
+
+    fn new_game_as(&mut self, color: &str) {
+        self.settings.player_color = color.to_string();
+        self.save_settings();
+        self.new_game();
+    }
+
+    fn state_signature(&self) -> String {
+        format!(
+            "{}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}",
+            self.board.to_fen(),
+            self.mode,
+            self.history.len(),
+            self.candidates.first().map(|c| c.move_uci.as_str()).unwrap_or(""),
+            self.search_depth,
+            self.opponent_pending.is_some() || self.analysis_pending.is_some(),
+            self.selected,
+            self.match_records.len(),
+            self.match_running,
+            self.engine_status,
+        )
+    }
+
+    fn snapshot_json(&self) -> String {
+        let mode = match self.mode {
+            Mode::VsEngine => "engine",
+            Mode::EngineMatch => "match",
+            Mode::Analysis => "analysis",
+            Mode::TwoPlayers => "two",
+        };
+        let esc = crate::app::json_escape;
+        let mut cands = String::new();
+        for c in &self.candidates {
+            let (kind, value) = match c.score {
+                Score::Cp(v) => ("cp", v),
+                Score::Mate(n) => ("mate", n),
+            };
+            if !cands.is_empty() {
+                cands.push(',');
+            }
+            cands.push_str(&format!(
+                "{{\"rank\":{},\"move\":\"{}\",\"score_kind\":\"{}\",\"score_value\":{},\"score_text\":\"{}\",\"white_value\":{},\"depth\":{},\"pv\":[{}]}}",
+                c.rank,
+                esc(&c.move_uci),
+                kind,
+                value,
+                esc(&c.score.format()),
+                c.score.white_value(),
+                c.depth,
+                c.pv.iter().map(|m| format!("\"{}\"", esc(m))).collect::<Vec<_>>().join(","),
+            ));
+        }
+        let history: Vec<String> = self
+            .history
+            .iter()
+            .map(|u| format!("\"{}\"", esc(u)))
+            .collect();
+        let standings: Vec<String> = match_mod::standings(&self.match_records)
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"engine\":\"{}\",\"played\":{},\"wins\":{},\"draws\":{},\"losses\":{},\"points_x2\":{}}}",
+                    esc(s.engine_id), s.played, s.wins, s.draws, s.losses, s.points_x2
+                )
+            })
+            .collect();
+        let records: Vec<String> = self
+            .match_records
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"game\":{},\"white\":\"{}\",\"black\":\"{}\",\"result\":\"{}\",\"reason\":\"{:?}\",\"plies\":{}}}",
+                    r.game_index,
+                    esc(r.white),
+                    esc(r.black),
+                    r.result,
+                    r.reason,
+                    r.moves_uci.len()
+                )
+            })
+            .collect();
+        let targets: Vec<String> = self
+            .targets
+            .iter()
+            .map(|m| format!("\"{}\"", esc(&m.uci)))
+            .collect();
+        format!(
+            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}, \"best_move\": {}, \"pv\": [{}]}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"theme\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            crate::version::FULL,
+            mode,
+            esc(&self.board.to_fen()),
+            self.board.turn(),
+            self.board.is_check(),
+            self.board.is_checkmate(),
+            self.board.is_stalemate(),
+            self.board.is_draw(),
+            esc(&self.status_text()),
+            history.join(","),
+            self.san_history
+                .iter()
+                .map(|u| format!("\"{}\"", esc(u)))
+                .collect::<Vec<_>>()
+                .join(","),
+            self.last_move
+                .map(|(f, t)| format!("\"{}-{}\"", f.to_uci(), t.to_uci()))
+                .unwrap_or_else(|| "null".into()),
+            self.selected
+                .map(|s| format!("\"{}\"", s.to_uci()))
+                .unwrap_or_else(|| "null".into()),
+            targets.join(","),
+            self.hint_move
+                .as_ref()
+                .map(|h| format!("\"{}\"", esc(h)))
+                .unwrap_or_else(|| "null".into()),
+            self.search_depth,
+            self.opponent_pending.is_some(),
+            self.analysis_pending.is_some(),
+            self.player_color,
+            self.settings.flipped,
+            cands,
+            self.thinking_engine
+                .map(|e| format!("\"{}\"", esc(e)))
+                .unwrap_or_else(|| "null".into()),
+            self.thinking_nodes,
+            self.thinking_max_depth,
+            self.thinking_started.is_some(),
+            self.thinking_best()
+                .map(|c| format!("\"{}\"", esc(&c.move_uci)))
+                .unwrap_or_else(|| "null".into()),
+            self.thinking_best()
+                .map(|c| {
+                    c.pv.iter()
+                        .map(|m| format!("\"{}\"", esc(m)))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default(),
+            self.coach_message
+                .as_ref()
+                .map(|m| format!("\"{}\"", esc(m)))
+                .unwrap_or_else(|| "null".into()),
+            self.hanging
+                .iter()
+                .map(|h| format!("\"{}\"", h.square.to_uci()))
+                .collect::<Vec<_>>()
+                .join(","),
+            esc(&self.engine_status),
+            self.settings.level,
+            esc(&self.settings.language),
+            esc(&self.settings.theme),
+            esc(&self.settings.opponent_engine),
+            esc(&self.settings.analysis_engine),
+            self.settings.analysis_on,
+            self.settings.coach_on,
+            self.settings.show_hints,
+            esc(&self.settings.match_white),
+            esc(&self.settings.match_black),
+            self.match_running,
+            self.match_current,
+            self.match_total,
+            records.join(","),
+            standings.join(","),
+            match crate::log::file_path() {
+                Some(p) => format!("\"{}\"", esc(&p)),
+                None => "null".into(),
+            },
+        )
+    }
+
+    fn write_state_if_changed(&mut self) {
+        if let Some(t) = self.last_snapshot_check {
+            if t.elapsed() < Duration::from_millis(200) {
+                return;
+            }
+        }
+        self.last_snapshot_check = Some(Instant::now());
+        let Some(path) = snapshot_path() else { return };
+        let sig = self.state_signature();
+        if sig == self.snapshot_sig_stored {
+            return;
+        }
+        self.snapshot_sig_stored = sig;
+        let json = self.snapshot_json();
+        let _ = crate::settings::write_atomic(&path, &json);
+    }
+
+    fn board_ascii(&self) -> String {
+        let mut out = String::new();
+        for rank in (0..8u8).rev() {
+            out.push_str(&format!("{} ", rank + 1));
+            for file in 0..8u8 {
+                let sq = AppSquare::from_coords(file, rank);
+                match self.board.piece_at(sq) {
+                    Some((PieceColor::White, kind)) => out.push(kind.letter()),
+                    Some((PieceColor::Black, kind)) => {
+                        out.push_str(&kind.letter().to_lowercase().to_string())
+                    }
+                    None => out.push('.'),
+                }
+                out.push(' ');
+            }
+            out.push('\n');
+        }
+        out.push_str("  a b c d e f g h");
+        out
+    }
+
+    /// Execute one console/feedback command; returns (reply, quit).
+    fn execute_console(&mut self, raw: &str) -> (String, bool) {
+        let line = raw.trim();
+        if line.is_empty() {
+            return (String::new(), false);
+        }
+        log::add(&format!("console: {line}"));
+        let (cmd, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let rest = rest.trim();
+        let mut out = String::new();
+        match cmd {
+            "help" => out.push_str(
+                "commands: ping | state | fen | board | moves | eval | engines | settings | log [N] | new [white|black|random] | undo | hint | mode <vs|match|analysis|two> | load <FEN> | matchengines <white> <black> | startmatch | stopmatch | quit\n",
+            ),
+            "ping" => out.push_str("pong\n"),
+            "state" => {
+                out.push_str(&self.snapshot_json());
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            "fen" => out.push_str(&format!("{}\n", self.board.to_fen())),
+            "board" => out.push_str(&format!("{}\n", self.board_ascii())),
+            "moves" => out.push_str(&format!(
+                "{}\n",
+                if self.history.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    self.history.join(" ")
+                }
+            )),
+            "eval" => {
+                if self.candidates.is_empty() {
+                    out.push_str(&format!(
+                        "no candidates yet (pending: opponent={} analysis={})\n",
+                        self.opponent_pending.is_some(),
+                        self.analysis_pending.is_some()
+                    ));
+                } else {
+                    for c in &self.candidates {
+                        out.push_str(&format!(
+                            "{}. {} {} (depth {}) pv: {}\n",
+                            c.rank,
+                            c.move_uci,
+                            c.score.format(),
+                            c.depth,
+                            c.pv.join(" ")
+                        ));
+                    }
+                }
+            }
+            "engines" => {
+                for info in engines::all_engines() {
+                    out.push_str(&format!(
+                        "{} {} — {} {} ({})\n",
+                        info.id,
+                        info.version,
+                        info.name,
+                        info.author,
+                        self.tr(info.description_key, &[])
+                    ));
+                }
+            }
+            "settings" => out.push_str(&format!("{}\n", self.settings.to_json().trim())),
+            "log" => {
+                let n: usize = rest.parse().unwrap_or(20);
+                let lines = crate::log::lines();
+                for l in lines.iter().rev().take(n.max(1)).rev() {
+                    out.push_str(&format!("{l}\n"));
+                }
+            }
+            "new" => match rest {
+                "white" | "black" | "random" => self.new_game_as(rest),
+                _ => self.new_game(),
+            },
+            "undo" => self.undo(),
+            "hint" => {
+                let before = self.hint_move.clone();
+                if self.can_hint() {
+                    self.start_analysis(true);
+                }
+                out.push_str(&format!(
+                    "hint: {}\n",
+                    self.hint_move.clone().or(before).unwrap_or_else(|| "(searching)".into())
+                ));
+            }
+            "mode" => match rest {
+                "vs" => self.set_mode(Mode::VsEngine),
+                "match" => self.set_mode(Mode::EngineMatch),
+                "analysis" => self.set_mode(Mode::Analysis),
+                "two" => self.set_mode(Mode::TwoPlayers),
+                _ => out.push_str("usage: mode <vs|match|analysis|two>\n"),
+            },
+            "load" => {
+                self.fen_input = rest.to_string();
+                self.load_fen(rest);
+                if self.engine_status.is_empty() {
+                    out.push_str(&format!("loaded {}\n", self.board.to_fen()));
+                } else {
+                    out.push_str(&format!("error: {}\n", self.engine_status.clone()));
+                }
+            }
+            "matchengines" => {
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                let ids = engines::engine_ids();
+                if parts.len() == 2
+                    && ids.contains(&parts[0])
+                    && ids.contains(&parts[1])
+                    && parts[0] != parts[1]
+                {
+                    self.settings.match_white = parts[0].to_string();
+                    self.settings.match_black = parts[1].to_string();
+                    self.save_settings();
+                    out.push_str(&format!(
+                        "match engines: white={} black={}\n",
+                        self.settings.match_white, self.settings.match_black
+                    ));
+                } else {
+                    out.push_str("error: usage: matchengines <white-id> <black-id> (two different registered engines)\n");
+                }
+            }
+            "startmatch" => {
+                self.set_mode(Mode::EngineMatch);
+                self.start_match();
+                if self.match_running {
+                    out.push_str(&format!(
+                        "match started: {} vs {} games={}\n",
+                        self.settings.match_white, self.settings.match_black, self.match_games
+                    ));
+                } else {
+                    out.push_str(&format!("error: {}\n", self.engine_status.clone()));
+                }
+            }
+            "stopmatch" => {
+                log::add("match stopped by user");
+                self.stop_match_internal();
+                out.push_str("match stopped\n");
+            }
+            "quit" | "exit" => {
+                out.push_str("bye\n");
+                return (out, true);
+            }
+            other => out.push_str(&format!("unknown command '{other}' — type 'help'\n")),
+        }
+        (out, false)
+    }
+
+    fn start_match(&mut self) {
+        if self.settings.match_white == self.settings.match_black {
+            self.engine_status = self.tr("app.error_same_engine", &[]);
+            log::add("match refused: same engine on both sides");
+            return;
+        }
+        self.cancel_searches();
+        self.match_counter += 1;
+        let match_id = self.match_counter;
+        self.match_records.clear();
+        self.match_running = true;
+        self.match_paused = false;
+        self.match_current = 0;
+        self.match_total = self.match_games;
+        self.engine_status.clear();
+        self.reset_board();
+        let budget = if self.match_budget_time {
+            MatchBudget::FixedTimeMs(self.match_time_ms)
+        } else {
+            MatchBudget::FixedDepth(self.match_depth)
+        };
+        let seed = seed_now(77).max(1);
+        self.match_seed = seed;
+        self.match_white_id = static_id(&self.settings.match_white.clone());
+        self.match_black_id = static_id(&self.settings.match_black.clone());
+        let eval_engine = Arc::new(Mutex::new(static_id(&self.settings.analysis_engine.clone())));
+        let pause = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let req = MatchRequest {
+            match_id,
+            engine_a: self.match_white_id,
+            engine_b: self.match_black_id,
+            games: self.match_games,
+            start_fen: self.board.to_fen(),
+            budget,
+            max_plies: 200,
+            seed,
+            delay_ms: 0,
+            pause: pause.clone(),
+            eval_engine,
+        };
+        log::add(&format!(
+            "match start {} vs {} games={} budget={}",
+            req.engine_a,
+            req.engine_b,
+            req.games,
+            req.budget.label()
+        ));
+        self.match_cancel = Some(cancel.clone());
+        self.match_pause = Some(pause);
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let tx2 = tx.clone();
+            let games = match_mod::run_match(&req, &cancel, move |p| {
+                let ev = match p {
+                    MatchProgress::GameStarted { game_index, white, black, fen } => {
+                        MatchEventMsg::GameStarted { match_id, game_index, white, black, fen }
+                    }
+                    MatchProgress::MovePlayed { game_index, ply, uci, engine_id, nodes, score, book } => {
+                        MatchEventMsg::MovePlayed { match_id, game_index, ply, uci, engine_id, nodes, score, book }
+                    }
+                    MatchProgress::SearchProgress { engine_id, depth, nodes, candidates } => {
+                        MatchEventMsg::SearchProgress { match_id, engine_id, depth, nodes, candidates }
+                    }
+                    MatchProgress::GameEnded { record } => {
+                        MatchEventMsg::GameEnded { match_id, record }
+                    }
+                };
+                let _ = tx2.send(UiEvent::Match(ev));
+            });
+            let _ = tx.send(UiEvent::Match(MatchEventMsg::Ended { match_id, games }));
+        });
+    }
+
+    fn on_match_event(&mut self, ev: MatchEventMsg) {
+        match ev {
+            MatchEventMsg::GameStarted { match_id, game_index, white, black, fen } => {
+                if match_id != self.match_counter {
+                    return;
+                }
+                self.match_current = game_index + 1;
+                if let Ok(b) = AppBoard::from_fen(&fen) {
+                    self.board = b;
+                }
+                self.history.clear();
+                self.san_history.clear();
+                self.game_start_fullmove = self.board.fullmove_number();
+                self.game_start_fen = fen;
+                self.fen_stack.clear();
+                self.last_move = None;
+                self.selected = None;
+                self.targets.clear();
+                self.match_white_id = white;
+                self.match_black_id = black;
+                self.thinking_engine = Some(if self.board.turn() == PieceColor::White { white } else { black });
+                self.thinking_nodes = 0;
+                self.search_depth = 0;
+                self.match_eval = None;
+                self.match_candidates.clear();
+                self.book_active = false;
+                self.thinking_max_depth = if self.match_budget_time { 0 } else { self.match_depth };
+                self.thinking_started = Some(Instant::now());
+                self.refresh_hanging();
+            }
+            MatchEventMsg::MovePlayed { match_id, game_index, ply, uci, engine_id, nodes, score, book } => {
+                if match_id != self.match_counter {
+                    return;
+                }
+                if let Some(m) = self.board.legal_moves().into_iter().find(|m| m.uci == uci) {
+                    self.play_recorded(m, false);
+                }
+                log::add(&format!("match g{} ply{} {} {}", game_index + 1, ply, engine_id, uci));
+                self.thinking_engine = Some(if engine_id == self.match_white_id {
+                    self.match_black_id
+                } else {
+                    self.match_white_id
+                });
+                self.thinking_nodes = nodes;
+                self.book_active = book;
+                self.match_eval = Some(score);
+                self.match_candidates.clear();
+                self.thinking_started = Some(Instant::now());
+            }
+            MatchEventMsg::SearchProgress { match_id, engine_id, depth, nodes, candidates } => {
+                if match_id != self.match_counter {
+                    return;
+                }
+                if self.thinking_started.is_none() || self.thinking_engine != Some(engine_id) {
+                    self.thinking_started = Some(Instant::now());
+                }
+                self.search_depth = depth;
+                self.thinking_nodes = nodes;
+                self.thinking_engine = Some(engine_id);
+                self.match_candidates = candidates;
+            }
+            MatchEventMsg::GameEnded { match_id, record } => {
+                if match_id != self.match_counter {
+                    return;
+                }
+                if self.match_records.iter().all(|r| r.game_index != record.game_index) {
+                    log::add(&format!(
+                        "match game {} {} vs {} = {} ({:?}) plies={}",
+                        record.game_index,
+                        record.white,
+                        record.black,
+                        record.result,
+                        record.reason,
+                        record.moves_uci.len()
+                    ));
+                    if record.reason == match_mod::EndReason::IllegalMove {
+                        let who = record
+                            .fault_engine
+                            .map(engine_name_of)
+                            .unwrap_or_default();
+                        let mv = record.fault_move.clone().unwrap_or_default();
+                        self.engine_status = self.tr("error.illegal_move_message", &[&who, &mv]);
+                    }
+                    self.match_records.push(record);
+                }
+                self.thinking_started = None;
+            }
+            MatchEventMsg::Ended { match_id, games } => {
+                if match_id != self.match_counter {
+                    return;
+                }
+                self.match_records = games;
+                self.match_running = false;
+                self.match_paused = false;
+                self.thinking_started = None;
+            }
+        }
+    }
+
+    fn on_search_done(&mut self, id: u64, kind: JobKind, data: Option<DoneData>) {
+        let slot_taken = match kind {
+            JobKind::Opponent => {
+                let cur = self.opponent_pending.as_ref().map(|p| p.id);
+                if cur == Some(id) {
+                    self.opponent_pending = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            JobKind::Analysis { .. } => {
+                let cur = self.analysis_pending.as_ref().map(|p| p.id);
+                if cur == Some(id) {
+                    self.analysis_pending = None;
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if !slot_taken {
+            return;
+        }
+        if self.analysis_pending.is_none() && self.opponent_pending.is_none() {
+            self.thinking_started = None;
+        }
+        let Some(data) = data else {
+            return;
+        };
+        if let Err((bad_uci, why)) = validate_ranked(&self.board, &data.ranked) {
+            let engine_id = match kind {
+                JobKind::Opponent => self.settings.opponent_engine.clone(),
+                JobKind::Analysis { .. } => self.settings.analysis_engine.clone(),
+            };
+            log::add(&format!("engine fault {engine_id}: {why} move='{bad_uci}'"));
+            let msg = self.tr(
+                "error.illegal_move_message",
+                &[&engine_name_of(&engine_id), &bad_uci],
+            );
+            if kind == JobKind::Opponent {
+                self.forfeited = Some(msg.clone());
+            }
+            self.engine_status = msg;
+            return;
+        }
+        self.search_depth = data.depth;
+        self.thinking_nodes = data.nodes;
+        match kind {
+            JobKind::Opponent => {
+                let engine_id = self.settings.opponent_engine.clone();
+                let after_cands = data.top.clone();
+                if self.is_eval_engine(&engine_id) {
+                    self.candidates = data.top.clone();
+                }
+                log::add(&format!(
+                    "engine {} chose {} depth {} score {} fen={}",
+                    engine_id,
+                    data.chosen,
+                    data.depth,
+                    data.top.first().map(|c| c.score.format()).unwrap_or_default(),
+                    self.board.to_fen()
+                ));
+                self.finish_coach_from_candidates(&after_cands);
+                if self.mode == Mode::VsEngine {
+                    self.apply_engine_uci(&data.chosen.clone());
+                }
+                if !self.is_game_over() && self.settings.analysis_on && self.mode == Mode::VsEngine {
+                    self.start_analysis(false);
+                }
+            }
+            JobKind::Analysis { hint } => {
+                let engine_id = self.settings.analysis_engine.clone();
+                let after_cands = data.top.clone();
+                if self.is_eval_engine(&engine_id) {
+                    self.candidates = data.top.clone();
+                }
+                if hint {
+                    self.hint_move = data.top.first().map(|c| c.move_uci.clone());
+                }
+                log::add(&format!(
+                    "analysis {} depth {} best {} score {}",
+                    engine_id,
+                    data.depth,
+                    data.top.first().map(|c| c.move_uci.as_str()).unwrap_or("-"),
+                    data.top.first().map(|c| c.score.format()).unwrap_or_default()
+                ));
+                self.finish_coach_from_candidates(&after_cands);
+            }
+        }
+    }
+
+    fn setup_feedback(&mut self, console_arg: bool, port_override: Option<String>) {
+        let console_enabled = console_arg
+            || std::env::var("SIMPLECHESS_CONSOLE").map(|v| v == "1").unwrap_or(false);
+        let port_spec = resolve_port_spec(port_override);
+        if console_enabled || port_spec.is_some() {
+            let (tx, rx) = mpsc::channel::<crate::feedback::ConsoleMsg>();
+            self.console_rx = Some(Arc::new(Mutex::new(rx)));
+            if console_enabled {
+                spawn_stdin_console(tx.clone());
+                println!("SimpleChess console ready. Type 'help'.");
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+            }
+            if let Some(spec) = port_spec {
+                match crate::feedback::bind_server(&spec) {
+                    Ok((listener, addr)) => {
+                        log::add(&format!("feedback port listening on {addr}"));
+                        crate::feedback::spawn_with_listener(
+                            listener,
+                            tx,
+                            Some(Arc::new(|| {}) as crate::feedback::RepaintFn),
+                        );
+                    }
+                    Err(e) => {
+                        log::add(&format!("feedback port bind {spec} failed: {e}"));
+                        self.engine_status = format!("Feedback port {spec} unavailable: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn resolve_port_spec(override_arg: Option<String>) -> Option<String> {
+    if let Some(v) = override_arg {
+        return if v == "off" { None } else { Some(v) };
+    }
+    if let Ok(v) = std::env::var("SIMPLECHESS_BIND") {
+        return if v == "off" { None } else { Some(v) };
+    }
+    if let Ok(v) = std::env::var("SIMPLECHESS_PORT") {
+        if v == "off" {
+            return None;
+        }
+        return if v.contains(':') {
+            Some(v)
+        } else {
+            Some(format!("0.0.0.0:{v}"))
+        };
+    }
+    Some("127.0.0.1:8765".to_string())
+}
+
+fn spawn_stdin_console(tx: mpsc::Sender<crate::feedback::ConsoleMsg>) {
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            match line {
+                Ok(l) => {
+                    if tx.send(crate::feedback::ConsoleMsg::Line(l)).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+fn snapshot_path() -> Option<PathBuf> {
+    match std::env::var("SIMPLECHESS_STATE_FILE") {
+        Ok(v) if v == "off" => None,
+        Ok(p) => Some(PathBuf::from(p)),
+        Err(_) => Settings::data_dir().map(|d| d.join("state.json")),
+    }
+}
+
+fn blocking_search(
+    fen: String,
+    engine_id: EngineId,
+    purpose: SearchPurpose,
+    multipv: u32,
+    depth: u32,
+    time_ms: u64,
+    seed: u64,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<(u32, u64)>>,
+) -> Option<DoneData> {
+    let mut eng = engines::create_engine(engine_id)?;
+    let board = AppBoard::from_fen(&fen).ok()?;
+    let req = SearchRequest {
+        engine_id,
+        fen,
+        request_id: 1,
+        purpose,
+        multipv,
+        max_depth: depth,
+        time_ms,
+        seed,
+    };
+    let progress_cb = move |d: u32, _c: &[Candidate], n: u64| {
+        if let Ok(mut g) = progress.lock() {
+            *g = (d, n);
+        }
+    };
+    let mut ctx = SearchContext::with_progress(
+        Instant::now() + Duration::from_millis(time_ms.max(1)),
+        &cancel,
+        &progress_cb,
+    );
+    let out: SearchOutput = eng.search(&board, &req, &mut ctx)?;
+    let chosen = if out.ranked.is_empty() {
+        String::new()
+    } else {
+        let idx = choose_candidate(&out.ranked, &purpose, seed);
+        out.ranked.get(idx).map(|c| c.move_uci.clone()).unwrap_or_default()
+    };
+    let top: Vec<Candidate> = out
+        .ranked
+        .iter()
+        .take(multipv.max(1) as usize)
+        .cloned()
+        .collect();
+    Some(DoneData {
+        ranked: out.ranked,
+        top,
+        depth: out.depth,
+        nodes: out.nodes,
+        chosen,
+    })
+}
+
+fn blend(base: slint::Color, over: slint::Color) -> slint::Color {
+    let a = over.alpha() as f32 / 255.0;
+    slint::Color::from_rgb_u8(
+        ((base.red() as f32) * (1.0 - a) + (over.red() as f32) * a) as u8,
+        ((base.green() as f32) * (1.0 - a) + (over.green() as f32) * a) as u8,
+        ((base.blue() as f32) * (1.0 - a) + (over.blue() as f32) * a) as u8,
+    )
+}
+
+fn square_bg(state: &UiState, sq: AppSquare) -> slint::Color {
+    let dark = (sq.file() + sq.rank()) % 2 == 0;
+    let mut c = if dark {
+        slint::Color::from_rgb_u8(138, 90, 51)
+    } else {
+        slint::Color::from_rgb_u8(232, 216, 176)
+    };
+    if let Some((f, t)) = state.last_move {
+        if sq == f || sq == t {
+            c = blend(c, slint::Color::from_argb_u8(90, 255, 220, 80));
+        }
+    }
+    let is_target = state
+        .targets
+        .iter()
+        .any(|m| m.to == sq && state.selected == Some(m.from));
+    if is_target {
+        c = blend(c, slint::Color::from_argb_u8(110, 46, 125, 91));
+    }
+    c
+}
+
+fn refresh(ui: &AppWindow, state: &UiState) {
+    // Squares in display order (row 0 = top of the window).
+    let mut squares = Vec::with_capacity(64);
+    for row in 0..8u8 {
+        for col in 0..8u8 {
+            let file = if state.settings.flipped { 7 - col } else { col };
+            let rank = if state.settings.flipped { row } else { 7 - row };
+            let sq = AppSquare::from_coords(file, rank);
+            let img = state
+                .board
+                .piece_at(sq)
+                .and_then(|(color, kind)| {
+                    let scolor = match color {
+                        PieceColor::White => Color::White,
+                        PieceColor::Black => Color::Black,
+                    };
+                    let role = match kind {
+                        PieceKind::King => Role::King,
+                        PieceKind::Queen => Role::Queen,
+                        PieceKind::Rook => Role::Rook,
+                        PieceKind::Bishop => Role::Bishop,
+                        PieceKind::Knight => Role::Knight,
+                        PieceKind::Pawn => Role::Pawn,
+                    };
+                    state.images.get(&(scolor, role)).cloned()
+                })
+                .unwrap_or_default();
+            squares.push(SquareData {
+                bg: square_bg(state, sq),
+                img,
+                sel: state.selected == Some(sq),
+            });
+        }
+    }
+    ui.set_squares(slint::ModelRc::new(slint::VecModel::from(squares)));
+
+    let status = if !state.engine_status.is_empty() && state.forfeited.is_none() {
+        format!("{}  ({})", state.status_text(), state.engine_status)
+    } else {
+        state.status_text()
+    };
+    ui.set_status(status.into());
+
+    let labels = state.board_side_labels();
+    ui.set_top_label(
+        format!("{}: {}", state.color_name(labels[0].0), labels[0].1).into(),
+    );
+    ui.set_bottom_label(
+        format!("{}: {}", state.color_name(labels[1].0), labels[1].1).into(),
+    );
+
+    let share = state.eval_white_share().clamp(0.01, 0.99);
+    let white_px = (share * 512.0) as f32;
+    // White segment sits on White's side: bottom normally, top when flipped.
+    let (white_h, black_h) = if state.settings.flipped {
+        (512.0 - white_px, white_px)
+    } else {
+        (white_px, 512.0 - white_px)
+    };
+    ui.set_eval_white_h(white_px);
+    ui.set_eval_black_h(black_h);
+    let _ = (white_h, black_h);
+
+    ui.set_mode(mode_index(state.mode));
+    ui.set_level(state.settings.level as i32);
+    ui.set_player_color(if state.player_color == PieceColor::White { 0 } else { 1 });
+    ui.set_opponent_index(engine_index(&state.settings.opponent_engine));
+    ui.set_analysis_index(engine_index(&state.settings.analysis_engine));
+    ui.set_language_index(language_index(&state.settings.language));
+    ui.set_theme_index(theme_index(&state.settings.theme));
+    ui.set_match_white_index(engine_index(&state.settings.match_white));
+    ui.set_match_black_index(engine_index(&state.settings.match_black));
+    ui.set_match_games_index(
+        MATCH_GAME_PRESETS
+            .iter()
+            .position(|g| *g == state.match_games)
+            .unwrap_or(0) as i32,
+    );
+    ui.set_match_budget_kind_index(if state.match_budget_time { 1 } else { 0 });
+    ui.set_match_budget_value_index(budget_value_index(state));
+
+    let mut panel = String::new();
+    if let Some(key) = analysis::opening_key(&state.history) {
+        panel.push_str(&format!("{}: {}\n", state.tr("app.opening_book", &[]), state.tr(key, &[])));
+    }
+    let mat = analysis::material_info(&state.board);
+    let caps = |v: &[PieceKind]| -> String {
+        v.iter().map(|k| k.letter().to_string()).collect::<Vec<_>>().join("")
+    };
+    let caps_text = if mat.captured_by_white.is_empty() && mat.captured_by_black.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}/{}", caps(&mat.captured_by_white), caps(&mat.captured_by_black))
+    };
+    panel.push_str(&format!(
+        "{}: {:+.1}{}\n",
+        state.tr("app.material", &[]),
+        mat.diff_cp as f64 / 100.0,
+        caps_text
+    ));
+    if let Some(msg) = &state.coach_message {
+        panel.push_str(&format!("{}\n{}\n", state.tr("view.coach", &[]), msg));
+    }
+    if let Some(eid) = state.thinking_engine {
+        panel.push_str(&format!("{}\n", state.tr("app.thinking", &[])));
+        let depth_text = if state.search_depth == 0 && state.thinking_max_depth > 0 {
+            format!("<={}", state.thinking_max_depth)
+        } else if state.thinking_max_depth > 0 {
+            format!("{}/{}", state.search_depth, state.thinking_max_depth)
+        } else if state.search_depth > 0 {
+            state.search_depth.to_string()
+        } else {
+            "…".to_string()
+        };
+        if state.book_active {
+            panel.push_str(&format!("{} · {}\n", engine_name_of(eid), depth_text));
+        } else {
+            panel.push_str(&format!(
+                "{} · {} {}\n",
+                engine_name_of(eid),
+                state.tr("app.depth_label", &[]),
+                depth_text
+            ));
+        }
+        let elapsed = state
+            .thinking_started
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        panel.push_str(&format!(
+            "{}: {} · {}: {:.1}s\n",
+            state.tr("app.nodes", &[]),
+            state.thinking_nodes,
+            state.tr("app.elapsed", &[]),
+            elapsed
+        ));
+        if let Some(best) = state.thinking_best() {
+            let san = state
+                .board
+                .legal_moves()
+                .into_iter()
+                .find(|m| m.uci == best.move_uci)
+                .map(|m| state.board.san_of(&m))
+                .unwrap_or_else(|| best.move_uci.clone());
+            panel.push_str(&format!(
+                "{}: {} {}\n",
+                state.tr("app.best_so_far", &[]),
+                san,
+                best.score.format()
+            ));
+            panel.push_str(&format!("pv: {}\n", best.pv.join(" ")));
+        }
+    }
+    if state.mode == Mode::EngineMatch {
+        panel.push_str(&format!("{}\n", state.tr("app.match_progress", &[])));
+        if state.match_total > 0 {
+            panel.push_str(&format!("{}: {}/{}\n", state.tr("app.match_progress", &[]), state.match_current, state.match_total));
+        }
+        for s in match_mod::standings(&state.match_records) {
+            let pts = fmt_half(s.points_x2 as f64 / 2.0);
+            panel.push_str(&format!("{}: {pts} ({}W {}D {}L)\n", s.engine_id, s.wins, s.draws, s.losses));
+        }
+    }
+    panel.push_str(&format!("{}\n", state.tr("app.history", &[])));
+    if state.san_history.is_empty() {
+        panel.push_str(&format!("{}\n", state.tr("app.none", &[])));
+    } else {
+        let start_black = AppBoard::from_fen(&state.game_start_fen)
+            .map(|b| b.turn() == PieceColor::Black)
+            .unwrap_or(false);
+        let mut i = 0;
+        while i < state.san_history.len() {
+            let is_white = (i % 2 == 0) == !start_black;
+            let move_no = state.game_start_fullmove + ((i + start_black as usize) / 2) as u32;
+            if is_white || i == 0 {
+                panel.push_str(&format!("{}. {}", move_no, state.san_history[i]));
+            } else {
+                panel.push_str(&state.san_history[i]);
+            }
+            panel.push_str(if i + 1 < state.san_history.len() { "  " } else { "\n" });
+            i += 1;
+        }
+    }
+    panel.push_str(&format!(
+        "\n{}\n{}: {}\n",
+        state.tr("app.language", &[]),
+        state.tr("app.theme", &[]),
+        state.tr(crate::app::theme_l10n_key(&state.settings.theme), &[])
+    ));
+    ui.set_panel_text(panel.into());
+}
+
+fn mode_index(m: Mode) -> i32 {
+    match m {
+        Mode::VsEngine => 0,
+        Mode::EngineMatch => 1,
+        Mode::Analysis => 2,
+        Mode::TwoPlayers => 3,
+    }
+}
+
+fn mode_from_index(i: i32) -> Mode {
+    match i {
+        1 => Mode::EngineMatch,
+        2 => Mode::Analysis,
+        3 => Mode::TwoPlayers,
+        _ => Mode::VsEngine,
+    }
+}
+
+fn engine_index(id: &str) -> i32 {
+    engines::all_engines()
+        .iter()
+        .position(|i| i.id == id)
+        .map(|i| i as i32)
+        .unwrap_or(0)
+}
+
+fn engine_name_at(idx: i32) -> EngineId {
+    engines::all_engines()
+        .get(idx.max(0) as usize)
+        .map(|i| i.id)
+        .unwrap_or(engines::DEFAULT_ENGINE)
+}
+
+fn language_index(setting: &str) -> i32 {
+    if setting == "auto" {
+        0
+    } else {
+        l10n::CODES
+            .iter()
+            .position(|c| *c == setting)
+            .map(|i| i as i32 + 1)
+            .unwrap_or(0)
+    }
+}
+
+fn theme_index(setting: &str) -> i32 {
+    match setting {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    }
+}
+
+fn budget_value_index(state: &UiState) -> i32 {
+    if state.match_budget_time {
+        MATCH_TIME_PRESETS_MS
+            .iter()
+            .position(|v| *v == state.match_time_ms)
+            .unwrap_or(0) as i32
+    } else {
+        MATCH_DEPTH_PRESETS
+            .iter()
+            .position(|v| *v == state.match_depth)
+            .unwrap_or(0) as i32
+    }
+}
+
+fn apply_labels(ui: &AppWindow, state: &UiState) {
+    ui.set_new_game_label(state.tr("app.new_game", &[]).into());
+    ui.set_undo_label(state.tr("app.undo", &[]).into());
+    ui.set_flip_label(state.tr("app.flip", &[]).into());
+    ui.set_hint_label(state.tr("app.hint", &[]).into());
+    ui.set_difficulty_label(state.tr("app.difficulty", &[]).into());
+    ui.set_opponent_label(state.tr("app.opponent_engine", &[]).into());
+    ui.set_analysis_label(state.tr("app.analysis_engine", &[]).into());
+    ui.set_language_label(state.tr("app.language", &[]).into());
+    ui.set_theme_label(state.tr("app.theme", &[]).into());
+    ui.set_load_label(state.tr("app.load_position", &[]).into());
+    ui.set_mode_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+        slint::SharedString::from(state.tr("app.mode_vs", &[])),
+        slint::SharedString::from(state.tr("app.mode_match", &[])),
+        slint::SharedString::from(state.tr("app.mode_analysis", &[])),
+        slint::SharedString::from(state.tr("app.mode_two", &[])),
+    ])));
+    ui.set_level_labels(slint::ModelRc::new(slint::VecModel::from(
+        (1..=5u8)
+            .map(|lvl| slint::SharedString::from(state.tr(&format!("app.level{lvl}"), &[])))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_color_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+        slint::SharedString::from(state.tr("app.white", &[])),
+        slint::SharedString::from(state.tr("app.black", &[])),
+    ])));
+    ui.set_engines(slint::ModelRc::new(slint::VecModel::from(
+        engines::all_engines()
+            .into_iter()
+            .map(|i| slint::SharedString::from(i.name))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_languages(slint::ModelRc::new(slint::VecModel::from(
+        std::iter::once(state.tr("app.system_default", &[]))
+            .chain(l10n::AUTONYMS.iter().map(|s| s.to_string()))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_themes(slint::ModelRc::new(slint::VecModel::from(vec![
+        slint::SharedString::from(state.tr("app.theme_system", &[])),
+        slint::SharedString::from(state.tr("app.theme_light", &[])),
+        slint::SharedString::from(state.tr("app.theme_dark", &[])),
+    ])));
+    ui.set_match_play_label(state.tr("app.play", &[]).into());
+    ui.set_match_pause_label(state.tr("app.pause", &[]).into());
+    ui.set_match_stop_label(state.tr("app.stop_match", &[]).into());
+    ui.set_match_games_options(slint::ModelRc::new(slint::VecModel::from(
+        MATCH_GAME_PRESETS
+            .iter()
+            .map(|g| slint::SharedString::from(g.to_string()))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_match_budget_kind_options(slint::ModelRc::new(slint::VecModel::from(vec![
+        slint::SharedString::from(state.tr("app.budget_depth", &[])),
+        slint::SharedString::from(state.tr("app.budget_time", &[])),
+    ])));
+    refresh_budget_values(ui, state);
+}
+
+fn refresh_budget_values(ui: &AppWindow, state: &UiState) {
+    let opts: Vec<slint::SharedString> = if state.match_budget_time {
+        MATCH_TIME_PRESETS_MS
+            .iter()
+            .map(|v| slint::SharedString::from(format!("{v} ms")))
+            .collect()
+    } else {
+        MATCH_DEPTH_PRESETS
+            .iter()
+            .map(|v| slint::SharedString::from(v.to_string()))
+            .collect()
+    };
+    ui.set_match_budget_value_options(slint::ModelRc::new(slint::VecModel::from(opts)));
+}
+
+fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
+    let Some(ui) = ui_weak.upgrade() else {
+        return;
+    };
+    let mut st = state.borrow_mut();
+    // Drain worker events.
+    let mut events = Vec::new();
+    loop {
+        match st.event_rx.try_recv() {
+            Ok(ev) => events.push(ev),
+            Err(_) => break,
+        }
+    }
+    for ev in events {
+        match ev {
+            UiEvent::SearchDone { id, kind, data, .. } => st.on_search_done(id, kind, data),
+            UiEvent::Match(ev) => st.on_match_event(ev),
+        }
+    }
+    // Drain feedback console commands.
+    if let Some(rx) = st.console_rx.clone() {
+        loop {
+            let msg = {
+                let lock = rx.lock().unwrap();
+                lock.try_recv()
+            };
+            match msg {
+                Ok(crate::feedback::ConsoleMsg::Line(line)) => {
+                    let (out, quit) = st.execute_console(&line);
+                    print!("{out}");
+                    use std::io::Write;
+                    let _ = std::io::stdout().flush();
+                    if quit {
+                        let _ = slint::quit_event_loop();
+                    }
+                }
+                Ok(crate::feedback::ConsoleMsg::Request { line, reply }) => {
+                    let (out, quit) = st.execute_console(&line);
+                    let _ = reply.send(out);
+                    if quit {
+                        let _ = slint::quit_event_loop();
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    // Refresh thinking progress from pending searches.
+    let mut updates: Vec<(EngineId, u32, u64)> = Vec::new();
+    for slot in [&st.analysis_pending, &st.opponent_pending] {
+        if let Some(p) = slot {
+            if let Ok(g) = p.progress.lock() {
+                updates.push((p.engine_id, g.0, g.1));
+            }
+        }
+    }
+    for (eid, d, n) in updates {
+        if st.thinking_engine == Some(eid) {
+            if d > 0 {
+                st.search_depth = d;
+            }
+            st.thinking_nodes = n;
+        }
+    }
+    st.write_state_if_changed();
+    drop(st);
+    let st = state.borrow();
+    refresh(&ui, &st);
+}
+
+pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let ui = AppWindow::new()?;
+    ui.set_win_title(format!("SimpleChess v{}", crate::version::DISPLAY).into());
+    let mut state = UiState::new();
+    state.setup_feedback(console, port);
+    apply_labels(&ui, &state);
+    refresh(&ui, &state);
+    let state = Rc::new(RefCell::new(state));
+
+    let ui_weak = ui.as_weak();
+    let st_click = state.clone();
+    ui.on_square_clicked(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st_click.borrow_mut();
+            s.on_square(idx);
+            drop(s);
+            refresh(&ui, &st_click.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_new_game(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().new_game();
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_undo(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().undo();
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_flip(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.flipped = !s.settings.flipped;
+            s.save_settings();
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_hint(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            if s.can_hint() {
+                s.start_analysis(true);
+            }
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_mode_changed(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().set_mode(mode_from_index(idx));
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    ui.on_level_changed(move |lvl| {
+        let mut s = st.borrow_mut();
+        s.settings.level = lvl.clamp(1, 5) as u8;
+        s.save_settings();
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_color_changed(move |c| {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.player_color = if c == 1 { PieceColor::Black } else { PieceColor::White };
+            s.settings.player_color = if c == 1 { "black" } else { "white" }.into();
+            s.save_settings();
+            s.new_game();
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    ui.on_opponent_changed(move |idx| {
+        let mut s = st.borrow_mut();
+        s.settings.opponent_engine = engine_name_at(idx).to_string();
+        s.save_settings();
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_analysis_changed(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.analysis_engine = engine_name_at(idx).to_string();
+            s.save_settings();
+            s.after_position_change();
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_language_changed(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            let code = if idx <= 0 {
+                "auto"
+            } else {
+                l10n::CODES.get((idx - 1) as usize).copied().unwrap_or("auto")
+            };
+            let mut s = st.borrow_mut();
+            s.set_language(code);
+            drop(s);
+            apply_labels(&ui, &st.borrow());
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    ui.on_theme_changed(move |idx| {
+        let mut s = st.borrow_mut();
+        s.settings.theme = match idx {
+            1 => "light".into(),
+            2 => "dark".into(),
+            _ => "system".into(),
+        };
+        s.save_settings();
+    });
+    let st = state.clone();
+    ui.on_fen_edited(move |s| {
+        st.borrow_mut().fen_input = s.to_string();
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_fen_submit(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let fen = st.borrow().fen_input.clone();
+            st.borrow_mut().load_fen(&fen);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_match_play(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            if s.match_running {
+                if s.match_paused {
+                    if let Some(p) = &s.match_pause {
+                        p.store(false, Ordering::Relaxed);
+                    }
+                    s.match_paused = false;
+                    log::add("match resumed by user");
+                }
+            } else {
+                s.start_match();
+            }
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_match_pause(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            if s.match_running {
+                s.match_paused = !s.match_paused;
+                if let Some(p) = &s.match_pause {
+                    p.store(s.match_paused, Ordering::Relaxed);
+                }
+                log::add(if s.match_paused {
+                    "match paused by user"
+                } else {
+                    "match resumed by user"
+                });
+            }
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_match_stop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            log::add("match stopped by user");
+            s.stop_match_internal();
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    ui.on_match_white_changed(move |idx| {
+        let mut s = st.borrow_mut();
+        s.settings.match_white = engine_name_at(idx).to_string();
+        s.save_settings();
+    });
+    let st = state.clone();
+    ui.on_match_black_changed(move |idx| {
+        let mut s = st.borrow_mut();
+        s.settings.match_black = engine_name_at(idx).to_string();
+        s.save_settings();
+    });
+    let st = state.clone();
+    ui.on_match_games_changed(move |idx| {
+        let mut s = st.borrow_mut();
+        s.match_games = MATCH_GAME_PRESETS.get(idx.max(0) as usize).copied().unwrap_or(2);
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_match_budget_kind_changed(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.match_budget_time = idx == 1;
+            drop(s);
+            refresh_budget_values(&ui, &st.borrow());
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    ui.on_match_budget_value_changed(move |idx| {
+        let mut s = st.borrow_mut();
+        let i = idx.max(0) as usize;
+        if s.match_budget_time {
+            s.match_time_ms = MATCH_TIME_PRESETS_MS.get(i).copied().unwrap_or(1000);
+        } else {
+            s.match_depth = MATCH_DEPTH_PRESETS.get(i).copied().unwrap_or(2);
+        }
+    });
+
+    let timer = slint::Timer::default();
+    let ui_weak_poll = ui.as_weak();
+    let st_poll = state.clone();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+        poll(&ui_weak_poll, &st_poll);
+    });
+
+    ui.run()?;
+    Ok(())
+}

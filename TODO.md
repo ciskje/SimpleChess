@@ -12,6 +12,18 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint port increment 1 (main binary, `--slint` flag, egui
+      stays default) — Slint window with board/labels/eval bar,
+      command rows (mode/level/color radios, engine combos), right
+      panel (status/opening/material/coach/thinking/history), human
+      modes with searches on threads + Timer drain, match mode via
+      runner thread, FEN row — done: Verified: `cargo test --release`
+      148 passed 0 warnings, release `--slint` window opens and stays
+      up, feedback socket e2e (ping/fen/state/quit) green, gate OK
+      (2026-12-11). Remaining parity: menus, error dialogs, charts,
+      save/load games, keyboard shortcuts, window bounds
+- [x] `audit`: Slint spike evaluation (`spikes/slint-board/`, separate
+
 - [ ] `audit`: Slint spike evaluation (`spikes/slint-board/`, separate
       crate, main binary untouched) — native-feel widgets (button,
       combo, dialog window), PNG board with click-to-move via shakmaty

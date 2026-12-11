@@ -195,7 +195,7 @@ pub const MATCH_TIME_PRESETS_MS: [u64; 4] = [1000, 2000, 4000, 8000];
 /// Persisted theme values in command-bar cycle order.
 pub const THEME_VALUES: [&str; 3] = ["system", "light", "dark"];
 
-fn theme_l10n_key(value: &str) -> &'static str {
+pub(crate) fn theme_l10n_key(value: &str) -> &'static str {
     match value {
         "light" => "app.theme_light",
         "dark" => "app.theme_dark",
@@ -3238,7 +3238,7 @@ fn display_square(col: usize, row: usize, flipped: bool) -> Square {
     Square::from_coords(file, rank)
 }
 
-fn json_escape(s: &str) -> String {
+pub(crate) fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

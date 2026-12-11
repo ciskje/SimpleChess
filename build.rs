@@ -19,6 +19,7 @@ fn parse_const_u32(src: &str, name: &str) -> Option<u32> {
 }
 
 fn main() {
+    slint_build::compile("src/ui/simplechess.slint").expect("Slint UI must compile");
     let manifest =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
 

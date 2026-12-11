@@ -7,6 +7,20 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.8.0.0 in development
 
+- Slint port increment 1 (main binary, behind `--slint`; egui stays
+  the shipped default): the new Slint window carries the working UI
+  — board with player labels, coordinates-ready grid and eval bar;
+  mode/level/color radio rows and engine/language/theme combos; right
+  panel (status, opening, material, coach, thinking with best move +
+  PV, history); human modes with opponent/analysis searches on worker
+  threads drained by a Timer; match mode via the runner thread with
+  play/pause/stop and standings; FEN load row; feedback port + console
+  commands + `state.json` snapshot. Menus, error dialogs, charts,
+  save/load-game dialogs, keyboard shortcuts and window-bounds
+  persistence are the remaining parity items. Verified: `cargo test
+  --release` 148 passed with 0 warnings, release `--slint` window
+  smoke, feedback socket e2e green, gate OK.
+
 - Iced removed entirely (owner decision): the spike module, the
   `iced-spike` feature, the `iced` dependency and the `--iced` flag
   are gone; eframe/egui is the only UI. Migration notes in PLAN §12,

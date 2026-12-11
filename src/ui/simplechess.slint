@@ -1,0 +1,355 @@
+import {
+    Button,
+    ComboBox,
+    LineEdit,
+    RadioGroup,
+    ScrollView,
+} from "std-widgets.slint";
+
+export struct SquareData {
+    bg: color,
+    img: image,
+    sel: bool,
+}
+
+export component AppWindow inherits Window {
+    in property <string> win-title: "SimpleChess";
+    title: root.win-title;
+    width: 1240px;
+    height: 820px;
+    in property <[SquareData]> squares;
+    in property <string> status;
+    in property <string> panel-text;
+    in property <string> top-label;
+    in property <string> bottom-label;
+    in property <length> eval-white-h;
+    in property <length> eval-black-h;
+    in-out property <string> fen-text;
+    in property <string> new-game-label;
+    in property <string> undo-label;
+    in property <string> flip-label;
+    in property <string> hint-label;
+    in property <string> difficulty-label;
+    in property <string> opponent-label;
+    in property <string> analysis-label;
+    in property <string> language-label;
+    in property <string> theme-label;
+    in property <string> load-label;
+    in property <[string]> mode-labels;
+    in property <[string]> level-labels;
+    in property <[string]> color-labels;
+    in property <[string]> engines;
+    in property <[string]> languages;
+    in property <[string]> themes;
+    in-out property <int> mode: 0;
+    in-out property <int> level: 3;
+    in-out property <int> player-color: 0;
+    in-out property <int> opponent-index: 0;
+    in-out property <int> analysis-index: 0;
+    in-out property <int> language-index: 0;
+    in-out property <int> theme-index: 0;
+    in property <[string]> match-games-options;
+    in property <[string]> match-budget-kind-options;
+    in property <[string]> match-budget-value-options;
+    in-out property <int> match-white-index: 0;
+    in-out property <int> match-black-index: 1;
+    in-out property <int> match-games-index: 0;
+    in-out property <int> match-budget-kind-index: 0;
+    in-out property <int> match-budget-value-index: 0;
+    in property <string> match-play-label;
+    in property <string> match-pause-label;
+    in property <string> match-stop-label;
+    callback square-clicked(int);
+    callback new-game();
+    callback undo();
+    callback flip();
+    callback hint();
+    callback mode-changed(int);
+    callback level-changed(int);
+    callback color-changed(int);
+    callback opponent-changed(int);
+    callback analysis-changed(int);
+    callback language-changed(int);
+    callback theme-changed(int);
+    callback fen-edited(string);
+    callback fen-submit();
+    callback match-play();
+    callback match-pause();
+    callback match-stop();
+    callback match-white-changed(int);
+    callback match-black-changed(int);
+    callback match-games-changed(int);
+    callback match-budget-kind-changed(int);
+    callback match-budget-value-changed(int);
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Button {
+                text: root.new-game-label;
+                primary: true;
+                clicked => {
+                    root.new-game();
+                }
+            }
+            Button {
+                text: root.undo-label;
+                clicked => {
+                    root.undo();
+                }
+            }
+            Button {
+                text: root.flip-label;
+                clicked => {
+                    root.flip();
+                }
+            }
+            Button {
+                text: root.hint-label;
+                clicked => {
+                    root.hint();
+                }
+            }
+            Text {
+                text: root.status;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            RadioGroup {
+                for label[idx] in root.mode-labels: RadioButton {
+                    text: label;
+                    checked: root.mode == idx;
+                    toggled => {
+                        root.mode-changed(idx);
+                    }
+                }
+            }
+            if root.mode == 0: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.difficulty-label;
+                    vertical-alignment: center;
+                }
+                RadioGroup {
+                    for label[lvl] in root.level-labels: RadioButton {
+                        text: label;
+                        checked: root.level == lvl + 1;
+                        toggled => {
+                            root.level-changed(lvl + 1);
+                        }
+                    }
+                }
+                RadioGroup {
+                    for label[c] in root.color-labels: RadioButton {
+                        text: label;
+                        checked: root.player-color == c;
+                        toggled => {
+                            root.color-changed(c);
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            if root.mode == 0: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.opponent-label;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    model: root.engines;
+                    current-index <=> root.opponent-index;
+                    selected => {
+                        root.opponent-changed(self.current-index);
+                    }
+                }
+            }
+            if root.mode == 0 || root.mode == 2: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.analysis-label;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    model: root.engines;
+                    current-index <=> root.analysis-index;
+                    selected => {
+                        root.analysis-changed(self.current-index);
+                    }
+                }
+            }
+            Text {
+                text: root.language-label;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.languages;
+                current-index <=> root.language-index;
+                selected => {
+                    root.language-changed(self.current-index);
+                }
+            }
+            Text {
+                text: root.theme-label;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.themes;
+                current-index <=> root.theme-index;
+                selected => {
+                    root.theme-changed(self.current-index);
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 0px;
+                Rectangle {
+                    width: 22px;
+                    height: root.eval-black-h;
+                    background: #191919;
+                }
+                Rectangle {
+                    width: 22px;
+                    height: root.eval-white-h;
+                    background: white;
+                }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.top-label;
+                    horizontal-alignment: center;
+                    font-size: 16px;
+                }
+                GridLayout {
+                    spacing: 0px;
+                    for data[idx] in root.squares: Rectangle {
+                        width: 64px;
+                        height: 64px;
+                        background: data.bg;
+                        border-width: data.sel ? 3px : 0px;
+                        border-color: #2e7d5b;
+                        row: idx / 8;
+                        col: Math.mod(idx, 8);
+                        Image {
+                            source: data.img;
+                            width: 52px;
+                            height: 52px;
+                            x: 6px;
+                            y: 6px;
+                        }
+                        TouchArea {
+                            clicked => {
+                                root.square-clicked(idx);
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: root.bottom-label;
+                    horizontal-alignment: center;
+                    font-size: 16px;
+                }
+            }
+            ScrollView {
+                width: 340px;
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 8px;
+                    Text {
+                        text: root.panel-text;
+                        wrap: word-wrap;
+                        font-size: 14px;
+                    }
+                }
+            }
+        }
+        if root.mode == 1: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            ComboBox {
+                model: root.engines;
+                current-index <=> root.match-white-index;
+                selected => {
+                    root.match-white-changed(self.current-index);
+                }
+            }
+            ComboBox {
+                model: root.engines;
+                current-index <=> root.match-black-index;
+                selected => {
+                    root.match-black-changed(self.current-index);
+                }
+            }
+            ComboBox {
+                model: root.match-games-options;
+                current-index <=> root.match-games-index;
+                selected => {
+                    root.match-games-changed(self.current-index);
+                }
+            }
+            ComboBox {
+                model: root.match-budget-kind-options;
+                current-index <=> root.match-budget-kind-index;
+                selected => {
+                    root.match-budget-kind-changed(self.current-index);
+                }
+            }
+            ComboBox {
+                model: root.match-budget-value-options;
+                current-index <=> root.match-budget-value-index;
+                selected => {
+                    root.match-budget-value-changed(self.current-index);
+                }
+            }
+            Button {
+                text: root.match-play-label;
+                primary: true;
+                clicked => {
+                    root.match-play();
+                }
+            }
+            Button {
+                text: root.match-pause-label;
+                clicked => {
+                    root.match-pause();
+                }
+            }
+            Button {
+                text: root.match-stop-label;
+                clicked => {
+                    root.match-stop();
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                text <=> root.fen-text;
+                edited => {
+                    root.fen-edited(self.text);
+                }
+                accepted => {
+                    root.fen-submit();
+                }
+            }
+            Button {
+                text: root.load-label;
+                clicked => {
+                    root.fen-submit();
+                }
+            }
+        }
+    }
+}
