@@ -391,6 +391,8 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
+            vertical-stretch: 0;
+            height: 38px;
             Button {
                 text: root.new-game-label;
                 primary: true;
@@ -424,6 +426,8 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
+            vertical-stretch: 0;
+            height: 36px;
             RadioGroup {
                 orientation: Orientation.horizontal;
                 for label[idx] in root.mode-labels: RadioButton {
@@ -448,6 +452,8 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
+            vertical-stretch: 0;
+            height: 38px;
             Text {
                 text: root.language-label;
                 vertical-alignment: center;
@@ -591,6 +597,7 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                     ComboBox {
+                        horizontal-stretch: 1;
                         model: root.engines;
                         current-index <=> root.analysis-index;
                         selected => {
@@ -725,6 +732,7 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             ComboBox {
+                                horizontal-stretch: 1;
                                 model: root.engines;
                                 current-index <=> root.match-white-index;
                                 selected => {
@@ -739,6 +747,7 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             ComboBox {
+                                horizontal-stretch: 1;
                                 model: root.engines;
                                 current-index <=> root.match-black-index;
                                 selected => {
@@ -753,6 +762,7 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             ComboBox {
+                                horizontal-stretch: 1;
                                 model: root.engines;
                                 current-index <=> root.match-black-index;
                                 selected => {
@@ -767,6 +777,7 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             ComboBox {
+                                horizontal-stretch: 1;
                                 model: root.engines;
                                 current-index <=> root.match-white-index;
                                 selected => {
@@ -781,6 +792,7 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             ComboBox {
+                                horizontal-stretch: 1;
                                 model: root.match-games-options;
                                 current-index <=> root.match-games-index;
                                 selected => {
@@ -795,6 +807,7 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             ComboBox {
+                                horizontal-stretch: 1;
                                 model: root.match-budget-kind-options;
                                 current-index <=> root.match-budget-kind-index;
                                 selected => {
@@ -802,6 +815,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             ComboBox {
+                                horizontal-stretch: 1;
                                 model: root.match-budget-value-options;
                                 current-index <=> root.match-budget-value-index;
                                 selected => {

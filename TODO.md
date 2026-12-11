@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint top rows stretch vertically (New game row ~85px
+      tall after the bottom rows moved into the panel) and the
+      panel Analysis-engine combo is clipped at the right edge —
+      fixed heights + `vertical-stretch: 0` on the top command
+      rows, `horizontal-stretch: 1` on panel ComboBoxes — done:
+      Verified: release screenshot shows normal-height button/
+      mode/language rows and the full Analysis-engine combo
+      inside the panel (2026-12-11)
 - [x] `ui`: Slint right column mirrors the egui panel disposition
       (owner report: column looks empty) — pinned header (title,
       turn, score, analysis-engine selector) + charts, scrollable

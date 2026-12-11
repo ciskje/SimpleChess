@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint layout fix (owner report from live screenshot): the top
+  command rows no longer stretch vertically (fixed heights;
+  `vertical-stretch: 0` alone was not enough) and the panel
+  ComboBoxes shrink to fit (`horizontal-stretch: 1`) so the
+  Analysis-engine selector is no longer clipped at the right
+  edge. Verified: release screenshot with normal button-row
+  height and the full combo inside the panel.
 - Slint right column now mirrors the egui panel disposition
   (owner report: the column looked empty): pinned header
   (SimpleChess title, turn line, pinned score, analysis-engine
