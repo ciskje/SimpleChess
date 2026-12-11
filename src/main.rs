@@ -8,6 +8,8 @@ mod board;
 mod engine;
 mod engines;
 mod feedback;
+#[cfg(feature = "iced-spike")]
+mod iced_spike;
 mod l10n;
 mod log;
 mod pieces;
@@ -22,7 +24,7 @@ use board::Board;
 use engine::{SearchContext, SearchOutput, SearchPurpose, SearchRequest};
 use r#match::{match_pgn, run_match, standings, MatchBudget, MatchProgress, MatchRequest};
 
-const USAGE: &str = "usage:\n  simplechess                      open the window (TCP feedback port on 127.0.0.1:8765)\n  simplechess --console          open the window + stdin feedback console\n  simplechess [--console] --port ADDR|off  feedback TCP bind address (default 127.0.0.1:8765, LAN opt-in 0.0.0.0:8765)\n  simplechess --selfcheck        headless spot checks (exit 1 on failure)\n  simplechess --diag [--engine ID]  per-engine bench (depth 3)\n  simplechess --bench            host CPU benchmark (int/float/memory + perft)\n  simplechess --match WHITE BLACK [--games N] [--depth D | --time-ms M] [--max-plies N] [--seed S] [--out FILE.pgn]";
+const USAGE: &str = "usage:\n  simplechess                      open the window (TCP feedback port on 127.0.0.1:8765)\n  simplechess --console          open the window + stdin feedback console\n  simplechess [--console] --port ADDR|off  feedback TCP bind address (default 127.0.0.1:8765, LAN opt-in 0.0.0.0:8765)\n  simplechess --selfcheck        headless spot checks (exit 1 on failure)\n  simplechess --diag [--engine ID]  per-engine bench (depth 3)\n  simplechess --bench            host CPU benchmark (int/float/memory + perft)\n  simplechess --match WHITE BLACK [--games N] [--depth D | --time-ms M] [--max-plies N] [--seed S] [--out FILE.pgn]\n  simplechess --iced             Iced migration spike (needs --features iced-spike build)";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -68,6 +70,14 @@ fn dispatch(args: &[String]) -> i32 {
             }
         }
         "--match" => run_match_cli(args),
+        "--iced" => {
+            if args.len() > 1 {
+                eprintln!("{USAGE}");
+                2
+            } else {
+                run_iced()
+            }
+        }
         _ => {
             eprintln!("{USAGE}");
             2
@@ -99,11 +109,47 @@ fn port_arg(args: &[String]) -> Option<String> {
         .map(|w| w[1].clone())
 }
 
+/// Iced spike entry (PLAN.md section 12): only in `--features
+/// iced-spike` builds; the shipped egui UI is untouched either way.
+fn run_iced() -> i32 {
+    #[cfg(feature = "iced-spike")]
+    {
+        match iced_spike::run() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("iced spike failed: {e}");
+                1
+            }
+        }
+    }
+    #[cfg(not(feature = "iced-spike"))]
+    {
+        eprintln!("--iced needs a spike build: cargo run --release --features iced-spike -- --iced");
+        2
+    }
+}
+
+fn window_icon() -> Option<eframe::egui::IconData> {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .ok()?
+        .to_rgba8();
+    let (width, height) = (img.width(), img.height());
+    Some(eframe::egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
 fn run_gui(console: bool, port: Option<String>) -> i32 {
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size([1150.0, 760.0])
+        .with_min_inner_size([760.0, 560.0]);
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1150.0, 760.0])
-            .with_min_inner_size([760.0, 560.0]),
+        viewport,
         ..Default::default()
     };
     let title = format!("SimpleChess v{}", version::DISPLAY);

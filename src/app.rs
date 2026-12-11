@@ -24,6 +24,9 @@ use crate::settings::Settings;
 
 const LIGHT: Color32 = Color32::from_rgb(232, 216, 176);
 const DARK: Color32 = Color32::from_rgb(138, 90, 51);
+/// Professional accent for primary actions and board selection marks
+/// (deep green; board square colors above stay fixed per PLAN §6.1).
+const ACCENT: Color32 = Color32::from_rgb(46, 125, 91);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -3545,7 +3548,11 @@ impl eframe::App for App {
 
         egui::TopBottomPanel::top("command").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button(self.tr("app.new_game", &[])).clicked() {
+                let new_game_btn = egui::Button::new(
+                    egui::RichText::new(self.tr("app.new_game", &[])).color(Color32::WHITE),
+                )
+                .fill(ACCENT);
+                if ui.add(new_game_btn).clicked() {
                     self.new_game();
                 }
                 let undo_enabled = !self.fen_stack.is_empty() && self.mode != Mode::EngineMatch;
@@ -3560,10 +3567,15 @@ impl eframe::App for App {
                     self.settings.flipped = !flipped;
                     self.save_settings();
                 }
-                if ui
-                    .add_enabled(self.can_hint(), egui::Button::new(self.tr("app.hint", &[])))
-                    .clicked()
-                {
+                let hint_btn = if self.can_hint() {
+                    egui::Button::new(
+                        egui::RichText::new(self.tr("app.hint", &[])).color(Color32::WHITE),
+                    )
+                    .fill(ACCENT)
+                } else {
+                    egui::Button::new(self.tr("app.hint", &[]))
+                };
+                if ui.add_enabled(self.can_hint(), hint_btn).clicked() {
                     self.request_hint();
                 }
                 if self.thinking_active() {
@@ -4136,11 +4148,7 @@ impl eframe::App for App {
                         }
                     }
                     if self.selected == Some(sq) {
-                        painter.rect_stroke(
-                            rect,
-                            0.0,
-                            Stroke::new(3.0_f32, Color32::from_rgb(40, 40, 40)),
-                        );
+                        painter.rect_stroke(rect, 0.0, Stroke::new(3.0_f32, ACCENT));
                     }
                     if self.board.is_check()
                         && self.board.king_square(self.board.turn()) == Some(sq)
@@ -4160,14 +4168,14 @@ impl eframe::App for App {
                                     cell * 0.42,
                                     Stroke::new(
                                         3.0_f32,
-                                        Color32::from_rgba_unmultiplied(30, 30, 30, 170),
+                                        Color32::from_rgba_unmultiplied(46, 125, 91, 190),
                                     ),
                                 );
                             } else {
                                 painter.circle_filled(
                                     center,
                                     cell * 0.16,
-                                    Color32::from_rgba_unmultiplied(30, 30, 30, 130),
+                                    Color32::from_rgba_unmultiplied(46, 125, 91, 150),
                                 );
                             }
                         }
