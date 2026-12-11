@@ -165,6 +165,10 @@ impl Drop for App {
     }
 }
 
+/// Preset match lengths in the Engine-vs-Engine panel (all even, so the
+/// two engines get White equally often).
+pub const MATCH_GAME_PRESETS: [u32; 4] = [2, 4, 8, 16];
+
 /// (depth, time_ms) per opponent level (§5.2).
 pub fn level_params(level: u8) -> (u32, u64) {
     match level {
@@ -3466,7 +3470,7 @@ impl eframe::App for App {
                     });
                     ui.horizontal(|ui| {
                         ui.label(self.tr("app.games", &[]));
-                        for n in [2u32, 4, 6, 10] {
+                        for n in MATCH_GAME_PRESETS {
                             let mark = if self.match_games == n { "✓ " } else { "" };
                             if ui.button(format!("{mark}{n}")).clicked() {
                                 self.match_games = n;
@@ -4268,6 +4272,20 @@ mod tests {
         assert_eq!(level_params(3), (3, 600));
         assert_eq!(level_params(4), (3, 800));
         assert_eq!(level_params(5), (4, 1500));
+    }
+
+    #[test]
+    fn match_game_presets_are_even() {
+        assert_eq!(MATCH_GAME_PRESETS, [2, 4, 8, 16]);
+        assert!(
+            MATCH_GAME_PRESETS.iter().all(|n| n % 2 == 0),
+            "even lengths give each engine White equally often"
+        );
+        let app = App::new_headless();
+        assert!(
+            MATCH_GAME_PRESETS.contains(&app.match_games),
+            "the default match length must be one of the presets"
+        );
     }
 
     #[test]
