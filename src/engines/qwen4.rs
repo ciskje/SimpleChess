@@ -58,7 +58,7 @@ pub fn info() -> EngineInfo {
         id: "qwen4",
         name: "Qwen4",
         author: "Qwen4",
-        version: "0.1.0",
+        version: "0.1.1",
         description_key: "engine.qwen4.desc",
     }
 }
@@ -161,7 +161,7 @@ impl ChessEngine for Qwen4Engine {
                     pv: vec![m.uci.clone()],
                 });
             }
-            rank_candidates(&mut ranked);
+            rank_candidates(&mut ranked, board.turn());
             return Some(SearchOutput {
                 depth: 0,
                 nodes: st.nodes,
@@ -214,7 +214,7 @@ impl ChessEngine for Qwen4Engine {
             }
 
             // Depth completed: assign ranks, report progress, remember it.
-            rank_candidates(&mut iter_ranked);
+            rank_candidates(&mut iter_ranked, board.turn());
             if let Some(progress) = st.ctx.progress {
                 progress(depth, &iter_ranked, st.nodes);
             }
@@ -698,10 +698,21 @@ fn to_public_score(internal: i32, stm: Color) -> Score {
     }
 }
 
-/// Assign ranks 1..=n best-first (White-perspective value, descending) and
-/// keep the search order for equal scores (stable sort → deterministic).
-fn rank_candidates(ranked: &mut [Candidate]) {
-    ranked.sort_by(|a, b| b.score.white_value().cmp(&a.score.white_value()));
+/// Assign ranks 1..=n best-first **for the side to move** and keep the
+/// search order for equal scores (stable sort → deterministic). Candidate
+/// scores stay White-perspective (public contract §5.6); only the order
+/// follows the mover. Sorting by White value alone made Black rank
+/// White's best move first — i.e. play its own worst move.
+fn rank_candidates(ranked: &mut [Candidate], stm: Color) {
+    let value = |c: &Candidate| {
+        let v = c.score.white_value();
+        if stm == Color::Black {
+            -v
+        } else {
+            v
+        }
+    };
+    ranked.sort_by(|a, b| value(b).cmp(&value(a)));
     for (i, c) in ranked.iter_mut().enumerate() {
         c.rank = i as u32 + 1;
     }
@@ -785,10 +796,20 @@ mod tests {
             legal.len(),
             "every legal move must be ranked exactly once"
         );
+        // Best-first for the side to move (scores stay White-perspective).
+        let stm = board.turn();
         for w in out.ranked.windows(2) {
+            let value = |c: &Candidate| {
+                let v = c.score.white_value();
+                if stm == Color::Black {
+                    -v
+                } else {
+                    v
+                }
+            };
             assert!(
-                w[0].score.white_value() >= w[1].score.white_value(),
-                "ranking is not best-first"
+                value(&w[0]) >= value(&w[1]),
+                "ranking is not best-first for the side to move"
             );
         }
     }
@@ -808,6 +829,19 @@ mod tests {
     }
 
     #[test]
+    fn black_finds_mate_in_one() {
+        let fen = "4r1k1/8/8/8/8/8/5PPP/6K1 b - - 0 1";
+        let board = Board::from_fen(fen).unwrap();
+        let out = run(fen, 4, 5_000).expect("search must complete");
+        assert_eq!(out.ranked[0].move_uci, "e8e1");
+        assert!(
+            matches!(out.ranked[0].score, Score::Mate(-1)),
+            "expected Mate(-1) for Black's back-rank mate"
+        );
+        assert_ranking_valid(&board, &out);
+    }
+
+    #[test]
     fn captures_free_queen() {
         let fen = "4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1";
         let board = Board::from_fen(fen).unwrap();
@@ -815,6 +849,38 @@ mod tests {
         assert_eq!(out.ranked[0].move_uci, "d1d5");
         // Rook for nothing after the capture: clearly ahead.
         assert!(out.ranked[0].score.white_value() >= 400);
+        assert_ranking_valid(&board, &out);
+    }
+
+    #[test]
+    fn black_ranks_its_own_best_move_first() {
+        // Colour-swapped + rank-mirrored `captures_free_queen` with the turn
+        // flipped: Black to move, Rd8 takes the hanging White queen on d4.
+        // Regression: ranking by White-perspective value alone put White's
+        // best move (Black's worst) at rank 1 whenever Black was to move.
+        let fen = "3rk3/8/8/8/3Q4/8/8/4K3 b - - 0 1";
+        let board = Board::from_fen(fen).unwrap();
+        let out = run(fen, 3, 5_000).expect("search must complete");
+        assert_eq!(out.ranked[0].move_uci, "d8d4");
+        assert!(
+            out.ranked[0].score.white_value() <= -400,
+            "winning the queen must rank first for Black"
+        );
+        assert_ranking_valid(&board, &out);
+    }
+
+    #[test]
+    fn black_does_not_hang_queen_in_caro_kann() {
+        let fen = "rnbqkbnr/pp2pppp/2p5/8/3PN3/8/PPP2PPP/R1BQKBNR b KQkq - 0 4";
+        let board = Board::from_fen(fen).unwrap();
+        let out = run(fen, 3, 5_000).expect("search must complete");
+        assert_ne!(out.ranked[0].move_uci, "d8d4");
+        assert_eq!(out.ranked[0].move_uci, "g8f6");
+        assert!(
+            out.ranked[0].score.white_value().abs() < 150,
+            "rough equality, got {}",
+            out.ranked[0].score.format()
+        );
         assert_ranking_valid(&board, &out);
     }
 

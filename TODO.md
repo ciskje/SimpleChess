@@ -106,18 +106,20 @@ version + `Verified:` evidence and are deleted at each release
       port bound); fixed a batch parse bug (parentheses in an `echo`
       inside an `if` block) that made the launcher exit instantly;
       gate ALL CHECKS OK (2026-12-11)
-- [ ] `engines`: Qwen4 mis-evaluates the Caro-Kann book-end position
+- [x] `engines`: Qwen4 mis-evaluated the Caro-Kann book-end position
       (`rnbqkbnr/pp2pppp/2p5/8/3PN3/8/PPP2PPP/R1BQKBNR b KQkq - 0 4`):
-      at depth 3 it picks `d8d4` scoring +8.55 for White while
-      Ember/DeepSeek/Argon all pick `g8f6` at +0.30…+0.49 — `Qd4`
-      loses the queen for a pawn (`Qxd4 Qxd4`), so +855 cp is a Qwen4
-      search/eval bug, not the book (material is equal on every book
-      line). Send back to the Qwen4 author; integrator must not edit
-      `qwen4.rs`
-      (2026-12-11 live evidence, match Ember vs Qwen4 game 1, Argon
-      depth-4 per-ply loss: `8...Qd6` −553cp, `10...e5` instead of
-      recapturing on d6 −585cp, `12...Kd8` instead of `Kxf8` −743cp —
-      same Caro-Kann family, Qwen4 loses queen then bishop)
+      at depth 3 it picked `d8d4` scoring +8.55 for White while
+      Ember/DeepSeek/Argon all pick `g8f6` at +0.30…+0.49 — root cause
+      (found 2026-12-11): `rank_candidates` ordered by White value
+      alone, so as Black Qwen4 played White's best move; live match
+      evidence: `8...Qd6` −553cp, `10...e5` −585cp, `12...Kd8` −743cp
+      (Argon depth-4 losses). Fixed by the Qwen4 author in `qwen4.rs`
+      only (engine 0.1.0 → 0.1.1; ranking now best-first for the side
+      to move; three Black regression tests added) — done: Verified:
+      `cargo test --release` 126 passed 0 warnings, `--selfcheck`
+      qwen4 PASS, gate OK, `--match ember qwen4 --games 2 --depth 2`
+      → qwen4 1.5–0.5 (won game 1 as Black, checkmate in 52 plies)
+      (2026-12-11)
 - [ ] `build`: M5 final manual checks only — GUI click-through on a
       desktop session (board/menus/match panel), airplane-mode run
       (network physically off; selfcheck+match), first real Windows

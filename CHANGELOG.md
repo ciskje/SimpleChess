@@ -7,6 +7,17 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.6.0.0 in development
 
+- Qwen4 engine fixed by its author (engine v0.1.0 → v0.1.1, file not
+  edited by the integrator): `rank_candidates` used to sort by
+  White-perspective value alone, so as Black Qwen4 played White's best
+  move (the Caro-Kann queen hangs `Qd4`/`Qd6`, `e5`, `Kd8` in live
+  matches). Ranking is now best-first for the side to move (scores
+  stay White-perspective), with Black regression tests: free-queen
+  capture, back-rank mate in 1, Caro-Kann queen-safety. Verified:
+  `cargo test --release` 126 passed with 0 warnings, `--selfcheck`
+  PASS, gate OK; `--match ember qwen4 --games 2 --depth 2` → Qwen4
+  1.5–0.5 (won as Black in 52 plies).
+
 - The egui Game menu no longer nests the mode picker in a dropdown
   submenu: the four modes are direct round radio rows in the menu
   (circle + dot, persisted), matching the command bar. The native
