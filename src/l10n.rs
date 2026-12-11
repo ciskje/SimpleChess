@@ -602,6 +602,13 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Unabhängige Engine von Qwen4.",
             "Motor independiente de Qwen4.",
         ],
+        "engine.deepseek.desc" => [
+            "Independent engine by DeepSeek.",
+            "Moteur indépendant de DeepSeek.",
+            "Motore indipendente di DeepSeek.",
+            "Unabhängige Engine von DeepSeek.",
+            "Motor independiente de DeepSeek.",
+        ],
         "engine.random.desc" => [
             "Seeded random legal moves, for tests only.",
             "Coups légaux aléatoires (graine), pour tests uniquement.",
@@ -745,6 +752,7 @@ pub const KEYS: &[&str] = &[
     "opening.dutch",
     "engine.ember.desc",
     "engine.qwen4.desc",
+    "engine.deepseek.desc",
     "engine.random.desc",
 ];
 

@@ -56,9 +56,9 @@ A desktop app with a single window that, once built (`cargo build`),
 needs nothing else:
 
 - you play a game against the **chosen engine** among those registered
-  (§5.9: Ember, Qwen4 — written blind from `ENGINE_SPEC.md` — and
-  Random today, plus any future engine by another AI), with 5
-  difficulty levels;
+  (§5.9: Ember, Qwen4 and DeepSeek — the latter two written blind
+  from `ENGINE_SPEC.md` — and Random today, plus any future engine by
+  another AI), with 5 difficulty levels;
 - you can pit **two registered engines** against each other in
   automatic games (colors alternate every game, identical move budget
   for both, standings and exportable PGN; §6.6) — also from the
@@ -119,7 +119,7 @@ them afterwards** without reason:
 ```toml
 [package]
 name = "simplechess"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 
 [dependencies]
@@ -165,7 +165,9 @@ SimpleChess/
     │                           │   create_engine(id) (§5.9)
     │   ├── ember.rs          ← the "Ember" engine (plan baseline, §5.9)
     │   ├── qwen4.rs          ← Qwen4-authored engine, written blind from
-    │                           │   ENGINE_SPEC.md (§5.9)
+    │   │                       │   ENGINE_SPEC.md (§5.9)
+    │   ├── deepseek.rs       ← DeepSeek-authored engine, written blind from
+    │   │                       │   ENGINE_SPEC.md (§5.9)
     │   └── random.rs         ← Random engine (match/CLI smoke tests only)
     ├── match.rs              ← engine-vs-engine runner: color schedule,
     │                           adjudication, standings, PGN (§6.6)
@@ -869,6 +871,7 @@ Registered engines in v1 (`src/engines/mod.rs`, order = selector order):
 |---|---|---|---|
 | `ember` | Ember | Muse Ember | Exact §5.5 baseline: mobility 2, bishop pair 30, extras 0, quiescence on |
 | `qwen4` | Qwen4 | Qwen4 | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md` (isolation rule there): iterative-deepening negamax, capture quiescence with check evasions, own piece-square tables (mirrored for Black), bishop pair, king endgame switch |
+| `deepseek` | DeepSeek | DeepSeek | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md`: iterative-deepening negamax, quiescence with check evasions, killer/history ordering, own PST + pawn-structure evaluation (passers, rook files, king shield), mate early-exit |
 | `random` | Random | SimpleChess (dev) | No search: all legal moves at `Cp(0)` shuffled by seed; exists to test matches/CLI fast, excluded from `--diag` |
 
 `qwen4` was previously a baseline **configuration variant**; that

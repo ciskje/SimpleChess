@@ -58,7 +58,7 @@ SimpleChess/
     app.rs board.rs engine.rs           // per PLAN.md §3
     analysis.rs              // M4 coach/openings — not created yet
     engines/                 // one module per AI author + mod.rs registry
-      mod.rs ember.rs qwen4.rs random.rs
+      mod.rs ember.rs qwen4.rs deepseek.rs random.rs
     match.rs                 // engine-vs-engine runner (pure, §6.6)
     feedback.rs              // TCP feedback command port (§Feedback port)
     pieces.rs                // embedded piece PNGs → egui textures
@@ -240,7 +240,7 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.4.0.0`** (in development, unreleased). Update this line
+- **Current: `0.5.0.0`** (in development, unreleased). Update this line
   in the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
@@ -255,7 +255,9 @@ MandelF lockstep semantics, single environment:
   error dialogs, history/thinking panel; 0.3.0.0 stamps M4 study aids
   (coach, hanging pieces, openings, material) plus the M5 polish pass
   and the whole-repo audit fixes; 0.4.0.0 stamps the registration of
-  the Qwen4 engine (its own blind implementation, engine v0.1.0).)
+  the Qwen4 engine (its own blind implementation, engine v0.1.0);
+  0.5.0.0 stamps the DeepSeek engine registration (its own blind
+  implementation, engine v0.1.0).)
 - **Engine versions are separate**: each registered engine carries its
   own version in `EngineInfo` (e.g. `ember 0.1.0`, `random 0.1.0`) and
   bumps it whenever its playing behavior changes. Changing an engine

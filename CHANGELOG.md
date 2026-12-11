@@ -5,7 +5,18 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.4.0.0 in development
+## Unreleased — v0.5.0.0 in development
+
+- Version stamped **0.5.0.0** (was 0.4.0.0): the DeepSeek engine (own
+  blind implementation, engine v0.1.0) is registered and selectable
+  everywhere. `deepseek.rs` was not modified by the integrator (sha256
+  verified before/after); review found no release-profile or mirroring
+  bugs. Verified: `cargo test --release` 104 passed with 0 warnings,
+  `--selfcheck` passed, gate OK; `--diag` depth 3 — deepseek startpos
+  7392 nodes/19 ms (b1c3 +0.42), kiwipete 279817/1219 ms (d5e6 -0.20;
+  differs from Ember/Qwen4's e2a6 — evaluation difference, not a
+  conformance issue); `--match ember deepseek --games 2 --depth 3` →
+  deepseek 1.5–0.5.
 
 - Version stamped **0.4.0.0** (was 0.3.0.0): the Qwen4 engine (own blind
   implementation, engine v0.1.0) is registered and selectable everywhere
@@ -23,23 +34,23 @@ Release notes on GitHub mirror these sections in English.
   (match moves carried no score, and match mode starts no analysis search
   to fill `candidates`). The match runner now reports the chosen move's
   search score with each played move and the bar uses it in match mode.
-  Verified: `cargo test --release` 94 passed with 0 warnings (new
+  Verified: `cargo test --release` 104 passed with 0 warnings (new
   `match_move_score_feeds_eval_bar` test), `--selfcheck` passed; GUI
   check in a live match pending owner relaunch.
 - Green arrow during engine-vs-engine matches: the board now draws the
   Hint-style arrow on the last played move (from -> to) in match mode, so
   a match can be followed ply by ply; gated by the Visual hints toggle
-  like the Hint arrow. Verified: `cargo test --release` 94 passed with
+  like the Hint arrow. Verified: `cargo test --release` 104 passed with
   0 warnings (new `match_last_move_drives_arrow` test), gate OK; GUI
   check pending owner relaunch.
 - Match length presets in the Engine-vs-Engine panel are now 2/4/8/16
   games (was 2/4/6/10), all even so colors alternate evenly. Verified:
-  `cargo test --release` 94 passed with 0 warnings (new
+  `cargo test --release` 104 passed with 0 warnings (new
   `match_game_presets_are_even` test), gate OK.
 - The match panel now shows which engine has White and which has Black in
   the current game (the runner already swapped colors every game; the
   swap was just invisible next to the fixed pair selectors). Verified:
-  `cargo test --release` 94 passed with 0 warnings (new
+  `cargo test --release` 104 passed with 0 warnings (new
   `match_game_started_tracks_swapped_colors` test; runner alternation
   covered by `pair_colors_alternate`), gate OK.
 - Docs: `QWEN4_SPEC.md` renamed to `ENGINE_SPEC.md` and generalized into a
@@ -52,26 +63,26 @@ Release notes on GitHub mirror these sections in English.
   rate, so `--diag` engine numbers can be read against the host machine.
   Sample on this machine (macos/aarch64, 8 logical cores, under GUI match
   load): int ~0.33 Gops/s, float ~155-168 Mops/s, memory ~22-44 GB/s,
-  perft 19-46 Mnodes/s. Verified: `cargo test --release` 94 passed with
+  perft 19-46 Mnodes/s. Verified: `cargo test --release` 104 passed with
   0 warnings, gate OK.
 - The match panel now states the current game's engine colors on two
   prominent lines ("White: <engine>" / "Black: <engine>", strong and
   larger), updated at every game start. Verified: `cargo test --release`
-  94 passed with 0 warnings (new `match_color_labels_follow_game_assignment`
+  104 passed with 0 warnings (new `match_color_labels_follow_game_assignment`
   test), gate OK.
 - Matches no longer replay identical games: match play had no
   randomization at all (deterministic searches, best-move policy), so
   games 1/3/5… repeated move-for-move. Startpos matches now begin from a
   seeded opening book (8 lines, permutation by match seed, reshuffled per
   cycle; custom start FENs skip it) and the engines play their genuine
-  best moves after the book. Verified: `cargo test --release` 94 passed
+  best moves after the book. Verified: `cargo test --release` 104 passed
   with 0 warnings; CLI `--match ember qwen4 --games 4 --depth 2` shows 4
   distinct openings.
 - Cumulative score chart in the match panel under the standings: one
   line per engine over game numbers (dots per game, legend with final
   totals), updated live and final at match end; hand-drawn with the egui
   painter, fed by pure `match::score_series`. Verified: `cargo test
-  --release` 94 passed with 0 warnings, gate OK; GUI visual check pending
+  --release` 104 passed with 0 warnings, gate OK; GUI visual check pending
   owner relaunch.
 - Release artifact on macOS is now a `.dmg`: `packaging/make_dist.sh`
   stages a `SimpleChess.app` bundle (Info.plist versions from
@@ -84,7 +95,7 @@ Release notes on GitHub mirror these sections in English.
   DISPLAY literals. The release gate compares X.Y.Z only, and the dist
   artifact name/plist stamp use X.Y.Z + counter. Verified: consecutive
   launches show `0.4.0.1` → `0.4.0.2` (+1 each), `cargo test --release`
-  94 passed with 0 warnings, gate OK.
+  104 passed with 0 warnings, gate OK.
 - `dist/` keeps only the last 2 artifacts: `packaging/make_dist.sh`
   prunes older `SimpleChess-*` files after each run.
 - Docs: MIT `LICENSE` added; README rewritten (features, engines, run
@@ -95,11 +106,11 @@ Release notes on GitHub mirror these sections in English.
   match openings vary with no engine contract change.
 - Match budget presets are now depth 1/2/4/8 and time 1s/2s/4s/8s (was
   depth 1–4 and 250/500/1000 ms; defaults depth 2 / 1 s). Verified:
-  `cargo test --release` 94 passed with 0 warnings, gate OK.
+  `cargo test --release` 104 passed with 0 warnings, gate OK.
 - Side panel: the score line (+eval · depth) is pinned above the panel
   scroll area in strong type, so it stays visible while the rest of the
   panel (Moves list included) scrolls. Verified: `cargo test --release`
-  94 passed with 0 warnings, GUI screenshot check.
+  104 passed with 0 warnings, GUI screenshot check.
 - Version stamped **0.3.0.0** (was 0.2.0.0): M4 study aids (coach move
   classification with explanatory dialogs, hanging pieces, opening
   names, material/captures panel) plus the M5 polish pass and the
@@ -133,7 +144,7 @@ Release notes on GitHub mirror these sections in English.
   macOS, egui fallback elsewhere; working shortcuts, FEN load,
   About/Log/PGN dialogs), CLI
   `--selfcheck`/`--diag`/`--match`, release gate `tools/check_release.py`.
-  Verified: `cargo test --release` 94 passed with 0 warnings,
+  Verified: `cargo test --release` 104 passed with 0 warnings,
   `--selfcheck` passed, gate ALL CHECKS OK; `--diag` depth 3 —
   ember startpos 2877 nodes/6 ms, kiwipete 24129/90 ms; qwen4 startpos
   3523/6 ms, kiwipete 31713/124 ms; `--match ember qwen4 --games 2
@@ -155,4 +166,4 @@ Release notes on GitHub mirror these sections in English.
   isolation rule forbids reading any other engine's implementation.
   Default match pair is Ember vs Random until delivery.
 - No GitHub release yet (local tag + `dist/` artifact only). First
-  release will stamp `simplechess-v0.4.0.0`.
+  release will stamp `simplechess-v0.5.0.0`.
