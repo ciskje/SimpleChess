@@ -2,6 +2,7 @@ import {
     Button,
     ComboBox,
     LineEdit,
+    Palette,
     RadioGroup,
     ScrollView,
 } from "std-widgets.slint";
@@ -14,6 +15,11 @@ export struct SquareData {
 
 export component AppWindow inherits Window {
     in property <string> win-title: "SimpleChess";
+    in property <string> win-theme: "system";
+    changed win-theme => {
+        Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
+    }
+    background: Palette.background;
     title: root.win-title;
     width: 1240px;
     height: 820px;
@@ -250,6 +256,9 @@ export component AppWindow inherits Window {
                             y: 6px;
                         }
                         TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            mouse-cursor: pointer;
                             clicked => {
                                 root.square-clicked(idx);
                             }

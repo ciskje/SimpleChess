@@ -12,6 +12,22 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint board clicks never reach the callback (white piece
+      never highlights, live `--slint` window) — explicit TouchArea
+      size inside each square Rectangle + cache the squares model
+      (only reset it when board/selection/targets change, so a
+      50 ms poll rebuild cannot cancel a press) — done: Verified:
+      debug log showed click idx 52 = e2 pawn then idx 36 = e4,
+      user confirmed highlights/moves work live; temporary click
+      debug removed (2026-12-11)
+- [x] `ui`: Slint window ignores the persisted theme (settings say
+      dark, window renders light) — bind `Palette.color-scheme` to
+      the theme setting (dark/light/unknown = follow system) and
+      the window background to `Palette.background` — done:
+      Verified: a `changed win-theme` callback assigns
+      `Palette.color-scheme` (a direct global binding is a parse
+      error in Slint 1.19); release screenshot shows dark widgets
+      and background with settings theme=dark (2026-12-11)
 - [x] `ui`: Slint fresh launch must not inherit persisted match mode
       (board frozen with no match running, clicks dead) — start in
       VsEngine instead; match mode is entered via the mode radio +

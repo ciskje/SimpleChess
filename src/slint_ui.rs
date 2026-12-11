@@ -118,6 +118,7 @@ struct UiState {
     console_rx: Option<Arc<Mutex<mpsc::Receiver<crate::feedback::ConsoleMsg>>>>,
     snapshot_sig_stored: String,
     last_snapshot_check: Option<Instant>,
+    squares_sig: RefCell<String>,
     images: HashMap<(Color, Role), slint::Image>,
     match_games: u32,
     match_depth: u32,
@@ -269,6 +270,7 @@ impl UiState {
             console_rx: None,
             snapshot_sig_stored: String::new(),
             last_snapshot_check: None,
+            squares_sig: RefCell::new(String::new()),
             images: load_piece_images(),
             match_games: 2,
             match_depth: 2,
@@ -1655,7 +1657,32 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             });
         }
     }
-    ui.set_squares(slint::ModelRc::new(slint::VecModel::from(squares)));
+    // Only reset the squares model when the board/selection actually
+    // changed: rebuilding it on every 50 ms poll would recreate the
+    // square elements under the mouse and cancel TouchArea clicks.
+    let sig = format!(
+        "{}|{}|{}|{}|{}",
+        state.board.to_fen(),
+        state.selected.map(|s| s.to_uci()).unwrap_or_default(),
+        state
+            .targets
+            .iter()
+            .map(|m| m.uci.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+        state
+            .last_move
+            .map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci()))
+            .unwrap_or_default(),
+        state.settings.flipped,
+    );
+    {
+        let mut cached = state.squares_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            ui.set_squares(slint::ModelRc::new(slint::VecModel::from(squares)));
+        }
+    }
 
     let status = if !state.engine_status.is_empty() && state.forfeited.is_none() {
         format!("{}  ({})", state.status_text(), state.engine_status)
@@ -1691,6 +1718,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_analysis_index(engine_index(&state.settings.analysis_engine));
     ui.set_language_index(language_index(&state.settings.language));
     ui.set_theme_index(theme_index(&state.settings.theme));
+    ui.set_win_theme(state.settings.theme.as_str().into());
     ui.set_match_white_index(engine_index(&state.settings.match_white));
     ui.set_match_black_index(engine_index(&state.settings.match_black));
     ui.set_match_games_index(

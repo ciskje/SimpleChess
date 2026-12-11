@@ -7,6 +7,17 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.8.0.0 in development
 
+- Slint board clicks fixed: explicit `TouchArea` size inside each
+  square and a cached squares model (reset only when the
+  board/selection/targets change), so the 50 ms poll can no longer
+  recreate the square under the mouse mid-press and cancel the
+  click. Verified: debug log mapped clicks to e2/e4 correctly;
+  user confirmed live.
+- Slint window now follows the persisted theme: the theme setting
+  drives `Palette.color-scheme` (dark/light, system = unknown) and
+  the window background. Verified: release screenshot with
+  `theme=dark` shows dark widgets and background.
+
 - Slint port increment 1 (main binary, behind `--slint`; egui stays
   the shipped default): the new Slint window carries the working UI
   — board with player labels, coordinates-ready grid and eval bar;
