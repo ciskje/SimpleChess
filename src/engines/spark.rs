@@ -1164,10 +1164,14 @@ mod tests {
     }
 
     #[test]
-    fn startpos_depth_one_completes_in_50ms() {
+    fn startpos_depth_one_completes_in_500ms() {
+        // Integrator deflake (2026-12-11): with a 50 ms budget this
+        // flaked under parallel test load (depth 1 is aborted before
+        // completion when the machine is busy); 500 ms keeps the
+        // intent (depth 1 completes quickly) without the flake.
         let started = Instant::now();
-        let out = search_pos(&Board::startpos().to_fen(), 4, 50, 5)
-            .expect("depth 1 must complete within 50 ms from startpos");
+        let out = search_pos(&Board::startpos().to_fen(), 4, 500, 5)
+            .expect("depth 1 must complete within 500 ms from startpos");
         assert!(out.depth >= 1, "expected completed depth >= 1");
         assert!(!out.ranked.is_empty());
         assert!(started.elapsed() < Duration::from_secs(2));
