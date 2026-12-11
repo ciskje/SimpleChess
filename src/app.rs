@@ -1346,6 +1346,25 @@ impl App {
         }
     }
 
+    /// Arrow to draw on the board: the Hint move when present; during
+    /// engine-vs-engine matches the last played move, so the game can be
+    /// followed ply by ply. Gated by the Visual hints toggle.
+    fn arrow_move(&self) -> Option<(Square, Square)> {
+        if !self.settings.show_hints {
+            return None;
+        }
+        if let Some(uci) = &self.hint_move {
+            if let Some(m) = self.board.legal_moves().into_iter().find(|m| &m.uci == uci) {
+                return Some((m.from, m.to));
+            }
+        }
+        if self.mode == Mode::EngineMatch {
+            self.last_move
+        } else {
+            None
+        }
+    }
+
     fn poll_events(&mut self) {
         loop {
             match self.engine_rx.try_recv() {
@@ -3576,18 +3595,8 @@ impl eframe::App for App {
             let cell = size / 8.0;
             let painter = ui.painter().clone();
 
-            // Hint arrow is drawn after the squares.
-            let hint_from_to: Option<(Square, Square)> = self
-                .hint_move
-                .as_ref()
-                .filter(|_| self.settings.show_hints)
-                .and_then(|uci| {
-                self.board
-                    .legal_moves()
-                    .into_iter()
-                    .find(|m| &m.uci == uci)
-                    .map(|m| (m.from, m.to))
-            });
+            // Green arrow (Hint, or last match move) drawn after the squares.
+            let arrow_from_to = self.arrow_move();
 
             for row in 0..8 {
                 for col in 0..8 {
@@ -3713,7 +3722,7 @@ impl eframe::App for App {
                 }
             }
 
-            if let Some((from, to)) = hint_from_to {
+            if let Some((from, to)) = arrow_from_to {
                 let square_center = |sq: Square| {
                     let flipped = self.settings.flipped;
                     let col = if flipped { 7 - sq.file() as usize } else { sq.file() as usize };
@@ -4080,6 +4089,50 @@ mod tests {
             score: Score::Cp(-300),
         });
         assert!(app.eval_white_share() < 0.5, "black advantage must shrink it");
+    }
+
+    #[test]
+    fn match_last_move_drives_arrow() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.match_counter = 3;
+        assert_eq!(app.arrow_move(), None, "no move played yet");
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 0,
+            white: "ember",
+            black: "random",
+            fen: Board::startpos().to_fen(),
+        });
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 1,
+            uci: "e2e4".into(),
+            engine_id: "ember",
+            nodes: 10,
+            score: Score::Cp(20),
+        });
+        assert_eq!(
+            app.arrow_move(),
+            Some((Square::from_uci("e2").unwrap(), Square::from_uci("e4").unwrap())),
+            "arrow must follow the move just played"
+        );
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 2,
+            uci: "e7e5".into(),
+            engine_id: "random",
+            nodes: 10,
+            score: Score::Cp(10),
+        });
+        assert_eq!(
+            app.arrow_move(),
+            Some((Square::from_uci("e7").unwrap(), Square::from_uci("e5").unwrap()))
+        );
+        app.settings.show_hints = false;
+        assert_eq!(app.arrow_move(), None, "visual hints toggle hides the arrow");
     }
 
     #[test]

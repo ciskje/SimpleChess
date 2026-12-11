@@ -23,9 +23,15 @@ Release notes on GitHub mirror these sections in English.
   (match moves carried no score, and match mode starts no analysis search
   to fill `candidates`). The match runner now reports the chosen move's
   search score with each played move and the bar uses it in match mode.
-  Verified: `cargo test --release` 81 passed with 0 warnings (new
+  Verified: `cargo test --release` 82 passed with 0 warnings (new
   `match_move_score_feeds_eval_bar` test), `--selfcheck` passed; GUI
   check in a live match pending owner relaunch.
+- Green arrow during engine-vs-engine matches: the board now draws the
+  Hint-style arrow on the last played move (from -> to) in match mode, so
+  a match can be followed ply by ply; gated by the Visual hints toggle
+  like the Hint arrow. Verified: `cargo test --release` 82 passed with
+  0 warnings (new `match_last_move_drives_arrow` test), gate OK; GUI
+  check pending owner relaunch.
 - Version stamped **0.3.0.0** (was 0.2.0.0): M4 study aids (coach move
   classification with explanatory dialogs, hanging pieces, opening
   names, material/captures panel) plus the M5 polish pass and the
@@ -59,7 +65,7 @@ Release notes on GitHub mirror these sections in English.
   macOS, egui fallback elsewhere; working shortcuts, FEN load,
   About/Log/PGN dialogs), CLI
   `--selfcheck`/`--diag`/`--match`, release gate `tools/check_release.py`.
-  Verified: `cargo test --release` 81 passed with 0 warnings,
+  Verified: `cargo test --release` 82 passed with 0 warnings,
   `--selfcheck` passed, gate ALL CHECKS OK; `--diag` depth 3 —
   ember startpos 2877 nodes/6 ms, kiwipete 24129/90 ms; qwen4 startpos
   3523/6 ms, kiwipete 31713/124 ms; `--match ember qwen4 --games 2
