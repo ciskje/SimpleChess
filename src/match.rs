@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crate::board::{Board, Color};
 use crate::engine::{
     choose_candidate, EngineId, Score, SearchContext, SearchPurpose, SearchRequest,
+    XorShift64Star,
 };
 use crate::engines;
 
@@ -97,6 +98,39 @@ pub fn pair_colors(game_index: u32, a: EngineId, b: EngineId) -> (EngineId, Engi
     } else {
         (b, a)
     }
+}
+
+/// Opening book for startpos matches (UCI lines): deterministic engines
+/// would otherwise replay the identical game every other game, because
+/// match play always takes the genuine best move and searches are
+/// seed-independent. Each game starts from a seeded book line instead.
+const OPENING_BOOK: &[&[&str]] = &[
+    &["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"],
+    &["e2e4", "c7c5", "g1f3", "d7d6", "d2d4", "c5d4", "f3d4", "g8f6"],
+    &["d2d4", "g8f6", "c2c4", "e7e6", "b1c3", "d7d5"],
+    &["e2e4", "e7e6", "d2d4", "d7d5", "b1c3", "g8f6"],
+    &["c2c4", "e7e5", "b1c3", "g8f6", "g2g3", "d7d5"],
+    &["e2e4", "c7c6", "d2d4", "d7d5", "b1c3", "d5e4", "c3e4"],
+    &["d2d4", "f7f5", "g2g3", "g7g6", "f1g2", "f8g7"],
+    &["g1f3", "d7d5", "d2d4", "c7c6", "c2c4", "g8f6"],
+];
+
+/// Book line for a game: a seeded permutation of the book, reshuffled
+/// every full cycle, so early games all differ and later cycles do not
+/// simply repeat the first. Same (seed, game_index) = same line.
+fn opening_line(seed: u64, game_index: u32) -> &'static [&'static str] {
+    let n = OPENING_BOOK.len();
+    let cycle = (game_index as usize) / n;
+    let idx = (game_index as usize) % n;
+    let mut rng = XorShift64Star::new(
+        seed ^ (cycle as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+    );
+    let mut order: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        let j = (rng.next_u64() % (i as u64 + 1)) as usize;
+        order.swap(i, j);
+    }
+    OPENING_BOOK[order[idx]]
 }
 
 /// Adjudicate a position. `history_fens` includes the current FEN last;
@@ -307,6 +341,36 @@ where
             fen: req.start_fen.clone(),
         });
 
+        // Seeded opening book (standard startpos only; custom start FENs
+        // skip it): play the game's book line first, reported like any
+        // played move so GUI/CLI/PGN all include it. Both engines then
+        // play their genuine best moves from the book position.
+        if req.start_fen == Board::startpos().to_fen() {
+            let line = opening_line(req.seed, game_index);
+            let mut probe = board.clone();
+            if line.iter().all(|u| probe.play_uci(u).is_ok()) {
+                for uci in line {
+                    let mover = board.turn();
+                    board.play_uci(uci).expect("book line pre-validated");
+                    moves.push(uci.to_string());
+                    let fen_after = board.to_fen();
+                    *position_counts.entry(fen_key(&fen_after)).or_insert(0) += 1;
+                    history.push(fen_after);
+                    on_progress(MatchProgress::MovePlayed {
+                        game_index,
+                        ply: moves.len() as u32,
+                        uci: uci.to_string(),
+                        engine_id: if mover == Color::White { white_id } else { black_id },
+                        nodes: 0,
+                        score: Score::Cp(0),
+                    });
+                    if req.delay_ms > 0 {
+                        sleep_interruptible(req.delay_ms, cancel);
+                    }
+                }
+            }
+        }
+
         let mut fault: Option<(EngineId, String, String)> = None;
         let finished: Option<(&'static str, EndReason)> = loop {
             if cancel.load(Ordering::Relaxed) {
@@ -464,6 +528,67 @@ mod tests {
     }
 
     #[test]
+    fn opening_book_lines_are_legal_from_startpos() {
+        for line in OPENING_BOOK {
+            let mut board = Board::startpos();
+            for uci in *line {
+                board
+                    .play_uci(uci)
+                    .unwrap_or_else(|e| panic!("book move {uci} must be legal: {e}"));
+            }
+        }
+    }
+
+    #[test]
+    fn opening_line_selection_varies_cycles_and_seeds() {
+        let n = OPENING_BOOK.len() as u32;
+        let first_cycle: Vec<_> = (0..n).map(|g| opening_line(42, g)).collect();
+        let unique: std::collections::HashSet<_> = first_cycle.iter().collect();
+        assert_eq!(unique.len(), OPENING_BOOK.len(), "first cycle lines all distinct");
+        assert_ne!(
+            opening_line(42, n),
+            opening_line(42, 0),
+            "second cycle reshuffles instead of repeating game 1"
+        );
+        assert_eq!(opening_line(42, 3), opening_line(42, 3), "same seed, same line");
+        let other_seed: Vec<_> = (0..n).map(|g| opening_line(43, g)).collect();
+        assert_ne!(first_cycle, other_seed, "different seeds permute differently");
+    }
+
+    #[test]
+    fn match_games_start_from_distinct_book_lines() {
+        let cancel = AtomicBool::new(false);
+        let req = MatchRequest {
+            match_id: 5,
+            engine_a: "random",
+            engine_b: "random",
+            games: 3,
+            start_fen: Board::startpos().to_fen(),
+            budget: MatchBudget::FixedDepth(1),
+            max_plies: 20,
+            seed: 7,
+            delay_ms: 0,
+        };
+        let records = run_match(&req, &cancel, |_| {});
+        assert_eq!(records.len(), 3);
+        for (gi, rec) in records.iter().enumerate() {
+            let line = opening_line(7, gi as u32);
+            assert!(
+                rec.moves_uci.len() >= line.len(),
+                "game {gi} must contain its whole book line"
+            );
+            assert!(
+                rec.moves_uci[..line.len()]
+                    .iter()
+                    .map(String::as_str)
+                    .eq(line.iter().copied()),
+                "game {gi} must start with its book line {line:?}, got {:?}",
+                &rec.moves_uci[..line.len()]
+            );
+        }
+    }
+
+    #[test]
     fn standings_count_points() {
         let games = vec![
             record(0, "ember", "random", "1-0"),
@@ -601,7 +726,15 @@ mod tests {
         assert_eq!(records[0].reason, EndReason::IllegalMove);
         assert_eq!(records[0].fault_engine, Some("ember"));
         assert_eq!(records[0].fault_move.as_deref(), Some("a1a1"));
-        assert!(records[0].moves_uci.is_empty());
+        // The seeded book line is played before the first engine search,
+        // so the forfeited game still starts with it.
+        let line = opening_line(3, 0);
+        assert!(records[0].moves_uci.len() >= line.len());
+        assert!(records[0]
+            .moves_uci[..line.len()]
+            .iter()
+            .map(String::as_str)
+            .eq(line.iter().copied()));
     }
 
     #[test]

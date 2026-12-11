@@ -931,6 +931,13 @@ Match fairness invariants (tested in §9):
 - **Alternating colors**: game 1 White = first named engine, game 2
   swapped, and so on (§6.6). Note: two games alone are a weak signal
   (White advantage) — reports must say so.
+- **Seeded opening book** (matches starting from the standard start
+  position only): each game begins from a book line chosen by the
+  deterministic match seed (permutation cycles reshuffle), because
+  deterministic engines would otherwise replay the identical game every
+  other game. Same seed + same build still reproduces the same match;
+  engines play their genuine best moves once the book ends. Custom
+  start FENs skip the book.
 - **Fresh instances per game** (internal state reset between games),
   same starting FEN for all.
 - **Deterministic match seed**, recorded in PGN headers: with a
