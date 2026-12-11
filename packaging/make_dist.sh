@@ -11,12 +11,14 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/simplechess-target}"
 
-VERSION="$(sed -n 's/.*pub const FULL: &str = "\([^"]*\)".*/\1/p' src/version.rs | head -1)"
-if [ -z "$VERSION" ]; then
-    echo "error: cannot read FULL from src/version.rs" >&2
+MAJOR="$(sed -n 's/.*pub const MAJOR: u32 = \([0-9][0-9]*\).*/\1/p' src/version.rs | head -1)"
+MINOR="$(sed -n 's/.*pub const MINOR: u32 = \([0-9][0-9]*\).*/\1/p' src/version.rs | head -1)"
+PATCH="$(sed -n 's/.*pub const PATCH: u32 = \([0-9][0-9]*\).*/\1/p' src/version.rs | head -1)"
+if [ -z "$MAJOR" ] || [ -z "$MINOR" ] || [ -z "$PATCH" ]; then
+    echo "error: cannot read MAJOR/MINOR/PATCH from src/version.rs" >&2
     exit 1
 fi
-VERSION_XYZ="$(printf '%s' "$VERSION" | cut -d. -f1-3)"
+VERSION_XYZ="${MAJOR}.${MINOR}.${PATCH}"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$OS" in
@@ -36,6 +38,14 @@ if [ ! -f "$BIN" ]; then
     echo "error: release binary not found under $CARGO_TARGET_DIR/release" >&2
     exit 1
 fi
+
+# build.rs incremented build-counter.txt during the build above; the
+# artifact stamp is X.Y.Z plus that counter value (= the binary's FULL).
+BUILD_NUM="$(tr -d '[:space:]' < build-counter.txt)"
+case "$BUILD_NUM" in
+    ''|*[!0-9]*) echo "error: cannot read build counter from build-counter.txt" >&2; exit 1 ;;
+esac
+VERSION="${VERSION_XYZ}.${BUILD_NUM}"
 
 mkdir -p dist
 

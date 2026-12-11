@@ -2,8 +2,10 @@
 """Release conformance gate (AGENTS.md §Tests layer 3).
 
 Checks, from the repo root:
-  1. src/version.rs FULL == AGENTS.md "Current:" line == Cargo.toml X.Y.Z
-     (+ newest simplechess-v* tag must not exceed it).
+  1. src/version.rs X.Y.Z literals == AGENTS.md "Current:" line's X.Y.Z
+     == Cargo.toml X.Y.Z (+ newest simplechess-v* tag's X.Y.Z must not
+     exceed it). B is generated per compilation by build.rs, so only
+     X.Y.Z is compared here.
   2. Source-language rule: no non-ASCII prose in sources outside the
      src/l10n.rs table (the checkmark symbol is exempt).
   3. Offline rule: no process/network spawns reachable from src/.
@@ -27,11 +29,19 @@ def fail(msg):
 
 
 version_rs = (ROOT / "src" / "version.rs").read_text(encoding="utf-8")
-m = re.search(r'pub const FULL: &str = "(\d+\.\d+\.\d+\.\d+)"', version_rs)
-full = m.group(1) if m else None
-if not full:
-    fail("version.rs: no FULL constant found")
-xyz = full.rsplit(".", 1)[0] if full else None
+
+
+def const_u32(name):
+    m = re.search(rf"pub const {name}: u32 = (\d+);", version_rs)
+    return int(m.group(1)) if m else None
+
+
+_major, _minor, _patch = const_u32("MAJOR"), const_u32("MINOR"), const_u32("PATCH")
+if None in (_major, _minor, _patch):
+    fail("version.rs: MAJOR/MINOR/PATCH constants not found")
+    xyz = None
+else:
+    xyz = f"{_major}.{_minor}.{_patch}"
 
 cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
 cm = re.search(r'^version = "([\d.]+)"', cargo, re.M)
@@ -39,9 +49,9 @@ if not cm or cm.group(1) != xyz:
     fail(f"Cargo.toml version {cm.group(1) if cm else '?'} != version.rs {xyz}")
 
 agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-am = re.search(r"Current: `([\d.]+)`", agents)
-if not am or am.group(1) != full:
-    fail(f"AGENTS.md Current: {am.group(1) if am else '?'} != version.rs {full}")
+am = re.search(r"Current: `(\d+\.\d+\.\d+)\.(\d+)`", agents)
+if not am or am.group(1) != xyz:
+    fail(f"AGENTS.md Current: {am.group(0) if am else '?'} != version.rs {xyz}.x")
 
 try:
     tags = subprocess.run(
@@ -50,14 +60,15 @@ try:
     ).stdout.split()
 except Exception:
     tags = []
-def norm4(v):
-    parts = (v.split(".") + ["0", "0", "0", "0"])[:4]
+def norm3(v):
+    parts = (v.split(".") + ["0", "0", "0"])[:3]
     return tuple(int(p) for p in parts)
 
-if tags and full:
-    newest = max((t.removeprefix("simplechess-v") for t in tags), key=norm4)
-    if norm4(newest) > norm4(full):
-        fail(f"newest tag {newest} is ahead of version.rs {full}")
+
+if tags and xyz:
+    newest = max((t.removeprefix("simplechess-v") for t in tags), key=norm3)
+    if norm3(newest) > norm3(xyz):
+        fail(f"newest tag {newest} is ahead of version.rs {xyz}")
 
 # Source-language scan: non-ASCII letters outside l10n.rs (symbols exempt).
 for path in sorted((ROOT / "src").rglob("*.rs")):
@@ -92,7 +103,11 @@ if keys_block:
         if f'"{key}" =>' not in l10n:
             fail(f"l10n.rs: KEYS entry {key} has no table row")
 
-print(f"version={full} cargo={cm.group(1) if cm else '?'} checked")
+try:
+    _bval = int((ROOT / "build-counter.txt").read_text(encoding="utf-8").strip())
+except Exception:
+    _bval = 0
+print(f"version={xyz}.{_bval} cargo={cm.group(1) if cm else '?'} checked")
 if FAILS:
     print(f"{len(FAILS)} PROBLEM(S) — do not release")
     sys.exit(1)

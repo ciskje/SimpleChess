@@ -155,7 +155,7 @@ SimpleChess/
 ├── run.sh / run.bat          ← launchers (release build on SSD scratch)
 └── src/
     ├── main.rs               ← entry point: eframe window or CLI
-    │                           (--selfcheck / --diag / --match / --console / --port, §5.9)
+    │                           (--selfcheck / --diag / --bench / --match / --console / --port, §5.9)
     ├── app.rs                ← app state, UI loop, UI event handling
     ├── board.rs              ← the ONLY file talking to shakmaty (§4.1)
     ├── engine.rs             ← ChessEngine trait, shared types, configurable

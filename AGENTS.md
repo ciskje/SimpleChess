@@ -48,6 +48,7 @@ Two normative documents:
 SimpleChess/
   AGENTS.md PLAN.md README.md CHANGELOG.md TODO.md QUESTIONS.md
   Cargo.toml                 // version mirrors src/version.rs X.Y.Z
+  build.rs build-counter.txt // per-compilation BUILD counter (§Versioning)
   .gitignore .gitattributes
   run.sh run.bat             // launchers (release build on SSD scratch)
   assets/pieces/             // embedded piece PNGs + preview.png contact sheet
@@ -215,17 +216,27 @@ MandelF lockstep semantics, single environment:
 
 - `X.Y` = function set (same X.Y ⇒ same user-visible functions);
   `X.Y.Z` = interface (same X.Y.Z ⇒ identical menus/labels/shortcuts/
-  file schemas); `B` = artifact rebuilds of the same X.Y.Z source
-  (never changes behavior). Z = bugfix/tweak, Y = new feature/behavior,
-  X = upheaval. Docs/refactors/build never change the version alone.
+  file schemas); `B` = compilation counter of the same X.Y.Z source
+  (never changes behavior): **B increments on every compilation**
+  (owner rule 2026-12-11) via `build.rs` + `build-counter.txt`, so the
+  built binary's `FULL` always differs from the previous build's.
+  Z = bugfix/tweak, Y = new feature/behavior, X = upheaval.
+  Docs/refactors never change X.Y.Z alone (they still increment B,
+  like every compilation).
 - **Bump rule**: the version moves only to stamp a new intent set
   (a feature/behavior the previous release does not have). Fixes and
   refactors ride along with the next bump, unless the owner explicitly
   asks for a patch release.
-- **Single source**: `src/version.rs` (`MAJOR/MINOR/PATCH/BUILD`,
-  `FULL`, `DISPLAY`). `Cargo.toml` `version` mirrors `X.Y.Z` only
-  (Cargo semver has no 4th component); a unit test asserts
-  `format!("{MAJOR}.{MINOR}.{PATCH}") == env!("CARGO_PKG_VERSION")`.
+- **Single source**: `src/version.rs` holds the `MAJOR/MINOR/PATCH` and
+  `DISPLAY` literals; `BUILD` and `FULL` are *generated* by `build.rs`
+  into `$OUT_DIR/built.rs` (included from `version.rs`) from X.Y.Z plus
+  the incremented `build-counter.txt` — never edit a generated value by
+  hand. `Cargo.toml` `version` mirrors `X.Y.Z` only (Cargo semver has
+  no 4th component); a unit test asserts
+  `format!("{MAJOR}.{MINOR}.{PATCH}") == env!("CARGO_PKG_VERSION")` and
+  that `FULL` is `X.Y.Z.<BUILD>` with BUILD ≥ 1. The release gate
+  compares only X.Y.Z (B is per-compilation noise by design); the
+  `Current:` line below shows the base `X.Y.Z.0`.
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
