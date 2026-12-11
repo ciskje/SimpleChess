@@ -12,6 +12,17 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `engines`: Qwen4 0.2.0 multi-core root search by the Qwen4 author
+      (spec §3.11): deterministic parallel split over
+      `min(cores, root moves, 16)` scoped workers, full-window root
+      scores (depth-capped results identical to 0.1.x), shared
+      deadline/cancel polling, aggregated nodes — done: Verified:
+      `cargo test --release` 139 passed 0 warnings (3 new multi-core
+      tests), `--selfcheck` qwen4 PASS, gate OK, `--diag` depth 3
+      nodes identical to 0.1.1 (9850 startpos / 436586 kiwipete) at
+      ~4× speed (234 ms kiwipete), `--match qwen4 ember --games 2
+      --depth 3` → qwen4 1.5–0.5 (2026-12-11)
+
 - [x] `engines`: Spark engine by Muse Spark — parallel multi-core
       tapered-evaluation engine (`src/engines/spark.rs`, engine v0.1.0):
       PeSTO-style MG/EG eval + pawn structure/king shelter/outposts/

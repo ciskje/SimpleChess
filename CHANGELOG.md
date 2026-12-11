@@ -7,6 +7,18 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.7.0.0 in development
 
+- Qwen4 engine updated by its author (v0.1.1 → v0.2.0, file not edited
+  by the integrator): multi-core root search per ENGINE_SPEC.md §3.11
+  — deterministic parallel split over
+  `min(cores, root moves, 16)` scoped workers with full-window root
+  scores, shared deadline/cancel polling, aggregated node counts and
+  coordinator-only progress. Depth-capped results are identical to
+  0.1.x (same node counts), just faster: `--diag` depth 3 kiwipete
+  436586 nodes in 234 ms (was 930 ms single-threaded). Verified:
+  `cargo test --release` 139 passed with 0 warnings, `--selfcheck`
+  PASS, gate OK; `--match qwen4 ember --games 2 --depth 3` → Qwen4
+  1.5–0.5.
+
 - Engine specifications now explicitly require multi-core search:
   new AI-authored engines must exploit every available CPU core
   (ENGINE_SPEC.md §1/§3.11/§5: deterministic parallel root search,

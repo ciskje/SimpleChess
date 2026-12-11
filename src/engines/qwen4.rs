@@ -11,8 +11,13 @@
 //! 4. Mate scores are `±(MATE - ply-from-root)`, so faster mates win and
 //!    slower losses are preferred; they convert to the public `Score`
 //!    (mate distance → `Score::Mate(n)` moves) at the output boundary.
-//! 5. Fully deterministic: no randomness (the `seed` field is unused), no
-//!    global state; every node polls `ctx.tick()` and unwinds promptly.
+//! 5. Deterministic multi-core (spec §3.11): the canonical root move list
+//!    is split into balanced contiguous chunks over
+//!    `min(cores, root moves, MAX_WORKERS)` scoped workers; every root
+//!    move gets a full-window search, so scores, PVs, the stable merge and
+//!    the aggregated node count are identical for any worker count. No
+//!    randomness (the `seed` field is unused), no global state; every node
+//!    polls the shared deadline/cancel atomics and unwinds promptly.
 //!
 //! Isolation note: written blind to the other engines and to the search /
 //! evaluation internals of `engine.rs`. Only the public contract of
@@ -23,17 +28,30 @@
 //!   least one depth completed, the last completed ranking is returned as
 //!   `Some`; `None` is returned only when nothing completed (the spec's
 //!   conformance parenthetical allows "Some or None" after an abort).
+//!   In the parallel search an abort reported by *any* worker discards the
+//!   whole iteration (§3.4: return the last *completed* depth).
 //! - A single legal move skips the search (§3.4) and is reported at
 //!   depth 0 with a static-evaluation score — unless it delivers mate,
 //!   in which case it is reported as `Score::Mate(±1)`.
 //! - `max_depth == 0` still ranks every legal move (static evaluation
 //!   only, depth 0) so the engine never returns `None` without an abort
 //!   (§3.9 makes that an engine fault).
+//! - §3.11 worker polling: workers check the `(ctx.deadline, ctx.cancel)`
+//!   pair on shared atomics at every visited node — the spec-sanctioned
+//!   equivalent of `ctx.tick()`; the coordinating thread additionally
+//!   polls `ctx.tick()` once per depth iteration. A worker panic
+//!   propagates to the caller (§3.9 engine fault), never swallowed.
+//! - Version 0.2.0: multi-core is a behaviour change under time budgets
+//!   (the same milliseconds now buy a deeper search), hence a minor bump
+//!   per the AGENTS.md engine-version rule; results at equal depth are
+//!   unchanged from 0.1.x.
 
 use crate::board::{Board, Color, Move, PieceKind, Square};
 use crate::engine::{
     Candidate, ChessEngine, EngineInfo, Score, SearchContext, SearchOutput, SearchRequest,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 // `SearchPurpose` is deliberately not imported: the purpose is ignored on
 // purpose (§3.7) and an unused import would break the 0-warning build.
 
@@ -52,23 +70,37 @@ const BISHOP_PAIR: i32 = 30;
 /// Non-king material (both sides) at or below this counts as an endgame,
 /// where the king wants the centre instead of shelter.
 const ENDGAME_MATERIAL: i32 = 2_500;
+/// Hard cap on search workers (§3.11: "a sane hard cap of your choice").
+/// 16 keeps large machines well utilized while bounding thread churn per
+/// depth iteration; the effective count is also capped by the root move
+/// count and by the machine's available parallelism (§3.11).
+const MAX_WORKERS: usize = 16;
 
 pub fn info() -> EngineInfo {
     EngineInfo {
         id: "qwen4",
         name: "Qwen4",
         author: "Qwen4",
-        version: "0.1.1",
+        version: "0.2.0",
         description_key: "engine.qwen4.desc",
     }
 }
 
 /// Immutable configuration only — the engine keeps no state across
 /// `search()` calls (a fresh instance is created per game anyway).
-pub struct Qwen4Engine {}
+pub struct Qwen4Engine {
+    /// Requested worker count: the machine's available parallelism in
+    /// `create()` (tests force other values). The effective count per
+    /// search is `worker_count(self.max_workers, root_moves)`.
+    max_workers: usize,
+}
 
 pub fn create() -> Qwen4Engine {
-    Qwen4Engine {}
+    Qwen4Engine {
+        max_workers: std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1),
+    }
 }
 
 impl ChessEngine for Qwen4Engine {
@@ -85,18 +117,12 @@ impl ChessEngine for Qwen4Engine {
         // `req.purpose` and `req.seed` are intentionally unused: every
         // caller gets the same honest ranking (§3.6/§3.7), and the search
         // is deterministic without randomness.
-        let mut st = SearchState {
-            ctx,
-            nodes: 0,
-            aborted: false,
-        };
-
         let root_moves = board.legal_moves();
         if root_moves.is_empty() {
             // Mate / stalemate / drawn terminal: empty ranking, depth 0.
             return Some(SearchOutput {
                 depth: 0,
-                nodes: st.nodes,
+                nodes: 0,
                 ranked: Vec::new(),
             });
         }
@@ -126,7 +152,7 @@ impl ChessEngine for Qwen4Engine {
             };
             return Some(SearchOutput {
                 depth: 0,
-                nodes: st.nodes,
+                nodes: 0,
                 ranked: vec![Candidate {
                     rank: 1,
                     score: scored,
@@ -142,7 +168,7 @@ impl ChessEngine for Qwen4Engine {
             // so the output contract still holds (never `None` unaborted).
             let mut ranked: Vec<Candidate> = Vec::with_capacity(root_moves.len());
             for m in &root_moves {
-                if st.tick() {
+                if ctx.tick() {
                     return None; // aborted via ctx (§3.5)
                 }
                 let mut child = board.clone();
@@ -164,59 +190,99 @@ impl ChessEngine for Qwen4Engine {
             rank_candidates(&mut ranked, board.turn());
             return Some(SearchOutput {
                 depth: 0,
-                nodes: st.nodes,
+                nodes: 0,
                 ranked,
             });
         }
 
         // Iterative deepening. `prev_order` carries the previous iteration's
         // ranking to the front of the next root move list (best-first PV).
+        // `poll` is the shared abort state handed to every worker (§3.11):
+        // the same deadline/cancel pair `ctx.tick()` watches, checked on
+        // shared atomics at every node.
+        let poll = AbortPoll {
+            deadline: ctx.deadline,
+            cancel: ctx.cancel,
+        };
+        let mut total_nodes: u64 = 0;
         let mut prev_order: Vec<String> = Vec::new();
         let mut last_completed: Option<(u32, Vec<Candidate>)> = None;
 
         for depth in 1..=req.max_depth {
+            // Coordinator-level abort poll (§3.5); the workers carry the
+            // per-node polling while they search.
+            if ctx.tick() {
+                break;
+            }
             let mut moves = root_moves.clone();
             order_root_moves(&mut moves, &prev_order);
 
+            // Deterministic parallel split (§3.11): balanced contiguous
+            // chunks of the canonical move list, one worker per chunk —
+            // or inline on this thread when there is only one worker (a
+            // single-core machine must still search, single-threaded, with
+            // identical results).
+            let workers = worker_count(self.max_workers, moves.len());
+            let chunks = split_chunks(&moves, workers);
+            let mut outcomes: Vec<ChunkOutcome> = Vec::with_capacity(workers);
+            if workers == 1 {
+                outcomes.push(search_chunk(board, chunks[0], depth, &poll));
+            } else {
+                // `poll_ref` is a shared reference (Copy), so each scoped
+                // closure captures its own copy instead of moving `poll`.
+                let poll_ref = &poll;
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for &chunk in &chunks {
+                        handles.push(scope.spawn(move || {
+                            search_chunk(board, chunk, depth, poll_ref)
+                        }));
+                    }
+                    for h in handles {
+                        // A panicked worker is an engine fault (§3.9): the
+                        // panic propagates to the caller, never swallowed.
+                        outcomes.push(h.join().expect("qwen4 worker panicked"));
+                    }
+                });
+            }
+            total_nodes += outcomes.iter().map(|o| o.nodes).sum::<u64>();
+            if outcomes.iter().any(|o| o.aborted) {
+                // Mid-iteration abort (deadline or cancellation): the
+                // iteration is incomplete, keep the last completed depth.
+                break;
+            }
+
+            // Merge: chunks are contiguous slices of `moves` in order, so
+            // the flattened results follow the canonical order. Every root
+            // move was searched with a full window, so its score and PV are
+            // exact and independent of which worker ran it (§3.11); the
+            // stable rank sort then yields the identical ranking — and the
+            // identical node sum — for any worker count (§3.6).
+            let results: Vec<&(String, i32, Vec<String>)> = outcomes
+                .iter()
+                .flat_map(|o| o.results.iter())
+                .collect();
+            debug_assert_eq!(results.len(), moves.len());
             let mut iter_ranked: Vec<Candidate> = Vec::with_capacity(moves.len());
-            for m in &moves {
-                let mut child = board.clone();
-                let played = child.play_trusted(m);
-                debug_assert!(played, "legal move must play");
-                if !played {
-                    // Unreachable invariant (see the single-move path);
-                    // degrade exactly like a deadline abort: keep the last
-                    // completed depth (None if there is none).
-                    st.aborted = true;
-                    break;
-                }
-                // Full window per root move: exact score for every candidate.
-                // negamax returns the score from the *child's* perspective,
-                // so negate it to get the root side's view of the move.
-                let (child_score, child_pv) = st.negamax(&child, depth - 1, 1, -INF, INF);
-                if st.aborted {
-                    break; // mid-iteration abort: keep the last completed depth
-                }
-                let score = -child_score;
+            for (m, (uci, score, child_pv)) in moves.iter().zip(results) {
+                debug_assert_eq!(uci, &m.uci);
                 let mut pv = Vec::with_capacity(child_pv.len() + 1);
                 pv.push(m.uci.clone());
-                pv.extend(child_pv);
+                pv.extend(child_pv.iter().cloned());
                 iter_ranked.push(Candidate {
                     rank: 0,
-                    score: to_public_score(score, board.turn()),
+                    score: to_public_score(*score, board.turn()),
                     depth,
                     move_uci: m.uci.clone(),
                     pv,
                 });
             }
-            if st.aborted {
-                break;
-            }
 
-            // Depth completed: assign ranks, report progress, remember it.
+            // Depth completed: assign ranks, report progress (coordinator
+            // only, §3.11), remember it.
             rank_candidates(&mut iter_ranked, board.turn());
-            if let Some(progress) = st.ctx.progress {
-                progress(depth, &iter_ranked, st.nodes);
+            if let Some(progress) = ctx.progress {
+                progress(depth, &iter_ranked, total_nodes);
             }
             prev_order = iter_ranked.iter().map(|c| c.move_uci.clone()).collect();
             last_completed = Some((depth, iter_ranked));
@@ -227,7 +293,7 @@ impl ChessEngine for Qwen4Engine {
             // and we fall back to the last completed one (§3.4/§3.5).
             Some((depth, ranked)) => Some(SearchOutput {
                 depth,
-                nodes: st.nodes,
+                nodes: total_nodes,
                 ranked,
             }),
             // Aborted before any depth completed (e.g. a 1 ms budget).
@@ -236,20 +302,37 @@ impl ChessEngine for Qwen4Engine {
     }
 }
 
-/// Mutable state of a single `search()` call; never persists across calls.
-struct SearchState<'a, 'b> {
-    ctx: &'a mut SearchContext<'b>,
+/// Shared abort state for one `search()` call (§3.11): every worker polls
+/// the same deadline/cancel pair the coordinating thread's `ctx.tick()`
+/// watches — on shared atomics, at every visited node, i.e. at least as
+/// often as a single-threaded search would.
+struct AbortPoll<'a> {
+    deadline: Instant,
+    cancel: &'a AtomicBool,
+}
+
+impl AbortPoll<'_> {
+    fn tick(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed) || Instant::now() >= self.deadline
+    }
+}
+
+/// Mutable state of one worker chunk (or of the inline single-worker
+/// search). Created inside the worker and dropped when the chunk ends —
+/// nothing mutable survives the `search()` call (§3.11 lifecycle).
+struct Searcher<'s, 'a> {
+    poll: &'s AbortPoll<'a>,
     nodes: u64,
     aborted: bool,
 }
 
-impl<'a, 'b> SearchState<'a, 'b> {
-    /// Poll the hard abort contract (§3.5); remembers the first `true`.
+impl<'s, 'a> Searcher<'s, 'a> {
+    /// Poll the hard abort contract (§3.5/§3.11); remembers the first `true`.
     fn tick(&mut self) -> bool {
         if self.aborted {
             return true;
         }
-        let stop = self.ctx.tick();
+        let stop = self.poll.tick();
         self.aborted = stop;
         stop
     }
@@ -407,6 +490,87 @@ impl<'a, 'b> SearchState<'a, 'b> {
             -white
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Parallel root search (§3.11): deterministic chunk split, per-worker state,
+// merged ranking. Written from the spec only — the merge invariant is that
+// every root move carries a full-window exact score, so the outcome cannot
+// depend on which worker computed it or when it finished.
+// ---------------------------------------------------------------------------
+
+/// Result of one worker chunk: per-move outcomes in chunk order
+/// (root move UCI, root-side score, child PV), the worker's node count,
+/// and whether it aborted.
+struct ChunkOutcome {
+    results: Vec<(String, i32, Vec<String>)>,
+    nodes: u64,
+    aborted: bool,
+}
+
+/// Search one contiguous chunk of root moves at `depth`. Every move gets
+/// a full alpha-beta window, so its score and PV are exact and independent
+/// of the chunking or of the worker that runs it.
+fn search_chunk(
+    board: &Board,
+    moves: &[Move],
+    depth: u32,
+    poll: &AbortPoll<'_>,
+) -> ChunkOutcome {
+    let mut s = Searcher {
+        poll,
+        nodes: 0,
+        aborted: false,
+    };
+    let mut results = Vec::with_capacity(moves.len());
+    for m in moves {
+        let mut child = board.clone();
+        let played = child.play_trusted(m);
+        debug_assert!(played, "legal move must play");
+        if !played {
+            // Unreachable invariant (move came from `legal_moves()`);
+            // abort-safe sentinel, exactly like the deadline-abort path.
+            s.aborted = true;
+            break;
+        }
+        // negamax returns the score from the *child's* perspective, so
+        // negate it to get the root side's view of the move.
+        let (child_score, child_pv) = s.negamax(&child, depth - 1, 1, -INF, INF);
+        if s.aborted {
+            break;
+        }
+        results.push((m.uci.clone(), -child_score, child_pv));
+    }
+    ChunkOutcome {
+        results,
+        nodes: s.nodes,
+        aborted: s.aborted,
+    }
+}
+
+/// Effective worker count (§3.11): the requested cores, never more than
+/// the root move count, never more than `MAX_WORKERS`; at least one while
+/// there is work (a degenerate request still searches, single-threaded).
+fn worker_count(requested: usize, root_moves: usize) -> usize {
+    requested.max(1).min(root_moves).min(MAX_WORKERS)
+}
+
+/// Balanced contiguous split of the canonical root move list: the first
+/// `rem` chunks carry one extra move, so every worker gets at least one.
+/// Deterministic — the same input always yields the same split, and the
+/// split cannot influence scores (full windows per root move).
+fn split_chunks<'a>(moves: &'a [Move], workers: usize) -> Vec<&'a [Move]> {
+    debug_assert!(workers >= 1 && workers <= moves.len());
+    let base = moves.len() / workers;
+    let rem = moves.len() % workers;
+    let mut chunks = Vec::with_capacity(workers);
+    let mut start = 0;
+    for i in 0..workers {
+        let len = base + usize::from(i < rem);
+        chunks.push(&moves[start..start + len]);
+        start += len;
+    }
+    chunks
 }
 
 // ---------------------------------------------------------------------------
@@ -946,6 +1110,88 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "the engine ignored its deadline"
         );
+    }
+
+    /// Run with a forced worker count (test-only knob; `create()` uses the
+    /// machine's available parallelism).
+    fn run_with_workers(
+        board: &Board,
+        max_depth: u32,
+        time_ms: u64,
+        workers: usize,
+    ) -> SearchOutput {
+        let req = SearchRequest {
+            engine_id: "qwen4",
+            fen: board.to_fen(),
+            request_id: 1,
+            purpose: SearchPurpose::Analysis,
+            multipv: 1,
+            max_depth,
+            time_ms,
+            seed: 7,
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut ctx = SearchContext::new(
+            Instant::now() + Duration::from_millis(time_ms.max(1)),
+            &cancel,
+        );
+        Qwen4Engine { max_workers: workers }
+            .search(board, &req, &mut ctx)
+            .expect("search must complete")
+    }
+
+    #[test]
+    fn ranking_is_identical_for_any_worker_count() {
+        // §3.6/§3.11: 1..N threads must give identical rankings at every
+        // completed depth — same order, same scores, same PVs — and the
+        // same aggregated node count. The budget is fixed generously so
+        // no depth aborts (time-based aborts are the only permitted
+        // cross-run variation, §3.11).
+        let board = Board::startpos();
+        let base = run_with_workers(&board, 3, 60_000, 1);
+        assert_eq!(base.depth, 3);
+        for workers in [2usize, 3, 5, 8, 16] {
+            let other = run_with_workers(&board, 3, 60_000, workers);
+            assert_eq!(
+                base.depth, other.depth,
+                "depth differs with {workers} workers"
+            );
+            assert_eq!(
+                base.nodes, other.nodes,
+                "node counts differ with {workers} workers"
+            );
+            assert_eq!(base.ranked.len(), other.ranked.len());
+            for (x, y) in base.ranked.iter().zip(&other.ranked) {
+                assert_eq!(x.rank, y.rank);
+                assert_eq!(x.move_uci, y.move_uci);
+                assert_eq!(x.score.white_value(), y.score.white_value());
+                assert_eq!(x.pv, y.pv);
+            }
+        }
+    }
+
+    #[test]
+    fn worker_count_is_capped_sensibly() {
+        // §3.11: never more workers than root moves, never more than the
+        // hard cap, never fewer than one while there is work.
+        assert_eq!(worker_count(24, 20), 16); // hard cap binds first
+        assert_eq!(worker_count(24, 5), 5); // root-move cap binds
+        assert_eq!(worker_count(100, 3), 3);
+        assert_eq!(worker_count(1, 20), 1); // single core: single-threaded
+        assert_eq!(worker_count(0, 20), 1); // degenerate request still searches
+    }
+
+    #[test]
+    fn capped_parallel_search_on_a_few_moves() {
+        // White Kh8 with exactly three king moves; 16 workers requested,
+        // so the effective count is capped to the root move count (3).
+        // The ranking must stay complete and legal (§3.1/§3.9).
+        let fen = "7K/8/3k4/8/8/8/8/8 w - - 0 1";
+        let board = Board::from_fen(fen).unwrap();
+        assert_eq!(board.legal_moves().len(), 3);
+        let out = run_with_workers(&board, 3, 5_000, 16);
+        assert_eq!(out.ranked.len(), 3);
+        assert_ranking_valid(&board, &out);
     }
 
     #[test]
