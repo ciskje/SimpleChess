@@ -114,6 +114,10 @@ version + `Verified:` evidence and are deleted at each release
       search/eval bug, not the book (material is equal on every book
       line). Send back to the Qwen4 author; integrator must not edit
       `qwen4.rs`
+      (2026-12-11 live evidence, match Ember vs Qwen4 game 1, Argon
+      depth-4 per-ply loss: `8...Qd6` −553cp, `10...e5` instead of
+      recapturing on d6 −585cp, `12...Kd8` instead of `Kxf8` −743cp —
+      same Caro-Kann family, Qwen4 loses queen then bishop)
 - [ ] `build`: M5 final manual checks only — GUI click-through on a
       desktop session (board/menus/match panel), airplane-mode run
       (network physically off; selfcheck+match), first real Windows
