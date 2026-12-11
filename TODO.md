@@ -12,6 +12,18 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint right column mirrors the egui panel disposition
+      (owner report: column looks empty) — pinned header (title,
+      turn, score, analysis-engine selector) + charts, scrollable
+      sections (opening/material, coach, thinking, moves, match
+      controls incl. speed presets and color labels, standings,
+      FEN field, engines list); match/FEN controls move from the
+      bottom rows into the panel; opponent selector back to
+      menu-only like egui — done: Verified: `cargo test --release`
+      152 passed 0 warnings; release screenshots in VsEngine mode
+      (full panel: header/Material/Moves/FEN/Engines) and during a
+      feedback-port match (pinned charts + opening/thinking in the
+      scroll area) (2026-12-11)
 - [x] `ui`: Slint command bar layout (owner request) — difficulty
       back to menu-only (remove the level radios from the bar; the
       Game ▸ Difficulty submenu stays), mode (and player color)

@@ -179,6 +179,7 @@ struct UiState {
     match_games: u32,
     match_depth: u32,
     match_time_ms: u64,
+    match_delay_ms: u64,
     match_budget_time: bool,
     match_records: Vec<GameRecord>,
     match_running: bool,
@@ -355,6 +356,7 @@ impl UiState {
             match_games: 2,
             match_depth: 2,
             match_time_ms: 1000,
+            match_delay_ms: 0,
             match_budget_time: false,
             match_records: Vec::new(),
             match_running: false,
@@ -2000,7 +2002,7 @@ impl UiState {
             budget,
             max_plies: 200,
             seed,
-            delay_ms: 0,
+            delay_ms: self.match_delay_ms,
             pause: pause.clone(),
             eval_engine,
         };
@@ -2635,10 +2637,25 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_match_budget_kind_index(if state.match_budget_time { 1 } else { 0 });
     ui.set_match_budget_value_index(budget_value_index(state));
 
-    let mut panel = String::new();
-    if let Some(key) = analysis::opening_key(&state.history) {
-        panel.push_str(&format!("{}: {}\n", state.tr("app.opening_book", &[]), state.tr(key, &[])));
-    }
+    // Side-panel sections (egui disposition): pinned score above,
+    // scrollable opening/material/coach/thinking/history/match/
+    // FEN/engines sections below.
+    let score_text = state.candidates.first().map(|best| {
+        format!(
+            "{} · {} {}",
+            best.score.format(),
+            state.tr("app.depth_label", &[]),
+            state.search_depth
+        )
+    });
+    ui.set_show_score(score_text.is_some());
+    ui.set_score_text(score_text.unwrap_or_default().into());
+    ui.set_opening_text(
+        analysis::opening_key(&state.history)
+            .map(|key| state.tr(key, &[]))
+            .unwrap_or_default()
+            .into(),
+    );
     let mat = analysis::material_info(&state.board);
     let caps = |v: &[PieceKind]| -> String {
         v.iter().map(|k| k.letter().to_string()).collect::<Vec<_>>().join("")
@@ -2648,17 +2665,19 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     } else {
         format!(" · {}/{}", caps(&mat.captured_by_white), caps(&mat.captured_by_black))
     };
-    panel.push_str(&format!(
-        "{}: {:+.1}{}\n",
-        state.tr("app.material", &[]),
-        mat.diff_cp as f64 / 100.0,
-        caps_text
-    ));
-    if let Some(msg) = &state.coach_message {
-        panel.push_str(&format!("{}\n{}\n", state.tr("view.coach", &[]), msg));
-    }
+    ui.set_material_text(
+        format!(
+            "{}: {:+.1}{}",
+            state.tr("app.material", &[]),
+            mat.diff_cp as f64 / 100.0,
+            caps_text
+        )
+        .into(),
+    );
+    ui.set_show_coach(state.coach_message.is_some());
+    ui.set_coach_text(state.coach_message.clone().unwrap_or_default().into());
+    let mut thinking = String::new();
     if let Some(eid) = state.thinking_engine {
-        panel.push_str(&format!("{}\n", state.tr("app.thinking", &[])));
         let depth_text = if state.search_depth == 0 && state.thinking_max_depth > 0 {
             format!("<={}", state.thinking_max_depth)
         } else if state.thinking_max_depth > 0 {
@@ -2669,9 +2688,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             "…".to_string()
         };
         if state.book_active {
-            panel.push_str(&format!("{} · {}\n", engine_name_of(eid), depth_text));
+            thinking.push_str(&format!("{} · {}\n", engine_name_of(eid), depth_text));
         } else {
-            panel.push_str(&format!(
+            thinking.push_str(&format!(
                 "{} · {} {}\n",
                 engine_name_of(eid),
                 state.tr("app.depth_label", &[]),
@@ -2682,7 +2701,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             .thinking_started
             .map(|t| t.elapsed().as_secs_f64())
             .unwrap_or(0.0);
-        panel.push_str(&format!(
+        thinking.push_str(&format!(
             "{}: {} · {}: {:.1}s\n",
             state.tr("app.nodes", &[]),
             state.thinking_nodes,
@@ -2697,29 +2716,21 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                 .find(|m| m.uci == best.move_uci)
                 .map(|m| state.board.san_of(&m))
                 .unwrap_or_else(|| best.move_uci.clone());
-            panel.push_str(&format!(
+            thinking.push_str(&format!(
                 "{}: {} {}\n",
                 state.tr("app.best_so_far", &[]),
                 san,
                 best.score.format()
             ));
-            panel.push_str(&format!("pv: {}\n", best.pv.join(" ")));
+            thinking.push_str(&format!("pv: {}\n", best.pv.join(" ")));
         }
     }
-    if state.mode == Mode::EngineMatch {
-        panel.push_str(&format!("{}\n", state.tr("app.match_progress", &[])));
-        if state.match_total > 0 {
-            panel.push_str(&format!("{}: {}/{}\n", state.tr("app.match_progress", &[]), state.match_current, state.match_total));
-        }
-        for s in match_mod::standings(&state.match_records) {
-            let pts = fmt_half(s.points_x2 as f64 / 2.0);
-            panel.push_str(&format!("{}: {pts} ({}W {}D {}L)\n", s.engine_id, s.wins, s.draws, s.losses));
-        }
-    }
-    panel.push_str(&format!("{}\n", state.tr("app.history", &[])));
-    if state.san_history.is_empty() {
-        panel.push_str(&format!("{}\n", state.tr("app.none", &[])));
+    ui.set_show_thinking(state.thinking_engine.is_some());
+    ui.set_thinking_text(thinking.into());
+    let history_text = if state.san_history.is_empty() {
+        state.tr("app.none", &[])
     } else {
+        let mut out = String::new();
         let start_black = AppBoard::from_fen(&state.game_start_fen)
             .map(|b| b.turn() == PieceColor::Black)
             .unwrap_or(false);
@@ -2728,21 +2739,101 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             let is_white = (i % 2 == 0) == !start_black;
             let move_no = state.game_start_fullmove + ((i + start_black as usize) / 2) as u32;
             if is_white || i == 0 {
-                panel.push_str(&format!("{}. {}", move_no, state.san_history[i]));
+                out.push_str(&format!("{}. {}", move_no, state.san_history[i]));
             } else {
-                panel.push_str(&state.san_history[i]);
+                out.push_str(&state.san_history[i]);
             }
-            panel.push_str(if i + 1 < state.san_history.len() { "  " } else { "\n" });
+            out.push_str(if i + 1 < state.san_history.len() { "  " } else { "\n" });
             i += 1;
         }
-    }
-    panel.push_str(&format!(
-        "\n{}\n{}: {}\n",
-        state.tr("app.language", &[]),
-        state.tr("app.theme", &[]),
-        state.tr(crate::app::theme_l10n_key(&state.settings.theme), &[])
-    ));
-    ui.set_panel_text(panel.into());
+        out
+    };
+    ui.set_history_text(history_text.into());
+    let in_match = state.mode == Mode::EngineMatch;
+    ui.set_match_progress_text(
+        if in_match && state.match_total > 0 {
+            state
+                .tr(
+                    "app.match_progress",
+                    &[&state.match_current.to_string(), &state.match_total.to_string()],
+                )
+                .into()
+        } else {
+            "".into()
+        },
+    );
+    let colors_text = if in_match && state.match_total > 0 {
+        let white_line = format!(
+            "{}: {}",
+            state.color_name(PieceColor::White),
+            engine_name_of(state.match_white_id)
+        );
+        let black_line = format!(
+            "{}: {}",
+            state.color_name(PieceColor::Black),
+            engine_name_of(state.match_black_id)
+        );
+        if state.settings.flipped {
+            format!("{white_line}\n{black_line}")
+        } else {
+            format!("{black_line}\n{white_line}")
+        }
+    } else {
+        String::new()
+    };
+    ui.set_match_colors_text(colors_text.into());
+    let standings_text = if in_match {
+        match_mod::standings(&state.match_records)
+            .iter()
+            .map(|s| {
+                let pts = fmt_half(s.points_x2 as f64 / 2.0);
+                format!(
+                    "{}: {pts} ({}W {}D {}L)",
+                    engine_name_of(s.engine_id),
+                    s.wins,
+                    s.draws,
+                    s.losses
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        String::new()
+    };
+    ui.set_standings_text(standings_text.into());
+    let mark = |active: bool, label: String| {
+        if active {
+            format!("✓ {label}")
+        } else {
+            label
+        }
+    };
+    ui.set_speed_instant_label(
+        mark(state.match_delay_ms == 0, state.tr("app.speed_instant", &[])).into(),
+    );
+    ui.set_speed_watch_label(
+        mark(state.match_delay_ms == 500, state.tr("app.speed_watch", &[])).into(),
+    );
+    ui.set_speed_calm_label(
+        mark(state.match_delay_ms == 1500, state.tr("app.speed_calm", &[])).into(),
+    );
+    ui.set_play_enabled(!state.match_running || state.match_paused);
+    ui.set_pause_enabled(state.match_running && !state.match_paused);
+    ui.set_stop_enabled(state.match_running);
+    ui.set_board_flipped(state.settings.flipped);
+    let engines_text = engines::all_engines()
+        .iter()
+        .map(|info| {
+            format!(
+                "{} {} — {}",
+                info.name,
+                info.version,
+                state.tr(info.description_key, &[])
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    ui.set_engines_text(engines_text.into());
 }
 
 fn mode_index(m: Mode) -> i32 {
@@ -2889,6 +2980,14 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_help_about_label(state.tr("help.about", &[]).into());
     ui.set_help_log_label(state.tr("help.show_log", &[]).into());
     ui.set_promotion_cancel_label(state.tr("dialog.close", &[]).into());
+    ui.set_coach_heading_label(state.tr("view.coach", &[]).into());
+    ui.set_thinking_label(state.tr("app.thinking", &[]).into());
+    ui.set_history_label(state.tr("app.history", &[]).into());
+    ui.set_games_label(state.tr("app.games", &[]).into());
+    ui.set_budget_label(state.tr("app.budget", &[]).into());
+    ui.set_standings_label(state.tr("app.standings", &[]).into());
+    ui.set_fen_label(state.tr("app.fen_label", &[]).into());
+    ui.set_engines_heading_label(state.tr("app.engines", &[]).into());
     refresh_budget_values(ui, state);
 }
 
@@ -3446,6 +3545,15 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             st.borrow_mut().cancel_promotion();
             refresh(&ui, &st.borrow());
         }
+    });
+
+    let st = state.clone();
+    ui.on_speed_changed(move |idx| {
+        st.borrow_mut().match_delay_ms = match idx {
+            1 => 500,
+            2 => 1500,
+            _ => 0,
+        };
     });
 
     let timer = slint::Timer::default();

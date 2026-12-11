@@ -7,6 +7,20 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint right column now mirrors the egui panel disposition
+  (owner report: the column looked empty): pinned header
+  (SimpleChess title, turn line, pinned score, analysis-engine
+  selector) and match charts above a scroll area carrying
+  opening/material, coach, live thinking, Moves history, the full
+  Engine-vs-engine section (progress, current color assignment,
+  pair selectors following the board orientation, games/budget
+  presets, Instant/Watch/Calm speed with real runner delay,
+  transport with egui enable rules, standings with localized
+  engine names), the Position (FEN) field + Load, and the Engines
+  list. Match/FEN controls moved out of the bottom rows into the
+  panel; the opponent-engine combo left the command bar (Game
+  menu only, like egui). Verified: 152 tests, gate OK, release
+  screenshots in VsEngine and during a feedback-port match.
 - Slint command bar: difficulty is menu-only again (Game ▸
   Difficulty submenu); the mode and player-color radio groups are
   now horizontal in a single row like egui (owner request).

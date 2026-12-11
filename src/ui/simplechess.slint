@@ -30,7 +30,34 @@ export component AppWindow inherits Window {
     height: 820px;
     in property <[SquareData]> squares;
     in property <string> status;
-    in property <string> panel-text;
+    in property <string> score-text;
+    in property <bool> show-score;
+    in property <string> opening-text;
+    in property <string> material-text;
+    in property <string> coach-heading-label;
+    in property <string> coach-text;
+    in property <bool> show-coach;
+    in property <string> thinking-label;
+    in property <string> thinking-text;
+    in property <bool> show-thinking;
+    in property <string> history-label;
+    in property <string> history-text;
+    in property <string> match-progress-text;
+    in property <string> match-colors-text;
+    in property <string> games-label;
+    in property <string> budget-label;
+    in property <string> speed-instant-label;
+    in property <string> speed-watch-label;
+    in property <string> speed-calm-label;
+    in property <string> standings-label;
+    in property <string> standings-text;
+    in property <string> fen-label;
+    in property <string> engines-heading-label;
+    in property <string> engines-text;
+    in property <bool> play-enabled;
+    in property <bool> pause-enabled;
+    in property <bool> stop-enabled;
+    in property <bool> board-flipped;
     in property <string> top-label;
     in property <string> bottom-label;
     in property <length> eval-white-h;
@@ -139,6 +166,7 @@ export component AppWindow inherits Window {
     callback f1-pressed();
     callback promotion-picked(int);
     callback promotion-cancelled();
+    callback speed-changed(int);
     focus-fen => {
         fen-edit.focus();
     }
@@ -420,34 +448,6 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            if root.mode == 0: HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.opponent-label;
-                    vertical-alignment: center;
-                }
-                ComboBox {
-                    model: root.engines;
-                    current-index <=> root.opponent-index;
-                    selected => {
-                        root.opponent-changed(self.current-index);
-                    }
-                }
-            }
-            if root.mode == 0 || root.mode == 2: HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.analysis-label;
-                    vertical-alignment: center;
-                }
-                ComboBox {
-                    model: root.engines;
-                    current-index <=> root.analysis-index;
-                    selected => {
-                        root.analysis-changed(self.current-index);
-                    }
-                }
-            }
             Text {
                 text: root.language-label;
                 vertical-alignment: center;
@@ -568,6 +568,36 @@ export component AppWindow inherits Window {
             }
             VerticalLayout {
                 spacing: 8px;
+                // Pinned header (egui disposition): title, turn,
+                // score, analysis-engine selector, then charts.
+                Text {
+                    text: "SimpleChess";
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.status;
+                    wrap: word-wrap;
+                }
+                if root.show-score: Text {
+                    text: root.score-text;
+                    font-weight: 600;
+                    font-size: 15px;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.analysis-label;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        model: root.engines;
+                        current-index <=> root.analysis-index;
+                        selected => {
+                            root.analysis-changed(self.current-index);
+                        }
+                    }
+                }
                 if root.show-charts: VerticalLayout {
                     spacing: 4px;
                     Text {
@@ -624,89 +654,254 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 6px;
                     spacing: 8px;
-                    Text {
-                        text: root.panel-text;
+                    if root.opening-text != "": Text {
+                        text: root.opening-text;
                         wrap: word-wrap;
                         font-size: 14px;
                     }
+                    Text {
+                        text: root.material-text;
+                        wrap: word-wrap;
+                        font-size: 14px;
+                    }
+                    if root.show-coach: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.coach-heading-label;
+                            font-weight: 600;
+                            font-size: 15px;
+                        }
+                        Text {
+                            text: root.coach-text;
+                            wrap: word-wrap;
+                            font-size: 14px;
+                        }
+                    }
+                    if root.show-thinking: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.thinking-label;
+                            font-weight: 600;
+                            font-size: 15px;
+                        }
+                        Text {
+                            text: root.thinking-text;
+                            wrap: word-wrap;
+                            font-size: 14px;
+                        }
+                    }
+                    Text {
+                        text: root.history-label;
+                        font-weight: 600;
+                        font-size: 15px;
+                    }
+                    Text {
+                        text: root.history-text;
+                        wrap: word-wrap;
+                        font-size: 14px;
+                    }
+                    if root.mode == 1: VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.mode-labels[1];
+                            font-weight: 600;
+                            font-size: 15px;
+                        }
+                        if root.match-progress-text != "": Text {
+                            text: root.match-progress-text;
+                            wrap: word-wrap;
+                            font-size: 14px;
+                        }
+                        if root.match-colors-text != "": Text {
+                            text: root.match-colors-text;
+                            wrap: word-wrap;
+                            font-weight: 600;
+                            font-size: 16px;
+                        }
+                        if root.board-flipped: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.color-labels[0];
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                model: root.engines;
+                                current-index <=> root.match-white-index;
+                                selected => {
+                                    root.match-white-changed(self.current-index);
+                                }
+                            }
+                        }
+                        if root.board-flipped: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.color-labels[1];
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                model: root.engines;
+                                current-index <=> root.match-black-index;
+                                selected => {
+                                    root.match-black-changed(self.current-index);
+                                }
+                            }
+                        }
+                        if !root.board-flipped: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.color-labels[1];
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                model: root.engines;
+                                current-index <=> root.match-black-index;
+                                selected => {
+                                    root.match-black-changed(self.current-index);
+                                }
+                            }
+                        }
+                        if !root.board-flipped: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.color-labels[0];
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                model: root.engines;
+                                current-index <=> root.match-white-index;
+                                selected => {
+                                    root.match-white-changed(self.current-index);
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.games-label;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                model: root.match-games-options;
+                                current-index <=> root.match-games-index;
+                                selected => {
+                                    root.match-games-changed(self.current-index);
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.budget-label;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                model: root.match-budget-kind-options;
+                                current-index <=> root.match-budget-kind-index;
+                                selected => {
+                                    root.match-budget-kind-changed(self.current-index);
+                                }
+                            }
+                            ComboBox {
+                                model: root.match-budget-value-options;
+                                current-index <=> root.match-budget-value-index;
+                                selected => {
+                                    root.match-budget-value-changed(self.current-index);
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: root.speed-instant-label;
+                                clicked => {
+                                    root.speed-changed(0);
+                                }
+                            }
+                            Button {
+                                text: root.speed-watch-label;
+                                clicked => {
+                                    root.speed-changed(1);
+                                }
+                            }
+                            Button {
+                                text: root.speed-calm-label;
+                                clicked => {
+                                    root.speed-changed(2);
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: root.match-play-label;
+                                primary: true;
+                                enabled: root.play-enabled;
+                                clicked => {
+                                    root.match-play();
+                                }
+                            }
+                            Button {
+                                text: root.match-pause-label;
+                                enabled: root.pause-enabled;
+                                clicked => {
+                                    root.match-pause();
+                                }
+                            }
+                            Button {
+                                text: root.match-stop-label;
+                                enabled: root.stop-enabled;
+                                clicked => {
+                                    root.match-stop();
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.standings-label;
+                            font-weight: 600;
+                            font-size: 15px;
+                        }
+                        Text {
+                            text: root.standings-text;
+                            wrap: word-wrap;
+                            font-size: 14px;
+                        }
+                    }
+                    Text {
+                        text: root.fen-label;
+                        font-weight: 600;
+                        font-size: 15px;
+                    }
+                    fen-edit := LineEdit {
+                        text <=> root.fen-text;
+                        edited => {
+                            root.fen-edited(self.text);
+                        }
+                        accepted => {
+                            root.fen-submit();
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button {
+                            text: root.load-label;
+                            clicked => {
+                                root.fen-submit();
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.engines-heading-label;
+                        font-weight: 600;
+                        font-size: 15px;
+                    }
+                    Text {
+                        text: root.engines-text;
+                        wrap: word-wrap;
+                        font-size: 13px;
+                    }
                 }
             }
-            }
-        }
-        if root.mode == 1: HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            ComboBox {
-                model: root.engines;
-                current-index <=> root.match-white-index;
-                selected => {
-                    root.match-white-changed(self.current-index);
-                }
-            }
-            ComboBox {
-                model: root.engines;
-                current-index <=> root.match-black-index;
-                selected => {
-                    root.match-black-changed(self.current-index);
-                }
-            }
-            ComboBox {
-                model: root.match-games-options;
-                current-index <=> root.match-games-index;
-                selected => {
-                    root.match-games-changed(self.current-index);
-                }
-            }
-            ComboBox {
-                model: root.match-budget-kind-options;
-                current-index <=> root.match-budget-kind-index;
-                selected => {
-                    root.match-budget-kind-changed(self.current-index);
-                }
-            }
-            ComboBox {
-                model: root.match-budget-value-options;
-                current-index <=> root.match-budget-value-index;
-                selected => {
-                    root.match-budget-value-changed(self.current-index);
-                }
-            }
-            Button {
-                text: root.match-play-label;
-                primary: true;
-                clicked => {
-                    root.match-play();
-                }
-            }
-            Button {
-                text: root.match-pause-label;
-                clicked => {
-                    root.match-pause();
-                }
-            }
-            Button {
-                text: root.match-stop-label;
-                clicked => {
-                    root.match-stop();
-                }
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            fen-edit := LineEdit {
-                text <=> root.fen-text;
-                edited => {
-                    root.fen-edited(self.text);
-                }
-                accepted => {
-                    root.fen-submit();
-                }
-            }
-            Button {
-                text: root.load-label;
-                clicked => {
-                    root.fen-submit();
-                }
             }
         }
     }
