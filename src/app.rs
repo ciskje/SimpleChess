@@ -1369,6 +1369,20 @@ impl App {
         }
     }
 
+    /// (White engine name, Black engine name) for the current match game,
+    /// shown prominently in the match panel. `None` outside match mode or
+    /// before any match has started.
+    fn match_color_labels(&self) -> Option<(String, String)> {
+        if self.mode == Mode::EngineMatch && self.match_total > 0 {
+            Some((
+                engine_name(self.match_white_id),
+                engine_name(self.match_black_id),
+            ))
+        } else {
+            None
+        }
+    }
+
     fn poll_events(&mut self) {
         loop {
             match self.engine_rx.try_recv() {
@@ -3431,16 +3445,29 @@ impl eframe::App for App {
                         let cur = self.match_current.to_string();
                         let tot = self.match_total.to_string();
                         ui.label(self.tr("app.match_progress", &[&cur, &tot]));
-                        // Who has White in the current game (the engines
-                        // swap colors every game; the selectors below pick
-                        // the pair, not the per-game assignment).
-                        ui.label(format!(
-                            "{}: {} · {}: {}",
-                            self.tr("app.white", &[]),
-                            engine_name(self.match_white_id),
-                            self.tr("app.black", &[]),
-                            engine_name(self.match_black_id)
-                        ));
+                        // Who has White/Black in the current game (the
+                        // engines swap colors every game; the selectors
+                        // below pick the pair, not the per-game assignment).
+                        if let Some((white_name, black_name)) = self.match_color_labels() {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}: {}",
+                                    self.tr("app.white", &[]),
+                                    white_name
+                                ))
+                                .strong()
+                                .size(16.0),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}: {}",
+                                    self.tr("app.black", &[]),
+                                    black_name
+                                ))
+                                .strong()
+                                .size(16.0),
+                            );
+                        }
                     }
                     ui.horizontal(|ui| {
                         ui.label(self.tr("app.white", &[]));
@@ -4174,6 +4201,38 @@ mod tests {
             (app.match_white_id, app.match_black_id),
             ("random", "ember"),
             "game 2 must swap colors between the engines"
+        );
+    }
+
+    #[test]
+    fn match_color_labels_follow_game_assignment() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        assert_eq!(app.match_color_labels(), None, "no match started yet");
+        app.match_counter = 3;
+        app.match_total = 4;
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 0,
+            white: "ember",
+            black: "random",
+            fen: Board::startpos().to_fen(),
+        });
+        assert_eq!(
+            app.match_color_labels(),
+            Some(("Ember".to_string(), "Random".to_string()))
+        );
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 1,
+            white: "random",
+            black: "ember",
+            fen: Board::startpos().to_fen(),
+        });
+        assert_eq!(
+            app.match_color_labels(),
+            Some(("Random".to_string(), "Ember".to_string())),
+            "labels must follow the swapped assignment"
         );
     }
 
