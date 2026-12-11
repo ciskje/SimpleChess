@@ -73,6 +73,11 @@ Release notes on GitHub mirror these sections in English.
   painter, fed by pure `match::score_series`. Verified: `cargo test
   --release` 91 passed with 0 warnings, gate OK; GUI visual check pending
   owner relaunch.
+- Release artifact on macOS is now a `.dmg`: `packaging/make_dist.sh`
+  stages a `SimpleChess.app` bundle (Info.plist versions from
+  `src/version.rs`) inside a compressed disk image; tarball fallback on
+  other platforms. Verified: dmg checksum valid, mounts read-only,
+  bundled binary `--selfcheck` passed, gate OK.
 - Version stamped **0.3.0.0** (was 0.2.0.0): M4 study aids (coach move
   classification with explanatory dialogs, hanging pieces, opening
   names, material/captures panel) plus the M5 polish pass and the

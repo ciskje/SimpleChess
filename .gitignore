@@ -5,6 +5,7 @@ target/
 # Build outputs (regenerable)
 dist/
 *.tar.gz
+*.dmg
 *.zip
 
 # Local settings / OS junk

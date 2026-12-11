@@ -20,6 +20,12 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `build`: macOS `dist/` artifact is now a `.dmg` —
+      `packaging/make_dist.sh` stages a `SimpleChess.app` bundle (binary +
+      Info.plist with versions from `src/version.rs`) and packs a
+      compressed UDZO image; tarball fallback on other platforms —
+      Verified: dmg checksum valid, mounts read-only with the bundle,
+      bundled binary `--selfcheck` passed, gate OK (2026-12-11)
 - [x] `ui`: cumulative score chart in the match panel under the
       standings — one line per engine over game numbers (origin before
       game 1, dots per game, legend with final totals), hand-drawn with

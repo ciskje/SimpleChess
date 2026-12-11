@@ -257,8 +257,10 @@ MandelF lockstep semantics, single environment:
 
 - Tag format: `simplechess-vX.Y.Z.B` (e.g. `simplechess-v0.1.0.0`).
 - Artifact: built only for the local platform into `dist/`, named
-  `SimpleChess-<X.Y.Z.B>-<platform>.tar.gz` (e.g.
-  `SimpleChess-0.1.0.0-macos-arm64.tar.gz`) by `packaging/` script.
+  `SimpleChess-<X.Y.Z.B>-<platform>.dmg` on macOS (a compressed disk
+  image containing `SimpleChess.app`, bundle built by the `packaging/`
+  script from `src/version.rs`) and `.tar.gz` elsewhere (e.g.
+  `SimpleChess-0.1.0.0-macos-arm64.dmg`).
 - Every version bump is published (tag + GitHub release with artifact
   and **English** release notes) **when a release is requested**; keep
   the last 2 releases. Ordinary builds never bump, tag, or publish.

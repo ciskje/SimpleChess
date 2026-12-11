@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build the release binary and pack dist/SimpleChess-<FULL>-<platform>.tar.gz.
+# Build the release binary and pack the dist artifact:
+#   macOS   -> dist/SimpleChess-<FULL>-<platform>.dmg containing SimpleChess.app
+#   elsewhere -> dist/SimpleChess-<FULL>-<platform>.tar.gz (bare binary)
 # Local platform only (AGENTS.md §Tags & releases). No version bump here:
 # the version comes from src/version.rs (single source).
 set -euo pipefail
@@ -14,6 +16,7 @@ if [ -z "$VERSION" ]; then
     echo "error: cannot read FULL from src/version.rs" >&2
     exit 1
 fi
+VERSION_XYZ="$(printf '%s' "$VERSION" | cut -d. -f1-3)"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$OS" in
@@ -35,7 +38,52 @@ if [ ! -f "$BIN" ]; then
 fi
 
 mkdir -p dist
-OUT="dist/SimpleChess-${VERSION}-${PLATFORM}.tar.gz"
-tar -czf "$OUT" -C "$(dirname "$BIN")" "$(basename "$BIN")"
-echo "wrote $OUT"
-tar -tzf "$OUT"
+
+if [ "$OS" = "macos" ]; then
+    # Stage a minimal .app bundle (binary + Info.plist), then wrap it in
+    # a compressed disk image. Unsigned local build: fine for own use;
+    # downloaded copies may need the usual Gatekeeper right-click Open.
+    STAGE="$(mktemp -d)"
+    trap 'rm -rf "$STAGE"' EXIT
+    APP="$STAGE/SimpleChess.app"
+    mkdir -p "$APP/Contents/MacOS"
+    cp "$BIN" "$APP/Contents/MacOS/simplechess"
+    chmod +x "$APP/Contents/MacOS/simplechess"
+    cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>simplechess</string>
+    <key>CFBundleIdentifier</key>
+    <string>org.elenafrancesco.simplechess</string>
+    <key>CFBundleName</key>
+    <string>SimpleChess</string>
+    <key>CFBundleDisplayName</key>
+    <string>SimpleChess</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$VERSION_XYZ</string>
+    <key>CFBundleVersion</key>
+    <string>$VERSION</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+EOF
+    OUT="dist/SimpleChess-${VERSION}-${PLATFORM}.dmg"
+    rm -f "$OUT" "dist/SimpleChess-${VERSION}-${PLATFORM}.tar.gz"
+    hdiutil create -volname "SimpleChess" -srcfolder "$STAGE" -ov -format UDZO "$OUT"
+    echo "wrote $OUT"
+    hdiutil verify "$OUT" > /dev/null && echo "dmg verified"
+    hdiutil imageinfo "$OUT" | sed -n 's/^Format Description: //p'
+else
+    OUT="dist/SimpleChess-${VERSION}-${PLATFORM}.tar.gz"
+    tar -czf "$OUT" -C "$(dirname "$BIN")" "$(basename "$BIN")"
+    echo "wrote $OUT"
+    tar -tzf "$OUT"
+fi
