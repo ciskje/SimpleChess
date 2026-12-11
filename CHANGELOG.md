@@ -7,6 +7,12 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.6.0.0 in development
 
+- Command-bar selectors (mode, difficulty, player color) now use
+  egui's native round radio buttons (circle + dot) instead of square
+  text buttons with a ✓ prefix. Menus keep the ✓ checkmark pattern
+  (house rule). Verified: `cargo test --release` 123 passed with
+  0 warnings, gate OK, GUI smoke.
+
 - Language selection moved from the command bar into the menu: the
   label + autonym buttons are gone from the bar; View > Language
   (radio, persisted, live) is the only picker, in both the egui menu

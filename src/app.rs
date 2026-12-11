@@ -3670,30 +3670,30 @@ impl eframe::App for App {
                     (Mode::Analysis, "app.mode_analysis"),
                     (Mode::TwoPlayers, "app.mode_two"),
                 ];
-                for (mode, key) in modes {
-                    let mark = if self.mode == mode { "✓ " } else { "" };
-                    if ui.button(format!("{mark}{}", self.tr(key, &[]))).clicked() {
-                        self.set_mode(mode);
+                let mut mode = self.mode;
+                for (m, key) in modes {
+                    if ui.radio_value(&mut mode, m, self.tr(key, &[])).changed() {
+                        self.set_mode(m);
                     }
                 }
                 if self.mode == Mode::VsEngine {
                     ui.separator();
                     ui.label(self.tr("app.difficulty", &[]));
+                    let mut level = self.settings.level;
                     for lvl in 1..=5u8 {
                         let key = format!("app.level{lvl}");
-                        let mark = if self.settings.level == lvl { "✓ " } else { "" };
-                        if ui.button(format!("{mark}{}", self.tr(&key, &[]))).clicked() {
+                        if ui.radio_value(&mut level, lvl, self.tr(&key, &[])).changed() {
                             self.settings.level = lvl;
                             self.save_settings();
                         }
                     }
                     ui.separator();
+                    let mut player_color = self.player_color;
                     for (color, key) in [
                         (Color::White, "app.white"),
                         (Color::Black, "app.black"),
                     ] {
-                        let mark = if self.player_color == color { "✓ " } else { "" };
-                        if ui.button(format!("{mark}{}", self.tr(key, &[]))).clicked() {
+                        if ui.radio_value(&mut player_color, color, self.tr(key, &[])).changed() {
                             self.player_color = color;
                             self.settings.player_color =
                                 if color == Color::White { "white" } else { "black" }.into();

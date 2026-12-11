@@ -12,6 +12,13 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: round radio indicators in the command bar — mode,
+      difficulty and player-color selectors were square text buttons
+      with a ✓ prefix (widget choice mirroring the menus); switched to
+      egui native `radio_value` (circle + dot). Menus keep the ✓
+      pattern (AGENTS.md standing decision) — done: Verified:
+      `cargo test --release` 123 passed 0 warnings, gate OK, GUI
+      smoke (2026-12-11)
 - [x] `menus`: move language selection into the menu only — removed
       the language label + autonym buttons from the command bar (View ▸
       Language radio already exists in both the egui menu bar and the
