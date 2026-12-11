@@ -7,6 +7,15 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint board green arrows and numeric score in match (owner
+  request): the egui `arrow_move` semantics (Hint move, else last
+  played move in EngineMatch, gated by Visual hints) drawn as a
+  green shaft+head over the board with flipped-aware geometry;
+  the pinned score line now falls back to `match_eval` in match
+  mode so the numeric evaluation is always visible next to the
+  charts. Verified: alt-target test-instance screenshots (Hint
+  arrow Cg1→f3 under flip; `+1.22 · Depth 1` pinned during a
+  match).
 - Recovered single-core Qwen4 engine registered alongside the
   multi-core one (owner request): the v0.1.1 implementation from
   git commit `3577c75` returns as `src/engines/qwen4sc.rs` with

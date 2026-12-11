@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint board green arrows + numeric score in match
+      (owner request) — Hint/last-match-move arrow like egui
+      (`arrow_move` gating), pinned score line falls back to
+      `match_eval` in EngineMatch mode — done: Verified: alt-
+      target test-instance screenshots show the green Hint arrow
+      (Cg1→f3, flipped geometry) and the pinned `+1.22 · Depth 1`
+      numeric score during a match (2026-12-12). Applies from
+      the next launch
 - [x] `engines`: recover the single-core Qwen4 0.1.1 alongside the
       multi-core 0.2.0 (owner request) — new registry id `qwen4sc`
       from commit `3577c75`, mechanically adapted to current APIs

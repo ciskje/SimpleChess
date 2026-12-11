@@ -137,6 +137,8 @@ export component AppWindow inherits Window {
     in property <int> score-chart-max: 1;
     in property <string> eval-chart-top-label;
     in property <string> eval-chart-bottom-label;
+    in property <string> board-arrow;
+    in property <string> board-arrow-head;
     in property <bool> show-promotion;
     in property <[PromotionOption]> promotion-options;
     in property <string> promotion-cancel-label;
@@ -552,6 +554,23 @@ export component AppWindow inherits Window {
                                 y: 6px;
                             }
                         }
+                    }
+                    Path {
+                        width: 100%;
+                        height: 100%;
+                        viewbox-width: 512;
+                        viewbox-height: 512;
+                        stroke-width: 5px;
+                        stroke: #28b450c8;
+                        commands: root.board-arrow;
+                    }
+                    Path {
+                        width: 100%;
+                        height: 100%;
+                        viewbox-width: 512;
+                        viewbox-height: 512;
+                        fill: #28b450c8;
+                        commands: root.board-arrow-head;
                     }
                     TouchArea {
                         width: parent.width;

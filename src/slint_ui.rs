@@ -1508,6 +1508,25 @@ impl UiState {
         }
     }
 
+    /// Arrow to draw on the board (egui parity): the Hint move
+    /// when present; during engine-vs-engine matches the last
+    /// played move. Gated by the Visual hints toggle.
+    fn arrow_move(&self) -> Option<(AppSquare, AppSquare)> {
+        if !self.settings.show_hints {
+            return None;
+        }
+        if let Some(uci) = &self.hint_move {
+            if let Some(m) = self.board.legal_moves().into_iter().find(|m| &m.uci == uci) {
+                return Some((m.from, m.to));
+            }
+        }
+        if self.mode == Mode::EngineMatch {
+            self.last_move
+        } else {
+            None
+        }
+    }
+
     fn pinned_score_series(&self) -> Option<match_mod::ScoreSeries> {
         if self.mode != Mode::EngineMatch || self.match_total == 0 {
             return None;
@@ -2714,16 +2733,73 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     // Side-panel sections (egui disposition): pinned score above,
     // scrollable opening/material/coach/thinking/history/match/
     // FEN/engines sections below.
-    let score_text = state.candidates.first().map(|best| {
-        format!(
-            "{} · {} {}",
-            best.score.format(),
-            state.tr("app.depth_label", &[]),
-            state.search_depth
-        )
-    });
+    let score_text = state
+        .candidates
+        .first()
+        .map(|best| (best.score, state.search_depth))
+        .or_else(|| {
+            if state.mode == Mode::EngineMatch {
+                state.match_eval.map(|s| (s, state.search_depth))
+            } else {
+                None
+            }
+        })
+        .map(|(score, depth)| {
+            format!(
+                "{} · {} {}",
+                score.format(),
+                state.tr("app.depth_label", &[]),
+                depth
+            )
+        });
     ui.set_show_score(score_text.is_some());
     ui.set_score_text(score_text.unwrap_or_default().into());
+    // Green board arrow (Hint or last match move, egui geometry:
+    // 64px cells, tail/tip inset 0.18 cell, head 0.22 x 0.13 cell).
+    let (arrow_line, arrow_head) = match state.arrow_move() {
+        Some((from, to)) => {
+            let center = |sq: AppSquare| {
+                let col = if state.settings.flipped {
+                    7 - sq.file()
+                } else {
+                    sq.file()
+                };
+                let row = if state.settings.flipped {
+                    sq.rank()
+                } else {
+                    7 - sq.rank()
+                };
+                ((col as f32 + 0.5) * 64.0, (row as f32 + 0.5) * 64.0)
+            };
+            let (ax, ay) = center(from);
+            let (bx, by) = center(to);
+            let dx = bx - ax;
+            let dy = by - ay;
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            let (ux, uy) = (dx / len, dy / len);
+            let tip = (bx - ux * 64.0 * 0.18, by - uy * 64.0 * 0.18);
+            let tail = (ax + ux * 64.0 * 0.18, ay + uy * 64.0 * 0.18);
+            let perp = (-uy, ux);
+            let h1 = (
+                tip.0 - ux * 64.0 * 0.22 + perp.0 * 64.0 * 0.13,
+                tip.1 - uy * 64.0 * 0.22 + perp.1 * 64.0 * 0.13,
+            );
+            let h2 = (
+                tip.0 - ux * 64.0 * 0.22 - perp.0 * 64.0 * 0.13,
+                tip.1 - uy * 64.0 * 0.22 - perp.1 * 64.0 * 0.13,
+            );
+            (
+                format!("M {:.1} {:.1} L {:.1} {:.1}", tail.0, tail.1, tip.0, tip.1),
+                format!(
+                    "M {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} Z",
+                    tip.0, tip.1, h1.0, h1.1, h2.0, h2.1
+                ),
+            )
+        }
+        None => (String::new(), String::new()),
+    };
+    ui.set_board_arrow(arrow_line.into());
+    ui.set_board_arrow_head(arrow_head.into());
     ui.set_opening_text(
         analysis::opening_key(&state.history)
             .map(|key| state.tr(key, &[]))
