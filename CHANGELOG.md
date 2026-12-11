@@ -7,6 +7,16 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint score-chart fixes (owner reports): both series paths now
+  share one `viewbox` coordinate system (Slint otherwise scales
+  each path to its own bounding box, visibly offsetting the lines
+  at equal points); the Y axis scales to the current maximum
+  points with integer labels (0..max) instead of marking the
+  match total (8), and the eval chart line uses the same dynamic
+  `max_abs` scale as its +/0/- labels (recalculated from the
+  trace, egui parity). Verified: 152 tests (alt target dir, the
+  live instance left untouched); test-instance screenshot shows
+  the 0–1 axis before any finish with correct legend.
 - Slint match charts moved inside the panel ScrollView (owner
   report: pinned charts blocked the column scroll) — the whole
   right column now scrolls as one, charts included at the top

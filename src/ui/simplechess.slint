@@ -133,7 +133,8 @@ export component AppWindow inherits Window {
     in property <string> eval-chart-commands;
     in property <string> score-chart-legend-a;
     in property <string> score-chart-legend-b;
-    in property <string> score-chart-top-label;
+    in property <[string]> score-chart-y-labels;
+    in property <int> score-chart-max: 1;
     in property <string> eval-chart-top-label;
     in property <string> eval-chart-bottom-label;
     in property <bool> show-promotion;
@@ -641,23 +642,18 @@ export component AppWindow inherits Window {
                                 color: #e08a2e;
                                 font-size: 11px;
                             }
-                            Text {
+                            for label[i] in root.score-chart-y-labels: Text {
                                 x: 2px;
-                                y: 28px;
-                                text: root.score-chart-top-label;
-                                color: #9a9a9a;
-                                font-size: 10px;
-                            }
-                            Text {
-                                x: 2px;
-                                y: parent.height - 14px;
-                                text: "0";
+                                y: parent.height - 14px - (parent.height - 40px) * i / root.score-chart-max;
+                                text: label;
                                 color: #9a9a9a;
                                 font-size: 10px;
                             }
                             Path {
                                 width: 100%;
                                 height: 100%;
+                                viewbox-width: 328;
+                                viewbox-height: 104;
                                 stroke-width: 2px;
                                 stroke: #2e9e6b;
                                 commands: root.score-chart-a;
@@ -665,6 +661,8 @@ export component AppWindow inherits Window {
                             Path {
                                 width: 100%;
                                 height: 100%;
+                                viewbox-width: 328;
+                                viewbox-height: 104;
                                 stroke-width: 2px;
                                 stroke: #e08a2e;
                                 commands: root.score-chart-b;
@@ -710,6 +708,8 @@ export component AppWindow inherits Window {
                             Path {
                                 width: 100%;
                                 height: 100%;
+                                viewbox-width: 328;
+                                viewbox-height: 84;
                                 stroke-width: 2px;
                                 stroke: #2e9e6b;
                                 commands: root.eval-chart-commands;

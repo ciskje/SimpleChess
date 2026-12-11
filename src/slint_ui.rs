@@ -1526,9 +1526,16 @@ impl UiState {
         let Some(series) = self.pinned_score_series() else {
             return (String::new(), String::new());
         };
+        let max_pts = series
+            .points_a
+            .iter()
+            .chain(series.points_b.iter())
+            .cloned()
+            .fold(1.0f64, f64::max)
+            .ceil() as f32;
         (
-            score_commands(&series.points_a, self.match_total, 328.0, 104.0),
-            score_commands(&series.points_b, self.match_total, 328.0, 104.0),
+            score_commands(&series.points_a, self.match_total, max_pts, 328.0, 104.0),
+            score_commands(&series.points_b, self.match_total, max_pts, 328.0, 104.0),
         )
     }
 
@@ -2442,21 +2449,29 @@ fn square_bg(state: &UiState, sq: AppSquare) -> slint::Color {
 
 /// SVG path for the cumulative score chart: origin before game 1,
 /// one point per finished game, y scaled to the match total.
-fn score_commands(points: &[f64], total_games: u32, width: f32, height: f32) -> String {
+fn score_commands(
+    points: &[f64],
+    total_games: u32,
+    max_pts: f32,
+    width: f32,
+    height: f32,
+) -> String {
     if points.is_empty() {
         return String::new();
     }
     // Plot area leaves room for the y-axis labels (left) and the
     // legend (top), mirroring egui's draw_score_chart margins.
+    // Y scales to the current max points (egui), X to total games.
     let left = 30.0f32;
     let right = width - 6.0;
     let top = 26.0f32;
     let bottom = height - 14.0;
     let total = total_games.max(1) as f32;
+    let scale = max_pts.max(1.0);
     let mut out = format!("M {left:.1} {bottom:.1}");
     for (i, p) in points.iter().enumerate() {
         let x = left + ((i + 1) as f32 / total) * (right - left);
-        let y = bottom - (*p as f32 / total) * (bottom - top);
+        let y = bottom - (*p as f32 / scale) * (bottom - top);
         out.push_str(&format!(" L {x:.1} {y:.1}"));
     }
     out
@@ -2464,6 +2479,13 @@ fn score_commands(points: &[f64], total_games: u32, width: f32, height: f32) -> 
 
 /// SVG path for the per-ply eval trace (White perspective, clamped
 /// to ±1500 cp by the caller), zero line at vertical centre.
+/// Eval-chart axis scale (egui parity): trace max rounded up to
+/// the next 100, at least 100, capped at 1500. Shared by the line
+/// geometry and the +/0/- labels so they always agree.
+fn eval_chart_max(trace: &[i32]) -> i32 {
+    ((trace.iter().map(|v| v.abs()).max().unwrap_or(100).max(100) + 99) / 100 * 100).min(1500)
+}
+
 fn eval_commands(trace: &[i32], width: f32, height: f32) -> String {
     if trace.len() < 2 {
         return String::new();
@@ -2474,7 +2496,7 @@ fn eval_commands(trace: &[i32], width: f32, height: f32) -> String {
     let mut out = String::new();
     for (i, v) in trace.iter().enumerate() {
         let x = 40.0 + (i as f32 / (n - 1.0)) * (width - 46.0);
-        let y = mid - (*v as f32 / 1500.0) * (mid - pad);
+        let y = mid - (*v as f32 / eval_chart_max(trace) as f32) * (mid - pad);
         if i == 0 {
             out.push_str(&format!("M {x:.1} {y:.1}"));
         } else {
@@ -2613,12 +2635,21 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                 )
                 .into(),
             );
-            ui.set_score_chart_top_label(state.match_total.to_string().into());
+            let max_pts = series
+                .points_a
+                .iter()
+                .chain(series.points_b.iter())
+                .cloned()
+                .fold(1.0f64, f64::max)
+                .ceil() as i32;
+            ui.set_score_chart_max(max_pts);
+            ui.set_score_chart_y_labels(slint::ModelRc::new(slint::VecModel::from(
+                (0..=max_pts)
+                    .map(|v| slint::SharedString::from(v.to_string()))
+                    .collect::<Vec<_>>(),
+            )));
         }
-        let max_abs =
-            ((state.eval_trace.iter().map(|v| v.abs()).max().unwrap_or(100).max(100) + 99) / 100
-                * 100)
-                .min(1500);
+        let max_abs = eval_chart_max(&state.eval_trace);
         ui.set_eval_chart_top_label(format!("+{max_abs}").into());
         ui.set_eval_chart_bottom_label(format!("-{max_abs}").into());
     }
@@ -3659,8 +3690,8 @@ mod tests {
 
     #[test]
     fn chart_commands_shape() {
-        assert_eq!(score_commands(&[], 4, 328.0, 104.0), "");
-        let s = score_commands(&[1.0, 1.5], 4, 328.0, 104.0);
+        assert_eq!(score_commands(&[], 4, 1.0, 328.0, 104.0), "");
+        let s = score_commands(&[1.0, 1.5], 4, 2.0, 328.0, 104.0);
         assert!(s.starts_with("M "), "origin move: {s}");
         assert_eq!(s.matches(" L ").count(), 2, "one point per game: {s}");
         assert_eq!(eval_commands(&[100], 328.0, 84.0), "");

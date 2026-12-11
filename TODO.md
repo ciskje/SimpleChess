@@ -12,6 +12,18 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint score chart lines offset at equal points and
+      left axis marks total games (8) (owner report) — `Path`
+      elements auto-scale per-path bounding boxes; pin both to a
+      shared viewport and scale Y to current max points with
+      integer axis labels like egui; eval chart line scale follows
+      the same dynamic max_abs as its +/0/- labels (owner report:
+      static +200 label vs fixed line scale) — done: Verified:
+      `cargo test --release` (alt target dir) 152 passed; live
+      test-instance screenshot shows the axis at 0–1 before any
+      finish (not 8) with correct legend, and both score paths
+      now share one `viewbox` coordinate system so equal-point
+      segments coincide (2026-12-12)
 - [x] `ui`: Slint right column scrolls incompletely, charts stay
       pinned/blocked (owner report) — move the match charts inside
       the panel ScrollView so the whole column scrolls as one —
