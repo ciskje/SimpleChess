@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: move Play/Pause/Stop to the top command row (owner
+      request) — always visible instead of buried in the panel
+      scroll area during matches — done: Verified: test-instance
+      screenshots show Play/Pause/Stop at the top-right of the
+      command row in both states (idle: Play enabled,
+      Pause/Stop disabled; running match: inverted), and no
+      transport row left in the panel match section (2026-12-12).
+      Applies from the next launch
 - [x] `ui`: Slint eval chart trace does not start at centre (owner
       report) — prepend a zero origin point at the plot's left
       edge so the line always starts at =0 then follows values —

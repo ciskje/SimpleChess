@@ -434,6 +434,31 @@ export component AppWindow inherits Window {
                 text: root.status;
                 vertical-alignment: center;
             }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: root.match-play-label;
+                primary: true;
+                enabled: root.play-enabled;
+                clicked => {
+                    root.match-play();
+                }
+            }
+            Button {
+                text: root.match-pause-label;
+                enabled: root.pause-enabled;
+                clicked => {
+                    root.match-pause();
+                }
+            }
+            Button {
+                text: root.match-stop-label;
+                enabled: root.stop-enabled;
+                clicked => {
+                    root.match-stop();
+                }
+            }
         }
         HorizontalLayout {
             spacing: 8px;
@@ -931,31 +956,6 @@ export component AppWindow inherits Window {
                                 text: root.speed-calm-label;
                                 clicked => {
                                     root.speed-changed(2);
-                                }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Button {
-                                text: root.match-play-label;
-                                primary: true;
-                                enabled: root.play-enabled;
-                                clicked => {
-                                    root.match-play();
-                                }
-                            }
-                            Button {
-                                text: root.match-pause-label;
-                                enabled: root.pause-enabled;
-                                clicked => {
-                                    root.match-pause();
-                                }
-                            }
-                            Button {
-                                text: root.match-stop-label;
-                                enabled: root.stop-enabled;
-                                clicked => {
-                                    root.match-stop();
                                 }
                             }
                         }

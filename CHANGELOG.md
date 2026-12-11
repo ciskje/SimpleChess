@@ -7,6 +7,12 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint Play/Pause/Stop moved to the top command row (owner
+  request), always visible at the right end next to the status
+  text, with the egui enable rules (Play when idle/paused,
+  Pause/Stop while running); removed from the panel match
+  section. Verified: test-instance screenshots in idle and
+  running-match states show correct enabled states.
 - Slint eval chart trace now starts at the centre (owner
   report): the path is prepended with a zero origin point at the
   plot's left edge, so the line always begins at =0 on the zero
