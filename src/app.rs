@@ -52,6 +52,16 @@ struct AppError {
     action: ErrorAction,
 }
 
+/// Pre-move snapshot for the coach (M4): the mover's best score/move
+/// before the move, plus facts about the played move for the message.
+struct PendingCoach {
+    before: Score,
+    mover: Color,
+    best_san: String,
+    captured: Option<PieceKind>,
+    gives_check: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PendingKind {
     Analysis,
@@ -92,6 +102,9 @@ pub struct App {
     thinking_nodes: u64,
     thinking_max_depth: u32,
     thinking_started: Option<Instant>,
+    pending_coach: Option<PendingCoach>,
+    coach_message: Option<String>,
+    hanging: Vec<crate::analysis::HangingPiece>,
     engine_status: String,
     /// Set when the opponent engine faults (illegal output): the game
     /// is lost by forfeit and this message stays in the status text.
@@ -254,6 +267,9 @@ impl App {
             thinking_nodes: 0,
             thinking_max_depth: 0,
             thinking_started: None,
+            pending_coach: None,
+            coach_message: None,
+            hanging: Vec::new(),
             engine_status: String::new(),
             forfeited: None,
             match_games: 2,
@@ -411,10 +427,17 @@ impl App {
         s
     }
 
+    fn refresh_local_analysis(&mut self) {
+        self.hanging = crate::analysis::hanging_pieces(&self.board);
+    }
+
     fn reset_board(&mut self) {
         self.forfeited = None;
+        self.coach_message = None;
+        self.pending_coach = None;
         self.game_start_fen = Board::startpos().to_fen();
         self.board = Board::startpos();
+        self.refresh_local_analysis();
         self.fen_stack.clear();
         self.history.clear();
         self.san_history.clear();
@@ -473,6 +496,8 @@ impl App {
                 self.hint_move = None;
                 self.pending_promotion = None;
                 self.engine_status.clear();
+                self.coach_message = None;
+                self.refresh_local_analysis();
                 crate::log::add("loaded position from FEN");
                 self.after_position_change();
             }
@@ -731,6 +756,8 @@ impl App {
             self.history.len(),
             self.board.to_fen()
         ));
+        self.coach_message = None;
+        self.refresh_local_analysis();
         self.after_position_change();
         Ok(())
     }
@@ -825,6 +852,7 @@ impl App {
         self.analysis_pending = false;
         self.opponent_pending = false;
         self.hint_pending = false;
+        self.pending_coach = None;
         // Invalidate any in-flight match: its remaining events carry
         // the old match_id and must never land on a new/loaded board.
         self.match_counter += 1;
@@ -960,6 +988,7 @@ impl App {
         self.history.push(m.uci.clone());
         self.san_history.push(san);
         self.last_move = Some((m.from, m.to));
+        self.refresh_local_analysis();
         self.selected = None;
         self.targets.clear();
         self.pending_promotion = None;
@@ -982,8 +1011,33 @@ impl App {
         if !self.can_user_move() {
             return false;
         }
+        let captured_kind = m.captured;
+        let coach_before = if self.settings.coach_on {
+            self.candidates.first().map(|c| {
+                let best_san = self
+                    .board
+                    .legal_moves()
+                    .into_iter()
+                    .find(|lm| lm.uci == c.move_uci)
+                    .map(|lm| self.board.san_of(&lm))
+                    .unwrap_or_else(|| c.move_uci.clone());
+                (c.score, best_san)
+            })
+        } else {
+            None
+        };
+        let mover = self.board.turn();
         if !self.play_recorded(m, true) {
             return false;
+        }
+        if let Some((before, best_san)) = coach_before {
+            self.pending_coach = Some(PendingCoach {
+                before,
+                mover,
+                best_san,
+                captured: captured_kind,
+                gives_check: self.board.is_check(),
+            });
         }
         crate::log::add(&format!(
             "move {} fen={}",
@@ -996,6 +1050,44 @@ impl App {
         self.hint_pending = false;
         self.after_position_change();
         true
+    }
+
+    /// Compose the coach message from the pending pre-move snapshot
+    /// and the best score of the position after the move (PLAN §7.2).
+    fn finish_coach_from_candidates(&mut self, after_candidates: &[Candidate]) {
+        let Some(p) = self.pending_coach.take() else {
+            return;
+        };
+        let after = after_candidates.first().map(|c| c.score).or_else(|| {
+            if self.board.is_checkmate() {
+                Some(Score::Mate(if p.mover == Color::White { 1 } else { -1 }))
+            } else {
+                None
+            }
+        });
+        let Some(after) = after else { return };
+        let loss = crate::analysis::cp_loss(p.before, after, p.mover);
+        let class = crate::analysis::classify(loss);
+        let loss_text = if loss == 0 {
+            "0.00".to_string()
+        } else {
+            format!("-{:.2}", loss as f64 / 100.0)
+        };
+        let mut msg = match class {
+            crate::analysis::MoveClass::Best | crate::analysis::MoveClass::Good => {
+                self.tr(class.l10n_key(), &[])
+            }
+            _ => self.tr(class.l10n_key(), &[&loss_text, &p.best_san]),
+        };
+        if let Some(kind) = p.captured {
+            let piece_name = self.tr(piece_l10n_key(kind), &[]);
+            msg.push_str(&format!(" {}", self.tr("coach.capture", &[&piece_name])));
+        }
+        if p.gives_check {
+            msg.push_str(&format!(" {}", self.tr("coach.check_fact", &[])));
+        }
+        crate::log::add(&format!("coach loss={loss} class={class:?}: {msg}"));
+        self.coach_message = Some(msg);
     }
 
     fn try_move_uci(&mut self, uci: &str) -> bool {
@@ -1037,6 +1129,8 @@ impl App {
         self.candidates.clear();
         self.search_depth = 0;
         self.hint_move = None;
+        self.coach_message = None;
+        self.refresh_local_analysis();
         self.after_position_change();
     }
 
@@ -1268,6 +1362,8 @@ impl App {
                             .unwrap_or_default(),
                         self.board.to_fen(),
                     ));
+                    let after_cands = self.candidates.clone();
+                    self.finish_coach_from_candidates(&after_cands);
                     if self.mode == Mode::VsEngine {
                         self.apply_engine_uci(&chosen_uci);
                     }
@@ -1291,6 +1387,8 @@ impl App {
                             .map(|c| c.score.format())
                             .unwrap_or_default(),
                     ));
+                    let after_cands = self.candidates.clone();
+                    self.finish_coach_from_candidates(&after_cands);
                     if self.hint_pending {
                         self.hint_move =
                             self.candidates.first().map(|c| c.move_uci.clone());
@@ -1666,6 +1764,13 @@ impl App {
             None,
         ));
         let _ = view.append(&CheckMenuItem::with_id(
+            "view.coach",
+            self.tr("view.coach", &[]),
+            true,
+            self.settings.coach_on,
+            None,
+        ));
+        let _ = view.append(&CheckMenuItem::with_id(
             "view.visual_hints",
             self.tr("view.visual_hints", &[]),
             true,
@@ -1761,6 +1866,10 @@ impl App {
                 if self.settings.analysis_on {
                     self.after_position_change();
                 }
+            }
+            "view.coach" => {
+                self.settings.coach_on = !self.settings.coach_on;
+                self.save_settings();
             }
             "view.visual_hints" => {
                 self.settings.show_hints = !self.settings.show_hints;
@@ -1927,7 +2036,7 @@ impl App {
             .map(|m| format!("\"{}\"", esc(&m.uci)))
             .collect();
         format!(
-            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}}},\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
+            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -1970,6 +2079,15 @@ impl App {
             self.thinking_nodes,
             self.thinking_max_depth,
             self.thinking_started.is_some(),
+            self.coach_message
+                .as_ref()
+                .map(|m| format!("\"{}\"", esc(m)))
+                .unwrap_or_else(|| "null".into()),
+            self.hanging
+                .iter()
+                .map(|h| format!("\"{}\"", h.square.to_uci()))
+                .collect::<Vec<_>>()
+                .join(","),
             esc(&self.engine_status),
             self.settings.level,
             esc(&self.settings.language),
@@ -2551,6 +2669,17 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+fn piece_l10n_key(kind: PieceKind) -> &'static str {
+    match kind {
+        PieceKind::Pawn => "piece.pawn",
+        PieceKind::Knight => "piece.knight",
+        PieceKind::Bishop => "piece.bishop",
+        PieceKind::Rook => "piece.rook",
+        PieceKind::Queen => "piece.queen",
+        PieceKind::King => "piece.queen",
+    }
+}
+
 /// Compact node count for the thinking panel: 999, 12.3k, 2.5M.
 fn format_nodes(n: u64) -> String {
     if n < 1_000 {
@@ -2853,6 +2982,11 @@ impl eframe::App for App {
                             self.after_position_change();
                         }
                     }
+                    let mut coach_on = self.settings.coach_on;
+                    if ui.checkbox(&mut coach_on, self.tr("view.coach", &[])).changed() {
+                        self.settings.coach_on = coach_on;
+                        self.save_settings();
+                    }
                     let mut show_hints = self.settings.show_hints;
                     if ui.checkbox(&mut show_hints, self.tr("view.visual_hints", &[])).changed() {
                         self.settings.show_hints = show_hints;
@@ -3072,6 +3206,27 @@ impl eframe::App for App {
                         d
                     ));
                 }
+                if let Some(key) = crate::analysis::opening_key(&self.history) {
+                    ui.label(self.tr(key, &[]));
+                }
+                {
+                    let mat = crate::analysis::material_info(&self.board);
+                    let w_caps: String =
+                        mat.captured_by_white.iter().map(|k| k.letter()).collect();
+                    let b_caps: String =
+                        mat.captured_by_black.iter().map(|k| k.letter()).collect();
+                    let caps_text = if w_caps.is_empty() && b_caps.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {w_caps}/{b_caps}")
+                    };
+                    ui.label(format!(
+                        "{}: {:+.1}{}",
+                        self.tr("app.material", &[]),
+                        mat.diff_cp as f64 / 100.0,
+                        caps_text
+                    ));
+                }
                 ui.separator();
                 ui.heading(self.tr("app.best_moves", &[]));
                 let clickable = self.can_user_move();
@@ -3091,6 +3246,35 @@ impl eframe::App for App {
                 }
                 if let Some(first) = self.candidates.first() {
                     ui.label(format!("line: {}", first.pv.join(" ")));
+                }
+
+                if let Some(msg) = &self.coach_message {
+                    ui.separator();
+                    ui.heading(self.tr("view.coach", &[]));
+                    ui.label(msg.clone());
+                }
+
+                ui.separator();
+                ui.heading(self.tr("app.hanging", &[]));
+                if self.hanging.is_empty() {
+                    ui.label(self.tr("app.none", &[]));
+                } else {
+                    let clickable = self.can_user_move();
+                    for h in self.hanging.clone() {
+                        let label = format!(
+                            "{} {} — {}",
+                            h.kind.letter(),
+                            h.square.to_uci(),
+                            h.attacker.letter()
+                        );
+                        if ui
+                            .add_enabled(clickable, egui::Button::new(label))
+                            .clicked()
+                        {
+                            self.selected = Some(h.square);
+                            self.targets = self.board.legal_from(h.square);
+                        }
+                    }
                 }
 
                 // Live engine thinking: who is searching, how deep, how
@@ -3471,6 +3655,15 @@ impl eframe::App for App {
                             );
                             painter.text(center, Align2::CENTER_CENTER, &letter, font, fg);
                         }
+                    }
+                    if self.settings.show_hints
+                        && self.hanging.iter().any(|h| h.square == sq)
+                    {
+                        painter.circle_filled(
+                            Pos2::new(rect.max.x - cell * 0.16, rect.min.y + cell * 0.16),
+                            cell * 0.09,
+                            Color32::from_rgb(220, 40, 40),
+                        );
                     }
                     let small = FontId::proportional(cell * 0.22);
                     let coord_color = if dark { LIGHT } else { DARK };

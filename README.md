@@ -107,4 +107,4 @@ and budget in the headers).
   versioning, tests, feedback loop)
 - `TODO.md` / `CHANGELOG.md` / `QUESTIONS.md` — change tracking
 
-Current version: `0.2.0.0` (in development). See `src/version.rs`.
+Current version: `0.3.0.0` (in development). See `src/version.rs`.

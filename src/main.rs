@@ -1,6 +1,7 @@
 //! SimpleChess entry point: GUI window or headless CLI
 //! (`--selfcheck` / `--diag` / `--match` / `--console` / `--port`).
 
+mod analysis;
 mod app;
 mod board;
 mod engine;

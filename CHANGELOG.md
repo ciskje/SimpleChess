@@ -5,8 +5,13 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.2.0.0 in development
+## Unreleased — v0.3.0.0 in development
 
+- Version stamped **0.3.0.0** (was 0.2.0.0): M4 study aids (coach move
+  classification with explanatory dialogs, hanging pieces, opening
+  names, material/captures panel) plus the M5 polish pass and the
+  whole-repo audit fixes. First git tag `simplechess-v0.3.0.0` and
+  `dist/` artifact cut at this stamp.
 - Version stamped **0.2.0.0** (was 0.1.0.0): the accumulated playable
   function set — board, Ember/Qwen4 engines, vs-engine and
   engine-vs-engine play, native menus, feedback port, error dialogs.
@@ -35,7 +40,7 @@ Release notes on GitHub mirror these sections in English.
   macOS, egui fallback elsewhere; working shortcuts, FEN load,
   About/Log/PGN dialogs), CLI
   `--selfcheck`/`--diag`/`--match`, release gate `tools/check_release.py`.
-  Verified: `cargo test --release` 60 passed with 0 warnings,
+  Verified: `cargo test --release` 65 passed with 0 warnings,
   `--selfcheck` passed, gate ALL CHECKS OK; `--diag` depth 3 —
   ember startpos 2877 nodes/6 ms, kiwipete 24129/90 ms; qwen4 startpos
   3523/6 ms, kiwipete 31713/124 ms; `--match ember qwen4 --games 2
@@ -56,4 +61,5 @@ Release notes on GitHub mirror these sections in English.
   from-scratch implementation by Qwen4 per `QWEN4_SPEC.md`, whose
   isolation rule forbids reading any other engine's implementation.
   Default match pair is Ember vs Random until delivery.
-- No release yet. First release will stamp `simplechess-v0.2.0.0`.
+- No GitHub release yet (local tag + `dist/` artifact only). First
+  release will stamp `simplechess-v0.3.0.0`.
