@@ -20,6 +20,11 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `build`: `dist/` keeps only the last 2 artifacts —
+      `make_dist.sh` prunes older `SimpleChess-*` after each packaging
+      run (git tags unaffected; only `simplechess-v0.3.0.0` exists) —
+      Verified: packaging run pruned the 0.3.0.0 tarball, leaving
+      0.4.0.5 + 0.4.0.4 dmg (2026-12-11)
 - [x] `build`: version B now updates on every compilation — `build.rs`
       increments `build-counter.txt` and generates `BUILD`/`FULL`
       (0.4.0.N) at build time; `version.rs` keeps only X.Y.Z/DISPLAY

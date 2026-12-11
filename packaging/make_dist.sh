@@ -97,3 +97,14 @@ else
     echo "wrote $OUT"
     tar -tzf "$OUT"
 fi
+
+# Keep only the last 2 artifact versions in dist/ (owner rule): newest
+# first by mtime, delete the rest.
+count=0
+for f in $(ls -t dist/SimpleChess-* 2>/dev/null); do
+    count=$((count + 1))
+    if [ "$count" -gt 2 ]; then
+        rm -f "$f"
+        echo "pruned $f (keeping last 2 artifacts)"
+    fi
+done

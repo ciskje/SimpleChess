@@ -85,6 +85,8 @@ Release notes on GitHub mirror these sections in English.
   artifact name/plist stamp use X.Y.Z + counter. Verified: consecutive
   launches show `0.4.0.1` → `0.4.0.2` (+1 each), `cargo test --release`
   92 passed with 0 warnings, gate OK.
+- `dist/` keeps only the last 2 artifacts: `packaging/make_dist.sh`
+  prunes older `SimpleChess-*` files after each run.
 - Version stamped **0.3.0.0** (was 0.2.0.0): M4 study aids (coach move
   classification with explanatory dialogs, hanging pieces, opening
   names, material/captures panel) plus the M5 polish pass and the
