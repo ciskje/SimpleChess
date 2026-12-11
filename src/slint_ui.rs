@@ -257,6 +257,21 @@ fn fmt_half(v: f64) -> String {
     }
 }
 
+fn load_window_icon() -> slint::Image {
+    let decoded = image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .ok()
+        .map(|img| img.to_rgba8());
+    match decoded {
+        Some(rgba) => {
+            let (w, h) = (rgba.width(), rgba.height());
+            let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+            buffer.make_mut_bytes().copy_from_slice(rgba.as_raw());
+            slint::Image::from_rgba8(buffer)
+        }
+        None => slint::Image::default(),
+    }
+}
+
 fn load_piece_images() -> HashMap<(Color, Role), slint::Image> {
     let mut map = HashMap::new();
     for (color, kind) in pieces::ALL {
@@ -2431,12 +2446,17 @@ fn score_commands(points: &[f64], total_games: u32, width: f32, height: f32) -> 
     if points.is_empty() {
         return String::new();
     }
-    let pad = 6.0f32;
+    // Plot area leaves room for the y-axis labels (left) and the
+    // legend (top), mirroring egui's draw_score_chart margins.
+    let left = 30.0f32;
+    let right = width - 6.0;
+    let top = 26.0f32;
+    let bottom = height - 14.0;
     let total = total_games.max(1) as f32;
-    let mut out = format!("M {pad:.1} {:.1}", height - pad);
+    let mut out = format!("M {left:.1} {bottom:.1}");
     for (i, p) in points.iter().enumerate() {
-        let x = pad + ((i + 1) as f32 / total) * (width - 2.0 * pad);
-        let y = (height - pad) - (*p as f32 / total) * (height - 2.0 * pad);
+        let x = left + ((i + 1) as f32 / total) * (right - left);
+        let y = bottom - (*p as f32 / total) * (bottom - top);
         out.push_str(&format!(" L {x:.1} {y:.1}"));
     }
     out
@@ -2453,7 +2473,7 @@ fn eval_commands(trace: &[i32], width: f32, height: f32) -> String {
     let n = trace.len() as f32;
     let mut out = String::new();
     for (i, v) in trace.iter().enumerate() {
-        let x = pad + (i as f32 / (n - 1.0)) * (width - 2.0 * pad);
+        let x = 40.0 + (i as f32 / (n - 1.0)) * (width - 46.0);
         let y = mid - (*v as f32 / 1500.0) * (mid - pad);
         if i == 0 {
             out.push_str(&format!("M {x:.1} {y:.1}"));
@@ -2575,6 +2595,32 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         ui.set_score_chart_a(a_cmd.into());
         ui.set_score_chart_b(b_cmd.into());
         ui.set_eval_chart_commands(state.eval_chart_commands().into());
+        if let Some(series) = state.pinned_score_series() {
+            let fin = |v: &[f64]| v.last().copied().unwrap_or(0.0);
+            ui.set_score_chart_legend_a(
+                format!(
+                    "{} {}",
+                    engine_name_of(series.engine_a),
+                    fmt_half(fin(&series.points_a))
+                )
+                .into(),
+            );
+            ui.set_score_chart_legend_b(
+                format!(
+                    "{} {}",
+                    engine_name_of(series.engine_b),
+                    fmt_half(fin(&series.points_b))
+                )
+                .into(),
+            );
+            ui.set_score_chart_top_label(state.match_total.to_string().into());
+        }
+        let max_abs =
+            ((state.eval_trace.iter().map(|v| v.abs()).max().unwrap_or(100).max(100) + 99) / 100
+                * 100)
+                .min(1500);
+        ui.set_eval_chart_top_label(format!("+{max_abs}").into());
+        ui.set_eval_chart_bottom_label(format!("-{max_abs}").into());
     }
     // Promotion picker options, rebuilt only when the pending
     // promotion changes (same mid-press rebuild hazard as squares).
@@ -3087,6 +3133,13 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let log_win = TextWindow::new()?;
     let export_win = TextWindow::new()?;
     let gamefiles_win = GameFilesWindow::new()?;
+    let win_icon = load_window_icon();
+    ui.set_win_icon(win_icon.clone());
+    error_win.set_win_icon(win_icon.clone());
+    about_win.set_win_icon(win_icon.clone());
+    log_win.set_win_icon(win_icon.clone());
+    export_win.set_win_icon(win_icon.clone());
+    gamefiles_win.set_win_icon(win_icon);
     let mut state = UiState::new();
     state.main_win = ui.as_weak();
     state.error_win = error_win.as_weak();

@@ -20,14 +20,20 @@ export struct PromotionOption {
 
 export component AppWindow inherits Window {
     in property <string> win-title: "SimpleChess";
+    in property <image> win-icon;
     in property <string> win-theme: "system";
     changed win-theme => {
         Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
     }
     background: Palette.background;
+    icon: root.win-icon;
     title: root.win-title;
-    width: 1240px;
-    height: 820px;
+    preferred-width: 1240px;
+    preferred-height: 820px;
+    min-width: 900px;
+    min-height: 640px;
+    max-width: 10000px;
+    max-height: 10000px;
     in property <[SquareData]> squares;
     in property <string> status;
     in property <string> score-text;
@@ -125,6 +131,11 @@ export component AppWindow inherits Window {
     in property <string> score-chart-a;
     in property <string> score-chart-b;
     in property <string> eval-chart-commands;
+    in property <string> score-chart-legend-a;
+    in property <string> score-chart-legend-b;
+    in property <string> score-chart-top-label;
+    in property <string> eval-chart-top-label;
+    in property <string> eval-chart-bottom-label;
     in property <bool> show-promotion;
     in property <[PromotionOption]> promotion-options;
     in property <string> promotion-cancel-label;
@@ -450,55 +461,37 @@ export component AppWindow inherits Window {
             }
         }
         HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            vertical-stretch: 0;
-            height: 38px;
-            Text {
-                text: root.language-label;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.languages;
-                current-index <=> root.language-index;
-                selected => {
-                    root.language-changed(self.current-index);
-                }
-            }
-            Text {
-                text: root.theme-label;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.themes;
-                current-index <=> root.theme-index;
-                selected => {
-                    root.theme-changed(self.current-index);
-                }
-            }
-        }
-        HorizontalLayout {
             spacing: 12px;
             VerticalLayout {
-                spacing: 0px;
-                Rectangle {
-                    width: 22px;
-                    height: root.eval-black-h;
-                    background: #191919;
-                }
-                Rectangle {
-                    width: 22px;
-                    height: root.eval-white-h;
-                    background: white;
-                }
-            }
-            VerticalLayout {
                 spacing: 4px;
-                Text {
-                    text: root.top-label;
-                    horizontal-alignment: center;
-                    font-size: 16px;
+                HorizontalLayout {
+                    spacing: 0px;
+                    Rectangle {
+                        width: 34px;
+                        height: 0px;
+                    }
+                    Text {
+                        text: root.top-label;
+                        horizontal-alignment: center;
+                        horizontal-stretch: 1;
+                        font-size: 16px;
+                    }
                 }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 0px;
+                        Rectangle {
+                            width: 22px;
+                            height: root.eval-black-h;
+                            background: #191919;
+                        }
+                        Rectangle {
+                            width: 22px;
+                            height: root.eval-white-h;
+                            background: white;
+                        }
+                    }
                 Rectangle {
                     width: 512px;
                     height: 512px;
@@ -534,10 +527,19 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                Text {
-                    text: root.bottom-label;
-                    horizontal-alignment: center;
-                    font-size: 16px;
+                }
+                HorizontalLayout {
+                    spacing: 0px;
+                    Rectangle {
+                        width: 34px;
+                        height: 0px;
+                    }
+                    Text {
+                        text: root.bottom-label;
+                        horizontal-alignment: center;
+                        horizontal-stretch: 1;
+                        font-size: 16px;
+                    }
                 }
                 if root.show-promotion: HorizontalLayout {
                     spacing: 6px;
@@ -574,6 +576,7 @@ export component AppWindow inherits Window {
             }
             VerticalLayout {
                 spacing: 8px;
+                horizontal-stretch: 1;
                 // Pinned header (egui disposition): title, turn,
                 // score, analysis-engine selector, then charts.
                 Text {
@@ -598,6 +601,7 @@ export component AppWindow inherits Window {
                     }
                     ComboBox {
                         horizontal-stretch: 1;
+                        min-width: 70px;
                         model: root.engines;
                         current-index <=> root.analysis-index;
                         selected => {
@@ -616,6 +620,34 @@ export component AppWindow inherits Window {
                         background: Palette.alternate-background;
                         border-width: 1px;
                         border-color: Palette.border;
+                        Text {
+                            x: 6px;
+                            y: 3px;
+                            text: root.score-chart-legend-a;
+                            color: #2e9e6b;
+                            font-size: 11px;
+                        }
+                        Text {
+                            x: 6px;
+                            y: 16px;
+                            text: root.score-chart-legend-b;
+                            color: #e08a2e;
+                            font-size: 11px;
+                        }
+                        Text {
+                            x: 2px;
+                            y: 28px;
+                            text: root.score-chart-top-label;
+                            color: #9a9a9a;
+                            font-size: 10px;
+                        }
+                        Text {
+                            x: 2px;
+                            y: parent.height - 14px;
+                            text: "0";
+                            color: #9a9a9a;
+                            font-size: 10px;
+                        }
                         Path {
                             width: 100%;
                             height: 100%;
@@ -640,6 +672,27 @@ export component AppWindow inherits Window {
                         background: Palette.alternate-background;
                         border-width: 1px;
                         border-color: Palette.border;
+                        Text {
+                            x: 2px;
+                            y: 1px;
+                            text: root.eval-chart-top-label;
+                            color: #9a9a9a;
+                            font-size: 10px;
+                        }
+                        Text {
+                            x: 2px;
+                            y: parent.height / 2 - 6px;
+                            text: "0";
+                            color: #9a9a9a;
+                            font-size: 10px;
+                        }
+                        Text {
+                            x: 2px;
+                            y: parent.height - 12px;
+                            text: root.eval-chart-bottom-label;
+                            color: #9a9a9a;
+                            font-size: 10px;
+                        }
                         Rectangle {
                             x: 0px;
                             y: parent.height / 2 - 0.5px;
@@ -657,7 +710,9 @@ export component AppWindow inherits Window {
                     }
                 }
             ScrollView {
-                width: 340px;
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                min-height: 0px;
                 VerticalLayout {
                     padding: 6px;
                     spacing: 8px;
@@ -733,6 +788,7 @@ export component AppWindow inherits Window {
                             }
                             ComboBox {
                                 horizontal-stretch: 1;
+                                min-width: 70px;
                                 model: root.engines;
                                 current-index <=> root.match-white-index;
                                 selected => {
@@ -748,6 +804,7 @@ export component AppWindow inherits Window {
                             }
                             ComboBox {
                                 horizontal-stretch: 1;
+                                min-width: 70px;
                                 model: root.engines;
                                 current-index <=> root.match-black-index;
                                 selected => {
@@ -763,6 +820,7 @@ export component AppWindow inherits Window {
                             }
                             ComboBox {
                                 horizontal-stretch: 1;
+                                min-width: 70px;
                                 model: root.engines;
                                 current-index <=> root.match-black-index;
                                 selected => {
@@ -778,6 +836,7 @@ export component AppWindow inherits Window {
                             }
                             ComboBox {
                                 horizontal-stretch: 1;
+                                min-width: 70px;
                                 model: root.engines;
                                 current-index <=> root.match-white-index;
                                 selected => {
@@ -793,6 +852,7 @@ export component AppWindow inherits Window {
                             }
                             ComboBox {
                                 horizontal-stretch: 1;
+                                min-width: 70px;
                                 model: root.match-games-options;
                                 current-index <=> root.match-games-index;
                                 selected => {
@@ -808,6 +868,7 @@ export component AppWindow inherits Window {
                             }
                             ComboBox {
                                 horizontal-stretch: 1;
+                                min-width: 60px;
                                 model: root.match-budget-kind-options;
                                 current-index <=> root.match-budget-kind-index;
                                 selected => {
@@ -816,6 +877,7 @@ export component AppWindow inherits Window {
                             }
                             ComboBox {
                                 horizontal-stretch: 1;
+                                min-width: 60px;
                                 model: root.match-budget-value-options;
                                 current-index <=> root.match-budget-value-index;
                                 selected => {
@@ -933,6 +995,8 @@ export component ErrorWindow inherits Window {
         Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
     }
     background: Palette.background;
+    in property <image> win-icon;
+    icon: root.win-icon;
     in property <string> err-title: "Error";
     in property <string> err-message;
     in property <string> err-hint;
@@ -991,6 +1055,8 @@ export component AboutWindow inherits Window {
         Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
     }
     background: Palette.background;
+    in property <image> win-icon;
+    icon: root.win-icon;
     in property <string> about-title: "About";
     in property <string> about-text;
     in property <string> close-label;
@@ -1028,6 +1094,8 @@ export component TextWindow inherits Window {
         Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
     }
     background: Palette.background;
+    in property <image> win-icon;
+    icon: root.win-icon;
     in property <string> win-title: "Text";
     in property <string> text;
     in property <string> copy-label;
@@ -1075,6 +1143,8 @@ export component GameFilesWindow inherits Window {
         Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
     }
     background: Palette.background;
+    in property <image> win-icon;
+    icon: root.win-icon;
     in property <string> win-title: "Games";
     in property <string> name-label;
     in-out property <string> game-name;

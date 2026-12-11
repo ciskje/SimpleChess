@@ -12,6 +12,42 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint window has no icon (owner report) — set the
+      window icon from `assets/icon.png` on the main and dialog
+      windows (egui sets it via the viewport icon) — done:
+      Verified: title bar shows the app icon in release
+      screenshots (2026-12-11)
+- [x] `ui`: Slint chart labels + Language/Theme menu-only (owner
+      request) — score-chart legend with final totals and y-axis
+      labels, eval-chart +/0/- axis labels (egui parity); remove
+      the Language/Theme combos from the command bar (View menu
+      submenus already carry them with checkmarks) — done:
+      Verified: match screenshot shows the Orion/Argon legend,
+      score y labels (2/0) and eval labels (+100/0/-100), and no
+      Language/Theme combos in the command bar (2026-12-11)
+- [x] `ui`: Slint window cannot be resized by the user and the
+      right column does not scroll (owner report) — explicit
+      min/max window size properties so the OS resize handles
+      work; bounded ScrollView height (`vertical-stretch` +
+      `min-height: 0`) so the panel column actually scrolls —
+      done: Verified: SetWindowPos captures at 1500x900 and
+      1020x820 both took effect (previously fixed by width/
+      height); match screenshot shows the scroll viewport
+      bounding panel content (2026-12-11)
+- [x] `ui`: Slint eval bar not aligned with the board (owner
+      report) — moved into the board row under the top label so
+      its top/bottom edges match the board; panel combos get a
+      small min-width so they never overflow the column at
+      narrow window widths — done: Verified: narrow screenshot
+      shows the eval bar edges flush with the board and the
+      Analysis combo fully inside the panel (2026-12-11)
+- [x] `ui`: Slint right column tied to the window's right edge
+      (owner request) — column/ScrollView `horizontal-stretch: 1`
+      instead of fixed 340px, so the panel fills the remaining
+      width instead of clipping when the window is narrower —
+      done: Verified: 1020px-wide screenshot shows the panel
+      filling to the right margin (FEN field, Engines text,
+      Analysis combo all inside) (2026-12-11)
 - [x] `ui`: Slint top rows stretch vertically (New game row ~85px
       tall after the bottom rows moved into the panel) and the
       panel Analysis-engine combo is clipped at the right edge —

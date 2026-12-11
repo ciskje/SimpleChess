@@ -7,6 +7,23 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint window/panel polish from live owner reports: the window
+  is resizable again (`preferred-width/height` + broad min/max
+  instead of fixed `width/height`); the right column is anchored
+  to the window's right edge (`horizontal-stretch`, no fixed
+  340px) with a bounded, scrolling ScrollView
+  (`vertical-stretch` + `min-height: 0`); the eval bar sits in
+  the board row so its edges align with the board; panel
+  ComboBoxes carry small min-widths so they never clip; chart
+  labels per egui (score legend with final totals + y-axis
+  labels, eval +/0/- axis labels, plot margins adjusted);
+  Language/Theme are menu-only (View submenus, combos removed
+  from the command bar); and the window icon from
+  `assets/icon.png` is set on the main and dialog windows.
+  Verified: 152 tests, gate OK; screenshots at 1500px and
+  1020px widths (resize takes effect, panel anchored and
+  unclipped, eval bar flush, app icon in the title bar) and a
+  feedback-port match showing the labeled charts.
 - Slint layout fix (owner report from live screenshot): the top
   command rows no longer stretch vertically (fixed heights;
   `vertical-stretch: 0` alone was not enough) and the panel
