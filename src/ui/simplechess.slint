@@ -101,7 +101,8 @@ export component AppWindow inherits Window {
     in property <bool> show-promotion;
     in property <[PromotionOption]> promotion-options;
     in property <string> promotion-cancel-label;
-    callback square-clicked(int);
+    callback square-pressed-at(length, length);
+    callback square-released-at(length, length);
     callback new-game();
     callback undo();
     callback flip();
@@ -506,29 +507,37 @@ export component AppWindow inherits Window {
                     horizontal-alignment: center;
                     font-size: 16px;
                 }
-                GridLayout {
-                    spacing: 0px;
-                    for data[idx] in root.squares: Rectangle {
-                        width: 64px;
-                        height: 64px;
-                        background: data.bg;
-                        border-width: data.sel ? 3px : 0px;
-                        border-color: #2e7d5b;
-                        row: idx / 8;
-                        col: Math.mod(idx, 8);
-                        Image {
-                            source: data.img;
-                            width: 52px;
-                            height: 52px;
-                            x: 6px;
-                            y: 6px;
+                Rectangle {
+                    width: 512px;
+                    height: 512px;
+                    GridLayout {
+                        spacing: 0px;
+                        for data[idx] in root.squares: Rectangle {
+                            width: 64px;
+                            height: 64px;
+                            background: data.bg;
+                            border-width: data.sel ? 3px : 0px;
+                            border-color: #2e7d5b;
+                            row: idx / 8;
+                            col: Math.mod(idx, 8);
+                            Image {
+                                source: data.img;
+                                width: 52px;
+                                height: 52px;
+                                x: 6px;
+                                y: 6px;
+                            }
                         }
-                        TouchArea {
-                            width: parent.width;
-                            height: parent.height;
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.square-clicked(idx);
+                    }
+                    TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        mouse-cursor: pointer;
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                root.square-pressed-at(self.mouse-x, self.mouse-y);
+                            } else if (event.kind == PointerEventKind.up) {
+                                root.square-released-at(self.mouse-x, self.mouse-y);
                             }
                         }
                     }

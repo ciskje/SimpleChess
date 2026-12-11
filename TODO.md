@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint drag-to-move (press selects, release on another
+      square moves; click-click kept) — board-level overlay
+      TouchArea feeding press/release square handlers — done:
+      Verified: `cargo test --release` 152 passed (new
+      `square_idx_at_bounds`), gate OK; live release screenshot
+      shows a game played through the new handlers (1.e4 Nf6
+      2.f4 Nxe4 with coach/analysis) (2026-12-11). Last declared
+      parity gap closed; the default-UI flip awaits the owner's
+      license decision
 - [x] `ui`: Slint port increment 3 (final parity) — match charts
       (cumulative score + per-ply eval trace pinned above the panel,
       egui `pinned_score_chart`/`draw_eval_chart` semantics), keyboard

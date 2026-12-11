@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.8.0.0 in development
 
+- Slint drag-to-move: press a piece and release on the destination
+  square (click-click still works) via a board-level overlay
+  `TouchArea` feeding press/release square handlers. Verified:
+  152 tests (new `square_idx_at_bounds`), gate OK, live release
+  game played through the new handlers. This closes the declared
+  parity list; flipping the default UI awaits the owner's license
+  decision (Slint GPL/commercial vs project MIT).
 - Slint port increment 3 (remaining parity items; egui stays the
   shipped default): pinned match charts above the panel scroll
   area — cumulative score-by-game lines (empty frame from match

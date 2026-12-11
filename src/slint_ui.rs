@@ -204,6 +204,15 @@ struct UiState {
     gamefiles_win: slint::Weak<GameFilesWindow>,
 }
 
+/// Display-order square index from board-overlay pixel coords
+/// (64 px cells on a 512 px board), `None` outside the board.
+fn square_idx_at(x: f32, y: f32) -> Option<i32> {
+    if x < 0.0 || y < 0.0 || x >= 512.0 || y >= 512.0 {
+        return None;
+    }
+    Some(((y / 64.0) as i32) * 8 + (x / 64.0) as i32)
+}
+
 fn static_id(id: &str) -> EngineId {
     engines::all_engines()
         .into_iter()
@@ -740,56 +749,82 @@ impl UiState {
         self.after_position_change();
     }
 
-    fn on_square(&mut self, idx: i32) {
-        if idx < 0 || idx >= 64 {
-            return;
-        }
-        let idx = idx as u8;
+    fn display_square(&self, idx: u8) -> AppSquare {
         let col = idx % 8;
         let row = idx / 8;
         let file = if self.settings.flipped { 7 - col } else { col };
         let rank = if self.settings.flipped { row } else { 7 - row };
-        let sq = AppSquare::from_coords(file, rank);
+        AppSquare::from_coords(file, rank)
+    }
+
+    /// Attempt the selected piece's move to `sq` (promotion opens
+    /// the picker). Shared by click-click and drag-release.
+    fn try_move_selected(&mut self, sel: AppSquare, sq: AppSquare) {
+        let dest: Vec<Move> = self
+            .targets
+            .iter()
+            .filter(|m| m.from == sel && m.to == sq)
+            .cloned()
+            .collect();
+        if dest.len() > 1 {
+            // Promotion choice: the picker row under the board
+            // applies the selected move. Options are ordered
+            // Queen/Rook/Bishop/Knight here so picker indices
+            // match this vector.
+            let mut dest = dest;
+            dest.sort_by_key(|m| match m.promotion {
+                Some(PieceKind::Queen) => 0,
+                Some(PieceKind::Rook) => 1,
+                Some(PieceKind::Bishop) => 2,
+                Some(PieceKind::Knight) => 3,
+                _ => 4,
+            });
+            self.pending_promotion = Some(dest);
+            return;
+        }
+        if let Some(m) = dest.into_iter().next() {
+            self.apply_user_move(m);
+        }
+    }
+
+    /// Pointer press on a board square: select our piece there.
+    /// Pressing elsewhere keeps any existing selection so the
+    /// following release can still move (click-click flow).
+    fn press_square(&mut self, idx: i32) {
+        if idx < 0 || idx >= 64 {
+            return;
+        }
+        let sq = self.display_square(idx as u8);
         if self.pending_promotion.is_some() || !self.can_user_move() {
             return;
         }
-        if let Some(sel) = self.selected {
-            let dest: Vec<Move> = self
-                .targets
-                .iter()
-                .filter(|m| m.from == sel && m.to == sq)
-                .cloned()
-                .collect();
-            if dest.len() > 1 {
-                // Promotion choice: the picker row under the board
-                // applies the selected move. Options are ordered
-                // Queen/Rook/Bishop/Knight here so picker indices
-                // match this vector.
-                let mut dest = dest;
-                dest.sort_by_key(|m| match m.promotion {
-                    Some(PieceKind::Queen) => 0,
-                    Some(PieceKind::Rook) => 1,
-                    Some(PieceKind::Bishop) => 2,
-                    Some(PieceKind::Knight) => 3,
-                    _ => 4,
-                });
-                self.pending_promotion = Some(dest);
-                return;
-            }
-            if let Some(m) = dest.into_iter().next() {
-                self.apply_user_move(m);
-                return;
-            }
+        if self.selected == Some(sq) {
+            return;
         }
-        match self.board.piece_at(sq) {
-            Some((color, _)) if color == self.board.turn() => {
+        if let Some((color, _)) = self.board.piece_at(sq) {
+            if color == self.board.turn() {
                 self.selected = Some(sq);
                 self.targets = self.board.legal_from(sq);
             }
-            _ => {
-                self.selected = None;
-                self.targets.clear();
-            }
+        }
+    }
+
+    /// Pointer release on a board square: move the selected piece
+    /// here when it differs from the press square (drag-release;
+    /// a plain click on the target also lands here).
+    fn release_square(&mut self, idx: i32) {
+        if idx < 0 || idx >= 64 {
+            return;
+        }
+        let sq = self.display_square(idx as u8);
+        if self.pending_promotion.is_some() || !self.can_user_move() {
+            return;
+        }
+        let Some(sel) = self.selected else {
+            return;
+        };
+        if sq != sel {
+            self.try_move_selected(sel, sq);
         }
     }
 
@@ -2977,13 +3012,23 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let state = Rc::new(RefCell::new(state));
 
     let ui_weak = ui.as_weak();
-    let st_click = state.clone();
-    ui.on_square_clicked(move |idx| {
+    let st_press = state.clone();
+    ui.on_square_pressed_at(move |x, y| {
         if let Some(ui) = ui_weak.upgrade() {
-            let mut s = st_click.borrow_mut();
-            s.on_square(idx);
-            drop(s);
-            refresh(&ui, &st_click.borrow());
+            if let Some(idx) = square_idx_at(x, y) {
+                st_press.borrow_mut().press_square(idx);
+            }
+            refresh(&ui, &st_press.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st_rel = state.clone();
+    ui.on_square_released_at(move |x, y| {
+        if let Some(ui) = ui_weak.upgrade() {
+            if let Some(idx) = square_idx_at(x, y) {
+                st_rel.borrow_mut().release_square(idx);
+            }
+            refresh(&ui, &st_rel.borrow());
         }
     });
     let ui_weak = ui.as_weak();
@@ -3462,5 +3507,15 @@ mod tests {
         assert_eq!(e.matches(" L ").count(), 2, "trace points: {e}");
         // Zero value sits at vertical centre (84/2 = 42).
         assert!(e.contains(" 42.0"), "zero at centre: {e}");
+    }
+
+    #[test]
+    fn square_idx_at_bounds() {
+        assert_eq!(square_idx_at(0.0, 0.0), Some(0));
+        assert_eq!(square_idx_at(63.9, 63.9), Some(0));
+        assert_eq!(square_idx_at(64.0, 0.0), Some(1));
+        assert_eq!(square_idx_at(511.0, 511.0), Some(63));
+        assert_eq!(square_idx_at(512.0, 0.0), None);
+        assert_eq!(square_idx_at(-1.0, 5.0), None);
     }
 }
