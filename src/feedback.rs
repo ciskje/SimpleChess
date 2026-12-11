@@ -32,13 +32,18 @@ pub enum ConsoleMsg {
 pub const PROMPT: &str = "SimpleChess> ";
 pub const BANNER: &str = "SimpleChess feedback port. Type 'help'.\n";
 
+/// UI repaint wakeup, toolkit-neutral (PLAN.md §12 Iced preparation):
+/// the GUI passes its own "request repaint" closure; this module never
+/// names a concrete GUI context type.
+pub type RepaintFn = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 /// Spawn the accept loop on an already-bound listener (bind failures
 /// are reported synchronously by the caller, e.g. port taken by a
 /// second instance — the GUI can then warn instead of failing silent).
 pub fn spawn_with_listener(
     listener: TcpListener,
     tx: Sender<ConsoleMsg>,
-    repaint: Option<eframe::egui::Context>,
+    repaint: Option<RepaintFn>,
 ) {
     std::thread::spawn(move || accept_loop(listener, &tx, repaint.as_ref()));
 }
@@ -52,7 +57,7 @@ pub fn bind_server(bind: &str) -> std::io::Result<(TcpListener, SocketAddr)> {
 pub fn accept_loop(
     listener: TcpListener,
     tx: &Sender<ConsoleMsg>,
-    repaint: Option<&eframe::egui::Context>,
+    repaint: Option<&RepaintFn>,
 ) {
     for stream in listener.incoming() {
         match stream {
@@ -73,7 +78,7 @@ const MAX_LINE_BYTES: u64 = 8192;
 fn handle_client(
     mut stream: TcpStream,
     tx: Sender<ConsoleMsg>,
-    repaint: Option<eframe::egui::Context>,
+    repaint: Option<RepaintFn>,
 ) {
     let _ = stream.set_nodelay(true);
     // Idle clients are dropped instead of holding a thread forever.
@@ -108,8 +113,8 @@ fn handle_client(
         {
             break;
         }
-        if let Some(ctx) = &repaint {
-            ctx.request_repaint();
+        if let Some(repaint) = &repaint {
+            repaint();
         }
         let response = reply_rx
             .recv_timeout(Duration::from_secs(10))

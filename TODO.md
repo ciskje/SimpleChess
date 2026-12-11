@@ -12,6 +12,19 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [ ] `ui`: Iced migration spike (after preparation) — board-only Iced
+      shell beside egui: window, board render, click/drag, one engine
+      reply; gate: builds and runs on macOS arm64 + Windows, then port
+      panels/menus/dialogs (PLAN §12 phases); no iced dependency in the
+      shipped tree until the spike passes
+- [x] `ui`: prepare the GUI for a future Iced migration (owner request
+      2026-12-11) — decouple shared modules from egui types (feedback
+      repaint callback, toolkit-neutral piece decoding), record phases
+      and gate criteria in PLAN §12; no iced dependency yet — done:
+      Verified: `cargo test --release` 122 passed 0 warnings, gate OK,
+      egui/eframe references only in `app.rs`/`main.rs`, release GUI
+      smoke with feedback port bound (2026-12-11). The spike row above
+      stays pending.
 - [x] `ui`: theme light/dark/system toggle — one cycling button in the
       command bar (mirrored by a View ▸ Theme radio submenu in both
       the egui and native macOS menus), persisted as `Theme` in

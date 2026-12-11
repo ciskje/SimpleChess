@@ -574,3 +574,9 @@ decisions live in `QUESTIONS.md`.
   `request_repaint`, rebuilt when menu-relevant state changes). The
   egui menu bar remains as fallback on other platforms and whenever
   the native menu cannot be installed — never both at once.
+- **Iced migration prepared, not started** (owner request 2026-12-11):
+  the shipped UI remains eframe/egui (PLAN §2) until the board-only
+  Iced spike in PLAN §12 passes on macOS + Windows. Preparation is
+  boundary hygiene only: shared modules (`feedback.rs`, `pieces.rs`)
+  expose no egui types; `app.rs`/`main.rs` are the only egui-aware
+  files. Do not add the `iced` dependency before the spike.

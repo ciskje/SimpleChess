@@ -396,11 +396,11 @@ impl App {
                 match crate::feedback::bind_server(&spec) {
                     Ok((listener, addr)) => {
                         crate::log::add(&format!("feedback port listening on {addr}"));
-                        crate::feedback::spawn_with_listener(
-                            listener,
-                            tx,
-                            egui_ctx.clone(),
-                        );
+                        let repaint = egui_ctx.clone().map(|ctx| {
+                            std::sync::Arc::new(move || ctx.request_repaint())
+                                as crate::feedback::RepaintFn
+                        });
+                        crate::feedback::spawn_with_listener(listener, tx, repaint);
                     }
                     Err(e) => {
                         crate::log::add(&format!("feedback port bind {spec} failed: {e}"));
@@ -3138,7 +3138,17 @@ impl App {
     fn ensure_textures(&mut self, ctx: &egui::Context) {
         for (color, kind) in pieces::ALL {
             if !self.textures.contains_key(&(color, kind)) {
-                if let Some(tex) = pieces::load_texture(ctx, color, kind) {
+                if let Some(rgba) = pieces::decode_rgba(color, kind) {
+                    let (w, h) = rgba.dimensions();
+                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        rgba.as_raw(),
+                    );
+                    let tex = ctx.load_texture(
+                        format!("piece-{color:?}-{kind:?}"),
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    );
                     self.textures.insert((color, kind), tex);
                 }
             }

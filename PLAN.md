@@ -106,7 +106,7 @@ needs nothing else:
 | Engines | **Common `ChessEngine` trait in `src/engine.rs` + compile-time registry in `src/engines/`** (§5.9): shared alpha-beta baseline, one module per authoring AI | Total offline, no external binary; every AI writes its file behind the same contract and they get played against each other |
 | Match | Pure runner in `src/match.rs` (rules, standings, PGN), used by UI and `--match` CLI | The same fair game in-window and headless; testable without a GUI |
 | Evaluation | Material + piece-square tables + mobility (§5.5) | Classic, simple, surprisingly effective at depth 3–4 |
-| GUI | **`eframe` / `egui`** (one window) | Immediate mode: very little state code, native mouse clicks, well suited to an implementing AI |
+| GUI | **`eframe` / `egui`** (one window; migration to Iced planned, §12) | Immediate mode: very little state code, native mouse clicks, well suited to an implementing AI |
 | Engine thread | 1 dedicated thread + `std::sync::mpsc`, `AtomicBool` cancellation flag | No tokio/async: smaller error surface |
 | Randomness for easy levels | Tiny xorshift64* PRNG written in `engine.rs` | No extra crate |
 | Interface | EFIGS l10n keys via `src/l10n.rs` (see AGENTS.md §Languages; "Italian" elsewhere in this plan = the `it` row, never hardcoded) | House habit from MandelF |
@@ -1604,4 +1604,17 @@ to build it) and a **starting-position suite** (a set of FENs/
 openings identical for everyone, for more meaningful matches than
 2 games from the initial position). External UCI engines = a separate
 owner decision (it breaks the §1 "no external binaries" offline rule
-and needs a dedicated conformance gate). Until then: nothing.
+and needs a dedicated conformance gate). **GUI migration to Iced
+(owner request, 2026-12-11; prepared, not yet started).** The shipped
+UI stays eframe/egui until a spike proves the replacement: phases —
+(1) decouple shared modules from egui types (feedback repaint as a
+plain callback, pieces as PNG bytes / decoded RGBA; only `app.rs` and
+`main.rs` may know egui), (2) a board-only Iced shell (window, board
+render, click/drag, one engine reply) built and run on macOS arm64 and
+Windows, (3) port panels/menus/dialogs and the feedback snapshot/
+console surface, (4) drop eframe (the muda native menus can stay: they
+are toolkit-independent). Engines, board, match runner, settings and
+l10n are already GUI-free and must stay that way during the move;
+`Cargo.toml` gains `iced` only at phase 2, pinned like the rest. Until
+the spike passes: egui remains the only shipped UI, and nothing else
+from this list moves.

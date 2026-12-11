@@ -19,6 +19,16 @@ never silent).
   deviations). Revisit only if the owner plays in a non-Italian UI and
   asks. **Decided for v1** (2026-12-11, AGENTS.md adoption).
 
+- **Iced migration: open decisions for the spike.** Owner request
+  2026-12-11; phases and gate in PLAN.md §12. Still to decide at spike
+  time: (a) pin which Iced version (latest compatible at spike start,
+  then frozen like the other deps); (b) keep the muda native macOS menu
+  (toolkit-independent, current plan) vs an Iced-native menu widget;
+  (c) fallback rendering on machines without a usable GPU/wgpu driver
+  (Iced software path vs staying on egui there). **Pending spike
+  outcome; egui remains the shipped UI until the board-only gate
+  passes on macOS arm64 + Windows.**
+
 - **Window bounds persistence?** v1 opens at a fixed 1150×760 and does
   not restore bounds/maximized state (egui plumbing deferred;
   macos-swift made the same call). Add a `TODO.md` row if the owner
