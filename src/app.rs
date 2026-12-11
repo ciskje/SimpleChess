@@ -1505,6 +1505,19 @@ impl App {
         }
     }
 
+    /// "{score} · Depth {n}" for the pinned score line at the top of the
+    /// side panel (always visible, outside the panel scroll area).
+    fn score_label_text(&self) -> Option<String> {
+        self.candidates.first().map(|best| {
+            format!(
+                "{} · {} {}",
+                best.score.format(),
+                self.tr("app.depth_label", &[]),
+                self.search_depth
+            )
+        })
+    }
+
     fn poll_events(&mut self) {
         loop {
             match self.engine_rx.try_recv() {
@@ -3387,15 +3400,13 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.heading("SimpleChess");
                 ui.label(self.status_text());
-                if let Some(best) = self.candidates.first() {
-                    let d = self.search_depth.to_string();
-                    ui.label(format!(
-                        "{} · {} {}",
-                        best.score.format(),
-                        self.tr("app.depth_label", &[]),
-                        d
-                    ));
+                // Pinned above the scroll area: the score stays visible
+                // even when the rest of the panel (moves list included)
+                // is scrolled down.
+                if let Some(text) = self.score_label_text() {
+                    ui.label(egui::RichText::new(text).strong().size(14.0));
                 }
+                egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(key) = crate::analysis::opening_key(&self.history) {
                     ui.label(self.tr(key, &[]));
                 }
@@ -3733,6 +3744,7 @@ impl eframe::App for App {
                         self.tr(info.description_key, &[])
                     ));
                 }
+                });
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -4366,6 +4378,23 @@ mod tests {
             Some(("Random".to_string(), "Ember".to_string())),
             "labels must follow the swapped assignment"
         );
+    }
+
+    #[test]
+    fn score_label_shows_best_score_and_depth() {
+        let mut app = App::new_headless();
+        assert_eq!(app.score_label_text(), None);
+        app.candidates = vec![Candidate {
+            rank: 1,
+            score: Score::Cp(150),
+            depth: 3,
+            move_uci: "e2e4".into(),
+            pv: vec!["e2e4".into()],
+        }];
+        app.search_depth = 3;
+        let text = app.score_label_text().expect("candidates present");
+        assert!(text.starts_with("+1.50"), "{text}");
+        assert!(text.contains('3'), "{text}");
     }
 
     #[test]
