@@ -843,6 +843,7 @@ mod tests {
                 author: "test",
                 version: "0",
                 description_key: "engine.ember.desc",
+                multicore: false,
             }
         }
         fn search(

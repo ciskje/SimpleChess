@@ -83,6 +83,7 @@ pub fn info() -> EngineInfo {
         author: "Qwen4",
         version: "0.2.0",
         description_key: "engine.qwen4.desc",
+        multicore: true,
     }
 }
 

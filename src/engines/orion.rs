@@ -22,6 +22,7 @@ pub fn info() -> EngineInfo {
         author: "Orion",
         version: "0.1.0",
         description_key: "engine.orion.desc",
+        multicore: true,
     }
 }
 

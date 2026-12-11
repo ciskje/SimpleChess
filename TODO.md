@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: mark multi-core engines in UI name lists (owner
+      request) — EngineInfo gains `multicore` (qwen4/spark/orion
+      verified in code: scoped workers; ember/deepseek/argon/
+      random single-core), display names carry a ⚡ suffix in
+      combos/menus/panels/about/labels; ids/PGN/settings untouched
+      — done: Verified: `cargo test --release` (alt target dir)
+      152 passed; test-instance screenshot shows ⚡ on Qwen4,
+      Spark and Orion only in the panel Engines list (2026-12-12).
+      Applies from the next launch
 - [x] `ui`: Slint eval bar broken with Flip active (owner report,
       pixel-measured) — flipped branch sets black height to the
       white share so the bar collapses to ~84px with the white

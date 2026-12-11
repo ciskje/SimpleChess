@@ -111,6 +111,9 @@ pub struct EngineInfo {
     pub author: &'static str,
     pub version: &'static str,
     pub description_key: &'static str,
+    /// True when the engine searches in parallel across CPU cores
+    /// (ENGINE_SPEC §3.11). Display names carry a ⚡ marker.
+    pub multicore: bool,
 }
 
 pub struct SearchContext<'a> {
@@ -867,7 +870,7 @@ mod tests {
     fn search(board: &Board, depth: u32) -> SearchOutput {
         let mut engine = AlphaBetaEngine::new(
             EngineConfig::ember(),
-            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc" },
+            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc", multicore: false },
         );
         let cancel = AtomicBool::new(false);
         let req = SearchRequest {
@@ -887,7 +890,7 @@ mod tests {
     fn ember() -> AlphaBetaEngine {
         AlphaBetaEngine::new(
             EngineConfig::ember(),
-            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc" },
+            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc", multicore: false },
         )
     }
 
@@ -921,7 +924,7 @@ mod tests {
         let ember_score = ember().evaluate(&board);
         let custom = AlphaBetaEngine::new(
             EngineConfig { mobility: 9, bishop_pair: 20, quiescence: true },
-            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc" },
+            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc", multicore: false },
         );
         assert_ne!(ember_score, custom.evaluate(&board));
     }

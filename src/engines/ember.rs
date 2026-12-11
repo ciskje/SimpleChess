@@ -10,6 +10,7 @@ pub fn info() -> EngineInfo {
         author: "Muse Ember",
         version: "0.1.0",
         description_key: "engine.ember.desc",
+        multicore: false,
     }
 }
 

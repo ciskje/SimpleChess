@@ -7,6 +7,14 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Multi-core engines are marked in every UI engine list (owner
+  request): `EngineInfo.multicore` (qwen4, spark, orion — verified
+  scoped-worker parallel search in code; ember, deepseek, argon
+  and random are single-core) and display names carry a ⚡ suffix
+  in combos, menus, side labels, panel Engines list and About,
+  in both the Slint and egui windows. Ids, settings and match
+  PGNs stay untouched. Verified: 152 tests (alt target dir);
+  test-instance screenshot shows ⚡ on Qwen4/Spark/Orion only.
 - Slint eval bar with Flip active (owner report, pixel-measured
   on the live screen): the flipped branch set the black
   segment's height to the white share, collapsing the bar to

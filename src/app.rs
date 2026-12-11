@@ -243,7 +243,7 @@ fn engine_name(id: &str) -> String {
     engines::all_engines()
         .into_iter()
         .find(|i| i.id == id)
-        .map(|i| i.name.to_string())
+        .map(|i| engines::display_name(&i))
         .unwrap_or_else(|| id.to_string())
 }
 
@@ -2284,7 +2284,7 @@ impl App {
         for info in engines::all_engines() {
             let _ = opp_sub.append(&CheckMenuItem::with_id(
                 format!("opponent.{}", info.id),
-                format!("{} — {}", info.name, info.author),
+                format!("{} — {}", engines::display_name(&info), info.author),
                 true,
                 self.settings.opponent_engine == info.id,
                 None,
@@ -2295,7 +2295,7 @@ impl App {
         for info in engines::all_engines() {
             let _ = ana_sub.append(&CheckMenuItem::with_id(
                 format!("analysis.{}", info.id),
-                format!("{} — {}", info.name, info.author),
+                format!("{} — {}", engines::display_name(&info), info.author),
                 true,
                 self.settings.analysis_engine == info.id,
                 None,
@@ -2853,7 +2853,7 @@ impl App {
                         "{} {} — {} {} ({})\n",
                         info.id,
                         info.version,
-                        info.name,
+                        engines::display_name(&info),
                         info.author,
                         self.tr(info.description_key, &[])
                     ));
@@ -3125,7 +3125,7 @@ impl App {
             for info in engines::all_engines() {
                 text.push_str(&format!(
                     "{} {} ({}) — {}\n",
-                    info.name,
+                    engines::display_name(&info),
                     info.version,
                     info.author,
                     self.tr(info.description_key, &[])
@@ -3542,7 +3542,7 @@ impl eframe::App for App {
                             ui.selectable_value(
                                 &mut self.settings.opponent_engine,
                                 info.id.to_string(),
-                                format!("{} — {}", info.name, info.author),
+                                format!("{} — {}", engines::display_name(&info), info.author),
                             );
                         }
                     });
@@ -3551,7 +3551,7 @@ impl eframe::App for App {
                             ui.selectable_value(
                                 &mut self.settings.analysis_engine,
                                 info.id.to_string(),
-                                format!("{} — {}", info.name, info.author),
+                                format!("{} — {}", engines::display_name(&info), info.author),
                             );
                         }
                     });
@@ -3721,7 +3721,7 @@ impl eframe::App for App {
                                     ui.selectable_value(
                                         &mut self.settings.opponent_engine,
                                         info.id.to_string(),
-                                        info.name,
+                                        engines::display_name(&info),
                                     );
                                 }
                             });
@@ -3738,7 +3738,7 @@ impl eframe::App for App {
                                 ui.selectable_value(
                                     &mut self.settings.analysis_engine,
                                     info.id.to_string(),
-                                    info.name,
+                                    engines::display_name(&info),
                                 );
                             }
                         });
@@ -3823,7 +3823,7 @@ impl eframe::App for App {
                                 ui.selectable_value(
                                     &mut self.settings.analysis_engine,
                                     info.id.to_string(),
-                                    info.name,
+                                    engines::display_name(&info),
                                 );
                             }
                         });
@@ -4102,7 +4102,7 @@ impl eframe::App for App {
                 for info in engines::all_engines() {
                     ui.label(format!(
                         "{} {} — {}",
-                        info.name,
+                        engines::display_name(&info),
                         info.version,
                         self.tr(info.description_key, &[])
                     ));
@@ -4385,7 +4385,7 @@ fn pair_selector(ui: &mut egui::Ui, label: String, setting: &mut String, salt: &
             .selected_text(engine_name(&before))
             .show_ui(ui, |ui| {
                 for info in engines::all_engines() {
-                    ui.selectable_value(setting, info.id.to_string(), info.name);
+                    ui.selectable_value(setting, info.id.to_string(), engines::display_name(&info));
                 }
             });
         changed = *setting != before;

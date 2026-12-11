@@ -226,7 +226,7 @@ fn engine_name_of(id: &str) -> String {
     engines::all_engines()
         .into_iter()
         .find(|i| i.id == id)
-        .map(|i| i.name.to_string())
+        .map(|i| engines::display_name(&i))
         .unwrap_or_else(|| id.to_string())
 }
 
@@ -1076,7 +1076,7 @@ impl UiState {
         for info in engines::all_engines() {
             text.push_str(&format!(
                 "{} {} ({}) — {}\n",
-                info.name,
+                engines::display_name(&info),
                 info.version,
                 info.author,
                 self.tr(info.description_key, &[])
@@ -1884,7 +1884,7 @@ impl UiState {
                         "{} {} — {} {} ({})\n",
                         info.id,
                         info.version,
-                        info.name,
+                        engines::display_name(&info),
                         info.author,
                         self.tr(info.description_key, &[])
                     ));
@@ -2898,7 +2898,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         .map(|info| {
             format!(
                 "{} {} — {}",
-                info.name,
+                engines::display_name(&info),
                 info.version,
                 state.tr(info.description_key, &[])
             )
@@ -3004,7 +3004,7 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_engines(slint::ModelRc::new(slint::VecModel::from(
         engines::all_engines()
             .into_iter()
-            .map(|i| slint::SharedString::from(i.name))
+            .map(|i| slint::SharedString::from(engines::display_name(&i)))
             .collect::<Vec<_>>(),
     )));
     ui.set_languages(slint::ModelRc::new(slint::VecModel::from(

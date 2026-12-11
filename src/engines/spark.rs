@@ -63,6 +63,7 @@ pub fn info() -> EngineInfo {
         author: "Muse Spark",
         version: "0.1.0",
         description_key: "engine.spark.desc",
+        multicore: true,
     }
 }
 

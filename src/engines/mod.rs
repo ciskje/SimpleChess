@@ -46,6 +46,17 @@ pub fn engine_ids() -> Vec<EngineId> {
     all_engines().into_iter().map(|i| i.id).collect()
 }
 
+/// Display name for UI lists/labels: multi-core engines carry a
+/// ⚡ suffix so parallel engines are recognizable at a glance.
+/// Raw `EngineInfo::name` (and ids, PGNs, settings) stay untouched.
+pub fn display_name(info: &EngineInfo) -> String {
+    if info.multicore {
+        format!("{} ⚡", info.name)
+    } else {
+        info.name.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

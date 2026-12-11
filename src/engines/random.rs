@@ -17,6 +17,7 @@ pub fn info() -> EngineInfo {
         author: "SimpleChess (dev)",
         version: "0.1.0",
         description_key: "engine.random.desc",
+        multicore: false,
     }
 }
 

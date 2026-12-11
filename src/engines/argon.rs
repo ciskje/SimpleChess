@@ -196,6 +196,7 @@ pub fn info() -> EngineInfo {
         author: "Argon",
         version: "0.1.0",
         description_key: "engine.argon.desc",
+        multicore: false,
     }
 }
 

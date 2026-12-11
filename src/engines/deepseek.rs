@@ -32,6 +32,7 @@ pub fn info() -> EngineInfo {
         author: "DeepSeek",
         version: "0.1.0",
         description_key: "engine.deepseek.desc",
+        multicore: false,
     }
 }
 
