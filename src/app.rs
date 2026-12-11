@@ -3431,6 +3431,16 @@ impl eframe::App for App {
                         let cur = self.match_current.to_string();
                         let tot = self.match_total.to_string();
                         ui.label(self.tr("app.match_progress", &[&cur, &tot]));
+                        // Who has White in the current game (the engines
+                        // swap colors every game; the selectors below pick
+                        // the pair, not the per-game assignment).
+                        ui.label(format!(
+                            "{}: {} · {}: {}",
+                            self.tr("app.white", &[]),
+                            engine_name(self.match_white_id),
+                            self.tr("app.black", &[]),
+                            engine_name(self.match_black_id)
+                        ));
                     }
                     ui.horizontal(|ui| {
                         ui.label(self.tr("app.white", &[]));
@@ -4137,6 +4147,34 @@ mod tests {
         );
         app.settings.show_hints = false;
         assert_eq!(app.arrow_move(), None, "visual hints toggle hides the arrow");
+    }
+
+    #[test]
+    fn match_game_started_tracks_swapped_colors() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.match_counter = 3;
+        app.match_total = 4;
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 0,
+            white: "ember",
+            black: "random",
+            fen: Board::startpos().to_fen(),
+        });
+        assert_eq!((app.match_white_id, app.match_black_id), ("ember", "random"));
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 1,
+            white: "random",
+            black: "ember",
+            fen: Board::startpos().to_fen(),
+        });
+        assert_eq!(
+            (app.match_white_id, app.match_black_id),
+            ("random", "ember"),
+            "game 2 must swap colors between the engines"
+        );
     }
 
     #[test]

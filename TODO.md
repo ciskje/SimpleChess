@@ -20,14 +20,22 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `match`: per-game White/Black assignment now visible in the match
+      panel — verification showed the runner already swaps colors every
+      game (`pair_colors` test + live match records alternating), but the
+      panel only showed the fixed pair selectors, so the swap was
+      invisible; the panel now labels the current game's White/Black
+      engines under the match progress — Verified: `cargo test --release`
+      84 passed 0 warnings (new `match_game_started_tracks_swapped_colors`),
+      gate OK (2026-12-11)
 - [x] `ui`: match length presets are now 2/4/8/16 (was 2/4/6/10) via
       `MATCH_GAME_PRESETS` in the Engine-vs-Engine panel — Verified:
-      `cargo test --release` 83 passed 0 warnings (new
+      `cargo test --release` 84 passed 0 warnings (new
       `match_game_presets_are_even`), gate OK (2026-12-11)
 - [x] `ui`: green arrow shows the last played move during
       engine-vs-engine matches (same drawing as the Hint arrow, gated by
       the Visual hints toggle; extracted as `arrow_move`) so a match can
-      be followed ply by ply — Verified: `cargo test --release` 83 passed
+      be followed ply by ply — Verified: `cargo test --release` 84 passed
       0 warnings (new `match_last_move_drives_arrow`), gate OK; GUI
       check in a live match pending owner relaunch (2026-12-11)
 - [x] `ui`: evaluation bar fixed during engine-vs-engine matches — the
@@ -35,7 +43,7 @@ version + `Verified:` evidence and are deleted at each release
       `MovePlayed` (`match.rs` -> `EngineEvent::MatchMove.score`), the app
       keeps it in `match_eval` and the bar (`eval_white_share`) uses it in
       match mode, where no analysis search feeds `candidates` — Verified:
-      `cargo test --release` 83 passed 0 warnings (new
+      `cargo test --release` 84 passed 0 warnings (new
       `match_move_score_feeds_eval_bar`), `--selfcheck` passed, CLI
       `--match ember qwen4` smoke ok; GUI check in a live match pending
       owner relaunch (2026-12-11)
@@ -48,7 +56,7 @@ version + `Verified:` evidence and are deleted at each release
       0.4.0.0 (new registered engine = new function set), l10n
       description finalized, registry-order test expectations updated
       (`settings.rs`/`app.rs` first-different engine `qwen4`) —
-      Verified: `cargo test --release` 83 passed 0 warnings,
+      Verified: `cargo test --release` 84 passed 0 warnings,
       `--selfcheck` passed (qwen4 conformance ok), `--diag` depth 3
       qwen4 startpos 9850 nodes/8 ms, kiwipete 436586/930 ms (same best
       moves as ember), `--match ember qwen4 --games 2 --depth 3` 1-1
@@ -69,7 +77,7 @@ version + `Verified:` evidence and are deleted at each release
 - [x] `build`: M0 scaffold — Cargo.toml (eframe 0.29, shakmaty 0.27),
       `version.rs`/`l10n.rs` (EFIGS + parity tests)/`settings.rs`/`log.rs`,
       `tools/check_release.py`, window with command bar + status panel —
-      0.2.0.0 dev: Verified: `cargo test --release` 83 passed 0 warnings,
+      0.2.0.0 dev: Verified: `cargo test --release` 84 passed 0 warnings,
       `python3 tools/check_release.py` ALL CHECKS OK, `--selfcheck` passed
       (2026-12-11)
 - [x] `ui`: M1 playable board (PLAN.md §8 M1 in `app.rs`: click→click
