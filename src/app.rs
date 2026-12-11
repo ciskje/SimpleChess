@@ -97,6 +97,9 @@ pub struct App {
     hint_pending: bool,
     hint_move: Option<String>,
     candidates: Vec<Candidate>,
+    /// Last move's search score during engine-vs-engine matches (match
+    /// searches never feed `candidates`); drives the eval bar there.
+    match_eval: Option<Score>,
     search_depth: u32,
     thinking_engine: Option<EngineId>,
     thinking_nodes: u64,
@@ -262,6 +265,7 @@ impl App {
             hint_pending: false,
             hint_move: None,
             candidates: Vec::new(),
+            match_eval: None,
             search_depth: 0,
             thinking_engine: None,
             thinking_nodes: 0,
@@ -1317,6 +1321,31 @@ impl App {
         self.thinking_started = None;
     }
 
+    /// White's share (0..1) for the evaluation bar: the leading
+    /// candidate's score in human modes; in match mode the last move's
+    /// search score reported by the runner (match searches do not feed
+    /// `candidates`). No score yet -> even (0.5).
+    fn eval_white_share(&self) -> f32 {
+        let score = self
+            .candidates
+            .first()
+            .map(|c| c.score)
+            .or_else(|| {
+                if self.mode == Mode::EngineMatch {
+                    self.match_eval
+                } else {
+                    None
+                }
+            });
+        match score {
+            Some(s) => {
+                let cp = (s.white_value() as f32).clamp(-1200.0, 1200.0);
+                1.0 / (1.0 + (-cp / 500.0).exp())
+            }
+            None => 0.5,
+        }
+    }
+
     fn poll_events(&mut self) {
         loop {
             match self.engine_rx.try_recv() {
@@ -1468,6 +1497,7 @@ impl App {
                         black
                     });
                     self.thinking_nodes = 0;
+                    self.match_eval = None;
                     self.thinking_max_depth = if self.match_budget_time {
                         0
                     } else {
@@ -1476,7 +1506,7 @@ impl App {
                     self.thinking_started = Some(Instant::now());
                 }
             }
-            EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, .. } => {
+            EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, score } => {
                 if match_id == self.match_counter {
                     if let Some(m) =
                         self.board.legal_moves().into_iter().find(|m| m.uci == uci)
@@ -1496,6 +1526,7 @@ impl App {
                         self.match_white_id
                     });
                     self.thinking_nodes = nodes;
+                    self.match_eval = Some(score);
                     self.thinking_started = Some(Instant::now());
                 }
             }
@@ -3526,13 +3557,7 @@ impl eframe::App for App {
 
             // Evaluation bar (White's perspective; white grows from bottom).
             let bar_rect = Rect::from_min_size(origin, Vec2::new(bar_w, size));
-            let p_white = match self.candidates.first() {
-                Some(c) => {
-                    let cp = (c.score.white_value() as f32).clamp(-1200.0, 1200.0);
-                    1.0 / (1.0 + (-cp / 500.0).exp())
-                }
-                None => 0.5,
-            };
+            let p_white = self.eval_white_share();
             painter_rect(ui, bar_rect, Color32::from_rgb(25, 25, 25));
             let white_h = size * p_white;
             let white_rect = Rect::from_min_size(
@@ -4015,10 +4040,46 @@ mod tests {
             uci: "e2e4".into(),
             engine_id: "ember",
             nodes: 4321,
+            score: Score::Cp(20),
         });
         assert_eq!(app.thinking_engine, Some("random"), "next side to move thinks next");
         assert_eq!(app.thinking_nodes, 4321);
         assert_eq!(app.history, vec!["e2e4".to_string()]);
+    }
+
+    #[test]
+    fn match_move_score_feeds_eval_bar() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.match_counter = 3;
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 0,
+            white: "ember",
+            black: "random",
+            fen: Board::startpos().to_fen(),
+        });
+        assert_eq!(app.eval_white_share(), 0.5, "no move searched yet");
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 1,
+            uci: "e2e4".into(),
+            engine_id: "ember",
+            nodes: 10,
+            score: Score::Cp(300),
+        });
+        assert!(app.eval_white_share() > 0.5, "white advantage must grow the white share");
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 2,
+            uci: "e7e5".into(),
+            engine_id: "random",
+            nodes: 10,
+            score: Score::Cp(-300),
+        });
+        assert!(app.eval_white_share() < 0.5, "black advantage must shrink it");
     }
 
     #[test]
@@ -4142,6 +4203,7 @@ mod tests {
             uci: "e2e4".into(),
             engine_id: "ember",
             nodes: 10,
+            score: Score::Cp(20),
         });
         assert!(app.history.is_empty(), "stale match move must not land on the new board");
     }

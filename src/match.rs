@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::board::{Board, Color};
-use crate::engine::{choose_candidate, EngineId, SearchContext, SearchPurpose, SearchRequest};
+use crate::engine::{
+    choose_candidate, EngineId, Score, SearchContext, SearchPurpose, SearchRequest,
+};
 use crate::engines;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +86,7 @@ pub struct Standing {
 
 pub enum MatchProgress {
     GameStarted { game_index: u32, white: EngineId, black: EngineId, fen: String },
-    MovePlayed { game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64 },
+    MovePlayed { game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score },
     GameEnded { record: GameRecord },
 }
 
@@ -385,6 +387,10 @@ where
                 uci,
                 engine_id: if turn == Color::White { white_id } else { black_id },
                 nodes: out.nodes,
+                // The chosen move's search score (White perspective): the
+                // GUI eval bar has no candidates during matches, so the
+                // runner reports the evaluation with the move.
+                score: chosen.score,
             });
             if req.delay_ms > 0 {
                 sleep_interruptible(req.delay_ms, cancel);
