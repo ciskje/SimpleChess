@@ -7,6 +7,11 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.8.0.0 in development
 
+- Iced removed entirely (owner decision): the spike module, the
+  `iced-spike` feature, the `iced` dependency and the `--iced` flag
+  are gone; eframe/egui is the only UI. Migration notes in PLAN §12,
+  AGENTS.md and QUESTIONS.md record the abandoned attempt.
+
 - Version stamped **0.8.0.0** (was 0.7.0.0): the Orion engine (own
   blind implementation, engine v0.1.0, by Orion) is registered and
   selectable everywhere. Design: parallel full-window root search

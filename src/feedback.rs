@@ -32,9 +32,9 @@ pub enum ConsoleMsg {
 pub const PROMPT: &str = "SimpleChess> ";
 pub const BANNER: &str = "SimpleChess feedback port. Type 'help'.\n";
 
-/// UI repaint wakeup, toolkit-neutral (PLAN.md §12 Iced preparation):
-/// the GUI passes its own "request repaint" closure; this module never
-/// names a concrete GUI context type.
+/// UI repaint wakeup, toolkit-neutral: the GUI passes its own
+/// "request repaint" closure; this module never names a concrete GUI
+/// context type.
 pub type RepaintFn = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// Spawn the accept loop on an already-bound listener (bind failures

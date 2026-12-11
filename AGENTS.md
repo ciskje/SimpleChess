@@ -586,12 +586,11 @@ decisions live in `QUESTIONS.md`.
   `request_repaint`, rebuilt when menu-relevant state changes). The
   egui menu bar remains as fallback on other platforms and whenever
   the native menu cannot be installed — never both at once.
-- **Iced migration prepared, spike behind a feature flag** (owner
-  request 2026-12-11): the shipped UI remains eframe/egui (PLAN §2)
-  until the board-only Iced spike in PLAN §12 passes on macOS +
-  Windows. Preparation is boundary hygiene: shared modules
-  (`feedback.rs`, `pieces.rs`) expose no egui types; `app.rs`/`main.rs`
-  are the only egui-aware files. The spike (`src/iced_spike.rs`,
-  `--iced`) is the only iced consumer and builds only with
-  `--features iced-spike` (tiny-skia renderer, spike-only); remove the
-  feature and module if the spike is abandoned.
+- **Iced migration abandoned (owner decision, 2026-12-11)**: a spike
+  and a fuller prototype were built and then dropped at the owner's
+  request ("non lo voglio"); all Iced code, the dependency, the
+  feature gate and the `--iced` flag were removed. eframe/egui is the
+  only UI. Shared modules (`feedback.rs`, `pieces.rs`) exposing no
+  egui types remains as harmless boundary hygiene. Do not restart an
+  Iced migration without a new owner decision recorded here and in
+  PLAN.md §12.

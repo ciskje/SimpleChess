@@ -1607,29 +1607,11 @@ to build it) and a **starting-position suite** (a set of FENs/
 openings identical for everyone, for more meaningful matches than
 2 games from the initial position). External UCI engines = a separate
 owner decision (it breaks the §1 "no external binaries" offline rule
-and needs a dedicated conformance gate). **GUI migration to Iced
-(owner request, 2026-12-11; prepared, not yet started).** The shipped
-UI stays eframe/egui until a spike proves the replacement: phases —
-(1) decouple shared modules from egui types (feedback repaint as a
-plain callback, pieces as PNG bytes / decoded RGBA; only `app.rs` and
-`main.rs` may know egui), (2) a board-only Iced shell (window, board
-render, click/drag, one engine reply) built and run on macOS arm64 and
-Windows, (3) port panels/menus/dialogs and the feedback snapshot/
-console surface, (4) drop eframe (the muda native menus can stay: they
-are toolkit-independent). Engines, board, match runner, settings and
-l10n are already GUI-free and must stay that way during the move;
-`Cargo.toml` gains `iced` only at phase 2, pinned like the rest. Until
-the spike passes: egui remains the only shipped UI, and nothing else
-from this list moves. **Spike shape (added 2026-12-11):** the phase-2
-spike lives behind the `iced-spike` Cargo feature and a `--iced` CLI
-flag (`src/iced_spike.rs`): one window, the board with the embedded
-piece PNGs, click/drag moves against one engine reply, and a New-game
-button — nothing else ported. The default build is unchanged (egui
-only, no iced linked); the spike uses Iced's CPU (tiny-skia) renderer
-only to prove shell/input/engine wiring; wgpu vs tiny-skia for the
-real port is decided at phase 3. The spike adopts the shipped
-app's professional palette from day one (deep-green accent `#2E7D5B`
-for selection/targets/primary actions, unchanged board square colors)
-and icon-glyph button labels with the embedded piece PNGs on the
-board. Gate: the spike builds and the window
-opens and plays a move on macOS arm64 **and** Windows.
+and needs a dedicated conformance gate). **GUI migration to Iced:
+abandoned (owner decision, 2026-12-11).** A board-only spike was
+built behind a feature flag and a fuller Iced UI was prototyped, but
+the owner chose to return to egui; all Iced code, the dependency and
+the `--iced` flag were removed and eframe/egui remains the only UI.
+Engines, board, match runner, settings and l10n stay GUI-free
+regardless; do not restart the migration without a new owner
+decision recorded here.

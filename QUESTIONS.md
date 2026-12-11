@@ -19,17 +19,12 @@ never silent).
   deviations). Revisit only if the owner plays in a non-Italian UI and
   asks. **Decided for v1** (2026-12-11, AGENTS.md adoption).
 
-- **Iced migration: open decisions for the spike.** Owner request
-  2026-12-11; phases and gate in PLAN.md §12. Still to decide at spike
-  time: (a) pin which Iced version (latest compatible at spike start,
-  then frozen like the other deps); (b) keep the muda native macOS menu
-  (toolkit-independent, current plan) vs an Iced-native menu widget;
-  (c) fallback rendering on machines without a usable GPU/wgpu driver
-  (Iced software path vs staying on egui there). Spike (2026-12-11)
-  builds with the tiny-skia CPU renderer only (`iced-spike` feature);
-  wgpu remains undecided for the real port. **Pending the macOS gate;
-  egui remains the shipped UI until the board-only gate
-  passes on macOS arm64 + Windows.**
+- **Iced migration: abandoned.** Owner request 2026-12-11 built a
+  board-only spike and then a fuller prototype; the owner then
+  decided to return to egui ("non lo voglio", 2026-12-11). All Iced
+  code, the dependency and the `--iced` flag were removed; egui is
+  the only UI. **Decided: no Iced migration unless the owner reopens
+  it with a new decision recorded in PLAN.md §12.**
 
 - **Window bounds persistence?** v1 opens at a fixed 1150×760 and does
   not restore bounds/maximized state (egui plumbing deferred;
