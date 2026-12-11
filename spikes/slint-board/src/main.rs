@@ -22,6 +22,10 @@ struct Labels {
     about: &'static str,
     ready: &'static str,
     moved: &'static str,
+    file: &'static str,
+    game: &'static str,
+    view: &'static str,
+    help: &'static str,
 }
 
 const EN: Labels = Labels {
@@ -30,6 +34,10 @@ const EN: Labels = Labels {
     about: "About",
     ready: "Ready (hotseat spike, no engine)",
     moved: "played",
+    file: "File",
+    game: "Game",
+    view: "View",
+    help: "Help",
 };
 
 const IT: Labels = Labels {
@@ -38,6 +46,10 @@ const IT: Labels = Labels {
     about: "Informazioni",
     ready: "Pronto (spike in due giocatori, nessun motore)",
     moved: "ha giocato",
+    file: "File",
+    game: "Partita",
+    view: "Vista",
+    help: "Aiuto",
 };
 
 fn piece_png_name(color: Color, role: Role) -> String {
@@ -139,6 +151,10 @@ impl Spike {
         ui.set_new_game_label(l.new_game.into());
         ui.set_engine_label(l.engine.into());
         ui.set_about_label(l.about.into());
+        ui.set_file_label(l.file.into());
+        ui.set_game_label(l.game.into());
+        ui.set_view_label(l.view.into());
+        ui.set_help_label(l.help.into());
         ui.set_lang_button_label((if self.italian { "English" } else { "Italiano" }).into());
     }
 

@@ -38,6 +38,10 @@ export component AppWindow inherits Window {
     in property <string> engine-label;
     in property <string> lang-button-label;
     in property <string> about-label;
+    in property <string> file-label;
+    in property <string> game-label;
+    in property <string> view-label;
+    in property <string> help-label;
     in property <[string]> engines;
     in-out property <int> current-engine: 0;
     callback square-clicked(int);
@@ -45,6 +49,52 @@ export component AppWindow inherits Window {
     callback engine-changed(int);
     callback toggle-lang();
     callback show-about();
+    MenuBar {
+        Menu {
+            title: root.file-label;
+            MenuItem {
+                title: root.new-game-label;
+                shortcut: @keys(Control + N);
+                activated => {
+                    root.new-game();
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: root.about-label;
+                activated => {
+                    root.show-about();
+                }
+            }
+        }
+        Menu {
+            title: root.game-label;
+            MenuItem {
+                title: root.new-game-label;
+                activated => {
+                    root.new-game();
+                }
+            }
+        }
+        Menu {
+            title: root.view-label;
+            MenuItem {
+                title: root.lang-button-label;
+                activated => {
+                    root.toggle-lang();
+                }
+            }
+        }
+        Menu {
+            title: root.help-label;
+            MenuItem {
+                title: root.about-label;
+                activated => {
+                    root.show-about();
+                }
+            }
+        }
+    }
     VerticalLayout {
         padding: 12px;
         spacing: 10px;
