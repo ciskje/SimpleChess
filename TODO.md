@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint eval chart trace does not start at centre (owner
+      report) — prepend a zero origin point at the plot's left
+      edge so the line always starts at =0 then follows values —
+      done: Verified: `cargo test --release` (alt target dir) 152
+      passed incl. updated eval-commands assert (origin segment);
+      test-instance screenshot shows the trace starting on the
+      zero line at the plot's left edge (2026-12-12). Applies from
+      the next launch
 - [x] `ui`: budget type names simplified (owner request) — the
       Slint kind combo used missing l10n keys
       (`app.budget_depth`/`app.budget_time` showed raw key text);

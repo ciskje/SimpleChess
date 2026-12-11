@@ -2487,21 +2487,23 @@ fn eval_chart_max(trace: &[i32]) -> i32 {
 }
 
 fn eval_commands(trace: &[i32], width: f32, height: f32) -> String {
-    if trace.len() < 2 {
+    if trace.is_empty() {
         return String::new();
     }
     let pad = 6.0f32;
     let mid = height / 2.0;
     let n = trace.len() as f32;
-    let mut out = String::new();
+    // Start at the zero origin (left edge, vertical centre) so the
+    // trace always begins at =0, then follow the searched values.
+    let mut out = format!("M 40.0 {mid:.1}");
     for (i, v) in trace.iter().enumerate() {
-        let x = 40.0 + (i as f32 / (n - 1.0)) * (width - 46.0);
-        let y = mid - (*v as f32 / eval_chart_max(trace) as f32) * (mid - pad);
-        if i == 0 {
-            out.push_str(&format!("M {x:.1} {y:.1}"));
+        let x = if trace.len() == 1 {
+            40.0
         } else {
-            out.push_str(&format!(" L {x:.1} {y:.1}"));
-        }
+            40.0 + (i as f32 / (n - 1.0)) * (width - 46.0)
+        };
+        let y = mid - (*v as f32 / eval_chart_max(trace) as f32) * (mid - pad);
+        out.push_str(&format!(" L {x:.1} {y:.1}"));
     }
     out
 }
@@ -3689,9 +3691,9 @@ mod tests {
         let s = score_commands(&[1.0, 1.5], 4, 2.0, 328.0, 104.0);
         assert!(s.starts_with("M "), "origin move: {s}");
         assert_eq!(s.matches(" L ").count(), 2, "one point per game: {s}");
-        assert_eq!(eval_commands(&[100], 328.0, 84.0), "");
+        assert!(eval_commands(&[100], 328.0, 84.0).starts_with("M 40.0 42.0"));
         let e = eval_commands(&[0, 1500, -1500], 328.0, 84.0);
-        assert_eq!(e.matches(" L ").count(), 2, "trace points: {e}");
+        assert_eq!(e.matches(" L ").count(), 3, "origin plus trace points: {e}");
         // Zero value sits at vertical centre (84/2 = 42).
         assert!(e.contains(" 42.0"), "zero at centre: {e}");
     }

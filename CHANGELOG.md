@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint eval chart trace now starts at the centre (owner
+  report): the path is prepended with a zero origin point at the
+  plot's left edge, so the line always begins at =0 on the zero
+  line and then follows the searched values (a single-point
+  trace draws just the origin segment). Verified: 152 tests
+  (alt target dir); test-instance screenshot shows the trace
+  starting on the zero line at the left edge.
 - License change (owner decision, 2026-12-12): the program adopts
   Slint's GPLv3 terms — `LICENSE` now holds the GPL-3.0-only text
   and Cargo declares `license = "GPL-3.0-only"`, replacing the
