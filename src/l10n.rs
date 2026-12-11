@@ -150,6 +150,13 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Punktestand pro Partie",
             "Puntuación por partida",
         ],
+        "app.eval_chart" => [
+            "Evaluation (centipawns)",
+            "Évaluation (centipièces)",
+            "Valutazione (centipedoni)",
+            "Bewertung (Centibauern)",
+            "Evaluación (centipeones)",
+        ],
         "app.opening_book" => [
             "Opening book",
             "Livre d'ouvertures",
@@ -668,6 +675,7 @@ pub const KEYS: &[&str] = &[
     "app.standings",
     "app.score_chart",
     "app.opening_book",
+    "app.eval_chart",
     "app.match_progress",
     "app.error_same_engine",
     "app.fix_black_engine",

@@ -102,6 +102,9 @@ pub struct App {
     match_eval: Option<Score>,
     /// True while the runner is playing seeded opening-book plies.
     book_active: bool,
+    /// Live eval trace of the current match game: searched-move scores
+    /// (White perspective, clamped) per ply, book plies excluded.
+    eval_trace: Vec<i32>,
     search_depth: u32,
     thinking_engine: Option<EngineId>,
     thinking_nodes: u64,
@@ -287,6 +290,7 @@ impl App {
             candidates: Vec::new(),
             match_eval: None,
             book_active: false,
+            eval_trace: Vec::new(),
             search_depth: 0,
             thinking_engine: None,
             thinking_nodes: 0,
@@ -1557,6 +1561,93 @@ impl App {
         }
     }
 
+    /// Live centipawn evaluation trace (White perspective) for the
+    /// current match game, under the cumulative points chart. The
+    /// y-axis is symmetric around 0 and rescales to the trace range
+    /// (min 100 cp, clamped at 1500 cp); mate scores saturate at the
+    /// clamp. Empty trace (book only / no searched move yet) still
+    /// renders the axes.
+    fn draw_eval_chart(&self, ui: &mut egui::Ui, trace: &[i32]) {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::Vec2::new(ui.available_width(), 70.0),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(25, 25, 25));
+        let left = rect.min.x + 36.0;
+        let right = rect.max.x - 8.0;
+        let top = rect.min.y + 4.0;
+        let bottom = rect.max.y - 14.0;
+        let plot_w = (right - left).max(1.0);
+        let plot_h = (bottom - top).max(1.0);
+        let max_abs = (trace.iter().map(|v| v.abs()).max().unwrap_or(100).max(100) + 99) / 100 * 100;
+        let max_abs = max_abs.min(1500);
+        let y_at = |v: i32| bottom - plot_h * ((v as f32 / max_abs as f32) * 0.5 + 0.5);
+        let small = egui::FontId::proportional(10.0);
+        let zero_y = y_at(0);
+        for (label, y) in [
+            (format!("+{max_abs}"), y_at(max_abs)),
+            ("0".to_string(), zero_y),
+            (format!("-{max_abs}"), y_at(-max_abs)),
+        ] {
+            painter.text(
+                egui::Pos2::new(left - 4.0, y),
+                egui::Align2::RIGHT_CENTER,
+                label,
+                small.clone(),
+                egui::Color32::GRAY,
+            );
+        }
+        let axis = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(140, 140, 140));
+        let faint = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(80, 80, 80));
+        painter.line_segment(
+            [egui::Pos2::new(left, zero_y), egui::Pos2::new(right, zero_y)],
+            axis,
+        );
+        painter.line_segment(
+            [egui::Pos2::new(left, top), egui::Pos2::new(left, bottom)],
+            faint,
+        );
+        painter.line_segment(
+            [egui::Pos2::new(left, bottom), egui::Pos2::new(right, bottom)],
+            faint,
+        );
+        if !trace.is_empty() {
+            let green = egui::Color32::from_rgb(40, 180, 80);
+            let x_at = |i: usize| {
+                if trace.len() == 1 {
+                    left
+                } else {
+                    left + plot_w * i as f32 / (trace.len() - 1) as f32
+                }
+            };
+            let mut prev = egui::Pos2::new(x_at(0), y_at(trace[0]));
+            painter.circle_filled(prev, 2.5_f32, green);
+            for (i, &v) in trace.iter().enumerate().skip(1) {
+                let p = egui::Pos2::new(x_at(i), y_at(v));
+                painter.line_segment([prev, p], egui::Stroke::new(2.0_f32, green));
+                painter.circle_filled(p, 2.5_f32, green);
+                prev = p;
+            }
+            painter.text(
+                egui::Pos2::new(x_at(0), bottom + 7.0),
+                egui::Align2::CENTER_CENTER,
+                "1",
+                small.clone(),
+                egui::Color32::GRAY,
+            );
+            if trace.len() > 1 {
+                painter.text(
+                    egui::Pos2::new(x_at(trace.len() - 1), bottom + 7.0),
+                    egui::Align2::CENTER_CENTER,
+                    trace.len().to_string(),
+                    small,
+                    egui::Color32::GRAY,
+                );
+            }
+        }
+    }
+
     fn poll_events(&mut self) {
         loop {
             match self.engine_rx.try_recv() {
@@ -1710,6 +1801,7 @@ impl App {
                     self.thinking_nodes = 0;
                     self.match_eval = None;
                     self.book_active = false;
+                    self.eval_trace.clear();
                     self.thinking_max_depth = if self.match_budget_time {
                         0
                     } else {
@@ -1740,6 +1832,10 @@ impl App {
                     self.thinking_nodes = nodes;
                     self.match_eval = Some(score);
                     self.book_active = book;
+                    if !book {
+                        self.eval_trace
+                            .push(score.white_value().clamp(-1500, 1500));
+                    }
                     self.thinking_started = Some(Instant::now());
                 }
             }
@@ -3453,6 +3549,9 @@ impl eframe::App for App {
                     ui.separator();
                     ui.heading(self.tr("app.score_chart", &[]));
                     self.draw_score_chart(ui, &series);
+                    ui.separator();
+                    ui.heading(self.tr("app.eval_chart", &[]));
+                    self.draw_eval_chart(ui, &self.eval_trace);
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(key) = crate::analysis::opening_key(&self.history) {
@@ -4520,6 +4619,60 @@ mod tests {
         app.thinking_max_depth = 0;
         app.search_depth = 0;
         assert_eq!(app.thinking_depth_text(), "…", "no bare Depth 0");
+    }
+
+    #[test]
+    fn eval_trace_tracks_searched_moves_only() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.match_counter = 3;
+        app.match_total = 2;
+        let started = |app: &mut App, game_index: u32| {
+            app.on_engine_event(EngineEvent::MatchGameStarted {
+                match_id: 3,
+                game_index,
+                white: "ember",
+                black: "random",
+                fen: Board::startpos().to_fen(),
+            });
+        };
+        started(&mut app, 0);
+        assert!(app.eval_trace.is_empty());
+        // Book ply: played by the runner, no search score -> not traced.
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 1,
+            uci: "e2e4".into(),
+            engine_id: "ember",
+            nodes: 0,
+            score: Score::Cp(0),
+            book: true,
+        });
+        assert!(app.eval_trace.is_empty(), "book plies are not traced");
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 2,
+            uci: "e7e5".into(),
+            engine_id: "random",
+            nodes: 10,
+            score: Score::Cp(150),
+            book: false,
+        });
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 3,
+            uci: "d2d4".into(),
+            engine_id: "ember",
+            nodes: 10,
+            score: Score::Mate(1),
+            book: false,
+        });
+        assert_eq!(app.eval_trace, vec![150, 1500], "mate saturates at the clamp");
+        started(&mut app, 1);
+        assert!(app.eval_trace.is_empty(), "a new game resets the trace");
     }
 
     #[test]
