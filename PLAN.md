@@ -1124,7 +1124,10 @@ automatic analysis.
 
 The heart of the mode is `match::run_match`: pure, synchronous, no UI.
 The engine thread calls it (translating progress into `Match*` events,
-§4.2) and so does the `--match` CLI. Types:
+§4.2) and so does the `--match` CLI. The match panel shows the per-game
+White/Black assignment, the standings, and a cumulative score-by-game
+chart (one line per engine, updated live as games end and final at match
+end). Types:
 
 ```rust
 pub enum MatchBudget { FixedDepth(u32), FixedTimeMs(u64) }
@@ -1132,7 +1135,7 @@ pub enum MatchBudget { FixedDepth(u32), FixedTimeMs(u64) }
 pub struct MatchRequest {
     pub match_id: u64,
     pub engine_a: EngineId, pub engine_b: EngineId,  // "a" is White in game 1
-    pub games: u32,                                  // UI: 2|4|6|10
+    pub games: u32,                                  // UI: 2|4|8|16
     pub start_fen: String,                           // same for every game
     pub budget: MatchBudget,                         // identical for both (§5.9)
     pub max_plies: u32,                              // default 200
@@ -1174,8 +1177,8 @@ pub fn match_pgn(games: &[GameRecord], budget_label: &str, seed: u64) -> String;
 `run_match` algorithm (follow literally):
 
 1. For each `game_index` in `0..req.games`: colors from
-   `pair_colors` (even: a=White; odd: swapped — so with 2/4/6 games
-   every engine has White half the time). If `cancel` is set: stop
+   `pair_colors` (even: a=White; odd: swapped — so with an even number
+   of games every engine has White half the time). If `cancel` is set: stop
    everything and return **completed** games only (the game in
    progress is discarded, it does not enter the standings).
 2. Create **fresh instances** of both engines (`create_engine`), board

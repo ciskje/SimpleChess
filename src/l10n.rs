@@ -143,6 +143,13 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Tabelle",
             "Clasificación",
         ],
+        "app.score_chart" => [
+            "Score by game",
+            "Score par partie",
+            "Punteggio per partita",
+            "Punktestand pro Partie",
+            "Puntuación por partida",
+        ],
         "app.match_progress" => [
             "Game {0} of {1}",
             "Partie {0} sur {1}",
@@ -645,6 +652,7 @@ pub const KEYS: &[&str] = &[
     "app.speed_watch",
     "app.speed_calm",
     "app.standings",
+    "app.score_chart",
     "app.match_progress",
     "app.error_same_engine",
     "app.fix_black_engine",

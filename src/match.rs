@@ -236,6 +236,58 @@ pub fn standings(games: &[GameRecord]) -> Vec<Standing> {
     out
 }
 
+/// Cumulative points after each game, for the score chart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreSeries {
+    pub engine_a: EngineId,
+    pub points_a: Vec<f64>,
+    pub engine_b: EngineId,
+    pub points_b: Vec<f64>,
+}
+
+/// Cumulative score per game for the two engines (`engine_a` = White of
+/// game 1; `points_*[i]` is the total after game `i`). `None` when there
+/// are no games or fewer than two distinct engines.
+pub fn score_series(games: &[GameRecord]) -> Option<ScoreSeries> {
+    let first = games.first()?;
+    let (a, b) = (first.white, first.black);
+    if a == b {
+        return None;
+    }
+    let mut series = ScoreSeries {
+        engine_a: a,
+        points_a: Vec::with_capacity(games.len()),
+        engine_b: b,
+        points_b: Vec::with_capacity(games.len()),
+    };
+    let (mut pa, mut pb) = (0.0f64, 0.0f64);
+    for g in games {
+        match g.result {
+            "1-0" => {
+                if g.white == a {
+                    pa += 1.0;
+                } else {
+                    pb += 1.0;
+                }
+            }
+            "0-1" => {
+                if g.white == a {
+                    pb += 1.0;
+                } else {
+                    pa += 1.0;
+                }
+            }
+            _ => {
+                pa += 0.5;
+                pb += 0.5;
+            }
+        }
+        series.points_a.push(pa);
+        series.points_b.push(pb);
+    }
+    Some(series)
+}
+
 fn engine_label(id: EngineId) -> String {
     match engines::all_engines().into_iter().find(|i| i.id == id) {
         Some(info) => format!("{} {}", info.id, info.version),
@@ -602,6 +654,22 @@ mod tests {
         // random has more points here? ember: W+D+L = 3 x2-points; random same 3 -> wins tie,
         // then id order: ember first.
         assert_eq!(table[0].engine_id, "ember");
+    }
+
+    #[test]
+    fn score_series_accumulates_per_game() {
+        assert!(score_series(&[]).is_none());
+        let games = vec![
+            record(0, "ember", "random", "1-0"),
+            record(1, "random", "ember", "1/2-1/2"),
+            record(2, "ember", "random", "0-1"),
+        ];
+        let s = score_series(&games).expect("two engines over three games");
+        assert_eq!(s.engine_a, "ember");
+        assert_eq!(s.engine_b, "random");
+        assert_eq!(s.points_a, vec![1.0, 1.5, 1.5]);
+        assert_eq!(s.points_b, vec![0.0, 0.5, 1.5]);
+        assert!(score_series(&[record(0, "ember", "ember", "1-0")]).is_none());
     }
 
     #[test]

@@ -188,6 +188,15 @@ fn static_engine_id(id: &str) -> EngineId {
         .unwrap_or(engines::DEFAULT_ENGINE)
 }
 
+/// Points total for display: integers bare, halves with one decimal.
+fn fmt_half(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.1}")
+    }
+}
+
 fn engine_name(id: &str) -> String {
     engines::all_engines()
         .into_iter()
@@ -1380,6 +1389,114 @@ impl App {
             ))
         } else {
             None
+        }
+    }
+
+    /// Cumulative-points chart under the match standings: one line per
+    /// engine over game numbers (origin = before game 1), updated live
+    /// as games complete and final at match end. Hand-drawn with the
+    /// painter — no plotting crate.
+    fn draw_score_chart(&self, ui: &mut egui::Ui, series: &crate::r#match::ScoreSeries) {
+        let n = series.points_a.len();
+        if n == 0 {
+            return;
+        }
+        let (rect, _) = ui.allocate_exact_size(
+            egui::Vec2::new(ui.available_width(), 120.0),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter();
+        let left = rect.min.x + 28.0;
+        let right = rect.max.x - 8.0;
+        let top = rect.min.y + 30.0;
+        let bottom = rect.max.y - 18.0;
+        let plot_w = (right - left).max(1.0);
+        let plot_h = (bottom - top).max(1.0);
+        let max_pts = series
+            .points_a
+            .iter()
+            .chain(series.points_b.iter())
+            .cloned()
+            .fold(1.0f64, f64::max)
+            .ceil();
+        let x_at = |k: usize| left + plot_w * k as f32 / n as f32;
+        let y_at = |v: f64| bottom - plot_h * (v / max_pts) as f32;
+        let small = egui::FontId::proportional(10.0);
+        let axis = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(140, 140, 140));
+
+        // Horizontal gridlines at integer points with y labels.
+        let mut gv = 0.0f64;
+        while gv <= max_pts {
+            let y = y_at(gv);
+            painter.line_segment(
+                [egui::Pos2::new(left, y), egui::Pos2::new(right, y)],
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(80, 80, 80)),
+            );
+            painter.text(
+                egui::Pos2::new(left - 4.0, y),
+                egui::Align2::RIGHT_CENTER,
+                format!("{gv:.0}"),
+                small.clone(),
+                egui::Color32::GRAY,
+            );
+            gv += 1.0;
+        }
+        painter.line_segment(
+            [egui::Pos2::new(left, top), egui::Pos2::new(left, bottom)],
+            axis,
+        );
+        painter.line_segment(
+            [egui::Pos2::new(left, bottom), egui::Pos2::new(right, bottom)],
+            axis,
+        );
+
+        // Series lines + per-game dots.
+        let colors = [
+            egui::Color32::from_rgb(235, 235, 235),
+            egui::Color32::from_rgb(240, 170, 60),
+        ];
+        let trails: [&Vec<f64>; 2] = [&series.points_a, &series.points_b];
+        for (idx, pts) in trails.iter().enumerate() {
+            let color = colors[idx];
+            let mut prev = egui::Pos2::new(x_at(0), y_at(0.0));
+            for (i, &v) in pts.iter().enumerate() {
+                let p = egui::Pos2::new(x_at(i + 1), y_at(v));
+                painter.line_segment([prev, p], egui::Stroke::new(2.0_f32, color));
+                painter.circle_filled(p, 3.0, color);
+                prev = p;
+            }
+        }
+
+        // Legend with final totals, stacked top-left inside the plot.
+        let names = [engine_name(series.engine_a), engine_name(series.engine_b)];
+        let finals = [
+            *series.points_a.last().unwrap_or(&0.0),
+            *series.points_b.last().unwrap_or(&0.0),
+        ];
+        for (idx, name) in names.iter().enumerate() {
+            painter.text(
+                egui::Pos2::new(left + 6.0, rect.min.y + 8.0 + idx as f32 * 12.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{} {}", name, fmt_half(finals[idx])),
+                small.clone(),
+                colors[idx],
+            );
+        }
+
+        // X labels: game numbers along the bottom.
+        let stride = if n > 16 { 2 } else { 1 };
+        let mut g = 1usize;
+        while g <= n {
+            if g % stride == 1 || g == n {
+                painter.text(
+                    egui::Pos2::new(x_at(g), bottom + 8.0),
+                    egui::Align2::CENTER_CENTER,
+                    g.to_string(),
+                    small.clone(),
+                    egui::Color32::GRAY,
+                );
+            }
+            g += 1;
         }
     }
 
@@ -3571,6 +3688,11 @@ impl eframe::App for App {
                             s.draws,
                             s.losses
                         ));
+                    }
+                    if let Some(series) = crate::r#match::score_series(&self.match_records) {
+                        ui.separator();
+                        ui.heading(self.tr("app.score_chart", &[]));
+                        self.draw_score_chart(ui, &series);
                     }
                 }
 
