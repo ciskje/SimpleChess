@@ -397,6 +397,7 @@ export component AppWindow inherits Window {
             spacing: 8px;
             alignment: start;
             RadioGroup {
+                orientation: Orientation.horizontal;
                 for label[idx] in root.mode-labels: RadioButton {
                     text: label;
                     checked: root.mode == idx;
@@ -405,28 +406,13 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.mode == 0: HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.difficulty-label;
-                    vertical-alignment: center;
-                }
-                RadioGroup {
-                    for label[lvl] in root.level-labels: RadioButton {
-                        text: label;
-                        checked: root.level == lvl + 1;
-                        toggled => {
-                            root.level-changed(lvl + 1);
-                        }
-                    }
-                }
-                RadioGroup {
-                    for label[c] in root.color-labels: RadioButton {
-                        text: label;
-                        checked: root.player-color == c;
-                        toggled => {
-                            root.color-changed(c);
-                        }
+            if root.mode == 0: RadioGroup {
+                orientation: Orientation.horizontal;
+                for label[c] in root.color-labels: RadioButton {
+                    text: label;
+                    checked: root.player-color == c;
+                    toggled => {
+                        root.color-changed(c);
                     }
                 }
             }

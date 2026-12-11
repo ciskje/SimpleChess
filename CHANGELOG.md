@@ -7,6 +7,10 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint command bar: difficulty is menu-only again (Game ▸
+  Difficulty submenu); the mode and player-color radio groups are
+  now horizontal in a single row like egui (owner request).
+  Verified: release screenshot of the default Slint window.
 - Default window flipped to Slint (owner decision, 2026-12-11;
   app 0.9.0.0): bare launches open the Slint window at full parity
   (increments 1–3 + drag below); `--egui` keeps the legacy window

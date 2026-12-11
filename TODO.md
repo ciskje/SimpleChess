@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint command bar layout (owner request) — difficulty
+      back to menu-only (remove the level radios from the bar; the
+      Game ▸ Difficulty submenu stays), mode (and player color)
+      radio groups horizontal like egui instead of vertical stacks
+      — done: Verified: release screenshot shows one horizontal
+      mode row (Against engine/Engine vs engine/Analysis/Two
+      players + White/Black), no difficulty in the bar, default
+      launch is Slint v0.9 (2026-12-11)
 - [x] `ui`: Slint is now the default window (owner decision
       2026-12-11) — bare launches and `--console`/`--port` open
       Slint, `--egui` keeps the legacy window as explicit fallback,
