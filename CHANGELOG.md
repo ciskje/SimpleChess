@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.6.0.0 in development
 
+- Language selection moved from the command bar into the menu: the
+  label + autonym buttons are gone from the bar; View > Language
+  (radio, persisted, live) is the only picker, in both the egui menu
+  bar and the native macOS menu. The theme cycle button stays in the
+  command bar. Verified: `cargo test --release` 123 passed with
+  0 warnings, gate OK, GUI smoke.
+
 - Player labels above and below the board in every mode: engine name
   per engine-driven side, localized "Human" for a human-driven side
   (both sides in Analysis/Two players); the top label always names the

@@ -12,6 +12,12 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `menus`: move language selection into the menu only — removed
+      the language label + autonym buttons from the command bar (View ▸
+      Language radio already exists in both the egui menu bar and the
+      native macOS menu); the theme cycle button stays in the bar —
+      done: Verified: `cargo test --release` 123 passed 0 warnings,
+      gate OK, GUI smoke launches (2026-12-11)
 - [x] `ui`: player labels above/below the board — engine name per side
       (or "Human" for the human side in VsEngine, both sides in
       Analysis/Two players), following the flip (top label = side

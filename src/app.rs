@@ -3652,14 +3652,8 @@ impl eframe::App for App {
                     ui.spinner();
                 }
                 ui.separator();
-                ui.label(self.tr("app.language", &[]));
-                for (code, name) in l10n::CODES.iter().zip(l10n::AUTONYMS.iter()) {
-                    let mark = if self.lang == *code { "✓ " } else { "" };
-                    if ui.button(format!("{mark}{name}")).clicked() {
-                        self.set_language(code);
-                    }
-                }
-                ui.separator();
+                // Language selection lives in View > Language (both
+                // menu bars); the command bar only cycles the theme.
                 let theme_name = self.tr(theme_l10n_key(&self.settings.theme), &[]);
                 let theme_btn =
                     ui.button(format!("{}: {}", self.tr("app.theme", &[]), theme_name));
