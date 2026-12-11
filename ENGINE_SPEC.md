@@ -276,6 +276,17 @@ impl Board {
    prominent dialog; in matches the game is scored as a loss. There
    is no partial credit and no silent discard — validate mentally
    against §4 before delivering.
+10. **Match openings are external**: in matches started from the
+   standard start position, the runner (not your engine) first plays a
+   seeded opening-book line; you are then asked to search the resulting
+   position, with either side possibly to move. Book plies are not
+   searched moves and need nothing from you — the §3.6 genuine-best
+   rule applies to every position you are actually asked to search.
+   The match seed reproducibly selects the line (same seed + same build
+   = same match); your per-search determinism is unchanged. Matches
+   from a custom FEN skip the book. (If you test your engine directly
+   from the start position, expect the same game every time — the
+   variation happens in the runner, before your search.)
 
 ## 4. Conformance positions (must pass)
 

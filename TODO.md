@@ -20,6 +20,11 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `docs`: seeded opening-book note added to `ENGINE_SPEC.md` §3.10
+      (book plies are runner-side; the engine simply searches the
+      resulting position, either side to move; seed reproducibility and
+      the genuine-best contract unchanged) — Verified: grep + release
+      gate OK (2026-12-11)
 - [x] `docs`: MIT `LICENSE` added (text downloaded from the choosealicense
       MIT template, © 2026 Francesco Ferrara), `README.md` rewritten
       (features, engines, DMG/source run, CLI, feedback interface,

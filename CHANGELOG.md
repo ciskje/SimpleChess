@@ -90,6 +90,9 @@ Release notes on GitHub mirror these sections in English.
 - Docs: MIT `LICENSE` added; README rewritten (features, engines, run
   instructions, CLI, feedback interface) with a real GUI screenshot
   (`screenshots/main-window.png`).
+- Docs: `ENGINE_SPEC.md` §3.10 notes the seeded opening book — book plies
+  are runner-side and engines simply search the resulting position, so
+  match openings vary with no engine contract change.
 - Version stamped **0.3.0.0** (was 0.2.0.0): M4 study aids (coach move
   classification with explanatory dialogs, hanging pieces, opening
   names, material/captures panel) plus the M5 polish pass and the
