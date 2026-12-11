@@ -903,6 +903,7 @@ diagnostic surface in English, never localized):
 ```text
 simplechess --selfcheck
 simplechess --diag [--engine ember]
+simplechess --bench
 simplechess --match <white_id> <black_id> [--games N] [--depth D | --time-ms M]
             [--max-plies N] [--seed S] [--out FILE.pgn]
 ```
@@ -913,6 +914,10 @@ simplechess --match <white_id> <black_id> [--games N] [--depth D | --time-ms M]
   given one): depth-3 bench on startpos and Kiwipete, prints
   id/nodes/ms/nps/best move. This is how registered engines are compared
   before they even play.
+- `--bench`: host CPU capability in the same spirit — fixed-duration
+  single-threaded integer, floating-point and memory-streaming workloads
+  plus a chess perft rate (Kiwipete depth 4), so `--diag` numbers can be
+  read against the machine instead of in the abstract.
 - `--match`: plays the clash with `match::run_match` (§6.6) with no
   window; prints one line per game and the final standings; PGN to
   stdout, or to `FILE` with `--out` (standings stay on stdout).

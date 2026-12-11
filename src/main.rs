@@ -1,8 +1,9 @@
 //! SimpleChess entry point: GUI window or headless CLI
-//! (`--selfcheck` / `--diag` / `--match` / `--console` / `--port`).
+//! (`--selfcheck` / `--diag` / `--bench` / `--match` / `--console` / `--port`).
 
 mod analysis;
 mod app;
+mod bench;
 mod board;
 mod engine;
 mod engines;
@@ -21,7 +22,7 @@ use board::Board;
 use engine::{SearchContext, SearchOutput, SearchPurpose, SearchRequest};
 use r#match::{match_pgn, run_match, standings, MatchBudget, MatchProgress, MatchRequest};
 
-const USAGE: &str = "usage:\n  simplechess                      open the window (TCP feedback port on 127.0.0.1:8765)\n  simplechess --console          open the window + stdin feedback console\n  simplechess [--console] --port ADDR|off  feedback TCP bind address (default 127.0.0.1:8765, LAN opt-in 0.0.0.0:8765)\n  simplechess --selfcheck        headless spot checks (exit 1 on failure)\n  simplechess --diag [--engine ID]  per-engine bench (depth 3)\n  simplechess --match WHITE BLACK [--games N] [--depth D | --time-ms M] [--max-plies N] [--seed S] [--out FILE.pgn]";
+const USAGE: &str = "usage:\n  simplechess                      open the window (TCP feedback port on 127.0.0.1:8765)\n  simplechess --console          open the window + stdin feedback console\n  simplechess [--console] --port ADDR|off  feedback TCP bind address (default 127.0.0.1:8765, LAN opt-in 0.0.0.0:8765)\n  simplechess --selfcheck        headless spot checks (exit 1 on failure)\n  simplechess --diag [--engine ID]  per-engine bench (depth 3)\n  simplechess --bench            host CPU benchmark (int/float/memory + perft)\n  simplechess --match WHITE BLACK [--games N] [--depth D | --time-ms M] [--max-plies N] [--seed S] [--out FILE.pgn]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -58,6 +59,14 @@ fn dispatch(args: &[String]) -> i32 {
             }
         }
         "--diag" => run_diag(args),
+        "--bench" => {
+            if args.len() > 1 {
+                eprintln!("{USAGE}");
+                2
+            } else {
+                run_bench()
+            }
+        }
         "--match" => run_match_cli(args),
         _ => {
             eprintln!("{USAGE}");
@@ -272,6 +281,24 @@ fn run_diag(args: &[String]) -> i32 {
         ok &= bench_one(id, "kiwipete", &kiwipete);
     }
     if ok { 0 } else { 1 }
+}
+
+fn run_bench() -> i32 {
+    println!(
+        "SimpleChess v{} cpu bench — {} / {}",
+        version::FULL,
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+    println!("logical cores available: {cores} (engines search single-threaded)");
+    for line in bench::report_lines(1000) {
+        println!("{line}");
+    }
+    println!("compare against: --diag (per-engine nodes/sec on this machine)");
+    0
 }
 
 fn opt_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {

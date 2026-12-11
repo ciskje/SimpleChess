@@ -53,7 +53,7 @@ SimpleChess/
   assets/pieces/             // embedded piece PNGs + preview.png contact sheet
   src/                       // code (Cargo idiomatic layout — deliberate
                              //   deviation from MandelF's source/, §below)
-    main.rs                  // entry point + CLI (--selfcheck/--diag/--match/--console/--port)
+    main.rs                  // entry point + CLI (--selfcheck/--diag/--bench/--match/--console/--port)
     app.rs board.rs engine.rs           // per PLAN.md §3
     analysis.rs              // M4 coach/openings — not created yet
     engines/                 // one module per AI author + mod.rs registry
@@ -61,7 +61,7 @@ SimpleChess/
     match.rs                 // engine-vs-engine runner (pure, §6.6)
     feedback.rs              // TCP feedback command port (§Feedback port)
     pieces.rs                // embedded piece PNGs → egui textures
-    version.rs l10n.rs settings.rs log.rs      // workflow modules (§below)
+    version.rs l10n.rs settings.rs log.rs bench.rs  // workflow modules (§below); bench.rs = CPU workloads for --bench
   tools/
     check_release.py         // conformance gate (§Tests): l10n/version/tags
     make_pieces.py           // regenerates assets/pieces/*.png
@@ -278,6 +278,7 @@ cargo test                         # unit suite (PLAN.md §9 + below)
 cargo run                          # opens the window
 cargo run --release -- --selfcheck # headless spot checks, exit 1 on failure
 cargo run --release -- --diag      # version/platform + per-engine bench numbers
+cargo run --release -- --bench     # host CPU capability (int/float/memory + perft)
 cargo run --release -- --match ember random --games 2 --depth 3
                                      # headless engine clash, prints results
 python3 tools/check_release.py     # release gate: l10n/version/tag coherence
@@ -318,7 +319,9 @@ gate + CHANGELOG "Verified:" lines):
 + best move and score — this is how Ember vs Qwen4 speed is compared
 before they play. Record numbers in `CHANGELOG.md` whenever engine
 performance changes; a regression claim without a `--diag` run does not
-exist.
+exist. `--bench` measures the host CPU itself (fixed-duration
+single-threaded integer/float/memory workloads + perft rate) so `--diag`
+numbers can be read against the machine.
 
 ## Log / diagnostics
 
