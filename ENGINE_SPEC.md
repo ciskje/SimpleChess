@@ -1,17 +1,30 @@
-# Qwen4 Engine — Implementation Specification
+# Engine Implementation Specification — template
 
-> **Assignment**: write the `qwen4` chess engine for SimpleChess from
-> scratch, as an original implementation by Qwen4. The deliverable is
-> one file: `src/engines/qwen4.rs` (currently an empty placeholder).
+> **Assignment**: write a new chess engine for SimpleChess from
+> scratch, as an original implementation by its author. The
+> deliverable is one file: `src/engines/<engine-id>.rs`.
+>
+> **Template — the integrator fills in three values before handing
+> this out** (replace every placeholder token in this file):
+>
+> | Token | Meaning | Example |
+> |---|---|---|
+> | `<engine-id>` | lowercase id, stable forever | `falcon` |
+> | `<Author>` | author display name (metadata + UI) | `Falcon` |
+> | `<Name>` | PascalCase prefix for the engine struct | `Falcon` |
+>
+> The integrator also adds the `engine.<engine-id>.desc` row to
+> `src/l10n.rs` before delivery (see §6 step 1).
 
 ## 0. Isolation rules — FUNDAMENTAL
 
 This engine must be an **independent implementation**. To guarantee
-that, the following are **forbidden reads** in the Qwen4 working
-session. Do not open, grep, copy from, or reconstruct them — including
-via git history (`git log`/`git show` of past versions counts):
+that, the following are **forbidden reads** in the engine-author
+working session. Do not open, grep, copy from, or reconstruct them —
+including via git history (`git log`/`git show` of past versions
+counts):
 
-- `src/engines/ember.rs` and `src/engines/random.rs` (other engines)
+- every other engine module in `src/engines/` (other AIs' implementations)
 - the search/evaluation **implementation** inside `src/engine.rs`:
   `AlphaBetaEngine`, `negamax`, `quiescence`, `evaluate`, move
   ordering, piece-square tables, `EngineConfig`, root search
@@ -27,8 +40,8 @@ definitions in §2 are the contract — import exactly those names.)
 If anything here is ambiguous, choose the simplest legal behavior
 satisfying the contract and note the assumption in a code comment and
 in your final report. Do not edit any file other than
-`src/engines/qwen4.rs` (registration is done by the integrator after
-delivery — see §6).
+`src/engines/<engine-id>.rs` (registration is done by the integrator
+after delivery — see §6).
 
 ## 1. What you are building
 
@@ -62,23 +75,23 @@ use crate::engine::{
 
 pub fn info() -> EngineInfo {
     EngineInfo {
-        id: "qwen4",
-        name: "Qwen4",
-        author: "Qwen4",
+        id: "<engine-id>",
+        name: "<Author>",
+        author: "<Author>",
         version: "0.1.0",
-        description_key: "engine.qwen4.desc",
+        description_key: "engine.<engine-id>.desc",
     }
 }
 
-pub struct Qwen4Engine {
+pub struct <Name>Engine {
     // your own immutable configuration, if any
 }
 
-pub fn create() -> Qwen4Engine {
-    Qwen4Engine { /* ... */ }
+pub fn create() -> <Name>Engine {
+    <Name>Engine { /* ... */ }
 }
 
-impl ChessEngine for Qwen4Engine {
+impl ChessEngine for <Name>Engine {
     fn info(&self) -> EngineInfo {
         info()
     }
@@ -124,7 +137,7 @@ pub enum SearchPurpose {
 }
 
 pub struct SearchRequest {
-    pub engine_id: &'static str,   // always "qwen4" for you
+    pub engine_id: &'static str,   // always "<engine-id>" for you
     pub fen: String,               // == board position, informational
     pub request_id: u64,
     pub purpose: SearchPurpose,
@@ -293,10 +306,12 @@ must find, never *how*.)
 
 ## 6. Delivery & registration (integrator steps, not yours)
 
-After you deliver `src/engines/qwen4.rs` and report, the integrator:
+After you deliver `src/engines/<engine-id>.rs` and report, the
+integrator:
 
-1. Adds `"qwen4"` to the registry in `src/engines/mod.rs`
-   (`all_engines()` + `create_engine()` arm).
+1. Adds the `engine.<engine-id>.desc` row to `src/l10n.rs` (all five
+   languages) and `"<engine-id>"` to the registry in
+   `src/engines/mod.rs` (`all_engines()` + `create_engine()` arm).
 2. Runs the project conformance loop (it automatically covers every
    registered engine: mate-in-1, free queen, legality, deadline abort),
    `--selfcheck`, and `--diag` (per-engine depth-3 bench showing your
@@ -309,19 +324,20 @@ any other file in your session. If the contract in §2 seems to force
 you to look at a forbidden file, stop and report the ambiguity instead
 of opening it.
 
-## 7. Suggested session prompt for Qwen4
+## 7. Suggested session prompt (after filling in the three values)
 
 ```text
-Read QWEN4_SPEC.md in this repository and implement ONLY
-src/engines/qwen4.rs from it, from scratch. Hard isolation rule: do
-not open src/engines/ember.rs or random.rs, do not read the search /
-evaluation implementation in src/engine.rs (AlphaBetaEngine, negamax,
-quiescence, evaluate, PST tables, EngineConfig) or PLAN.md sections
-5.3-5.5/5.9, and do not use git history to recover any of that code.
-Allowed: QWEN4_SPEC.md itself and the public API of src/board.rs
-(§2.3 of the spec). Include the §4 conformance tests inside
-qwen4.rs. Edit no other file. When done, run `cargo test` filtered to
-your module's tests only if that does not require opening forbidden
-files, and report: your design in 5 lines, the tests you ran, and any
+Read ENGINE_SPEC.md in this repository and implement ONLY
+src/engines/<engine-id>.rs from it, from scratch. Hard isolation
+rule: do not open any other engine module in src/engines/, do not
+read the search / evaluation implementation in src/engine.rs
+(AlphaBetaEngine, negamax, quiescence, evaluate, PST tables,
+EngineConfig) or PLAN.md sections 5.3-5.5/5.9, and do not use git
+history to recover any of that code. Allowed: ENGINE_SPEC.md itself
+and the public API of src/board.rs (§2.3 of the spec). Include the
+§4 conformance tests inside <engine-id>.rs. Edit no other file.
+When done, run `cargo test --release` filtered to your module's
+tests only if that does not require opening forbidden files, and
+report: your design in 5 lines, the tests you ran, and any
 assumption you made where the spec was ambiguous.
 ```

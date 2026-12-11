@@ -42,6 +42,11 @@ Release notes on GitHub mirror these sections in English.
   `cargo test --release` 84 passed with 0 warnings (new
   `match_game_started_tracks_swapped_colors` test; runner alternation
   covered by `pair_colors_alternate`), gate OK.
+- Docs: `QWEN4_SPEC.md` renamed to `ENGINE_SPEC.md` and generalized into a
+  reusable blind-assignment template for any future AI engine author
+  (engine id/author/struct name are fill-in placeholders; all references
+  updated except the header comments inside `qwen4.rs`, left untouched
+  for its author).
 - Version stamped **0.3.0.0** (was 0.2.0.0): M4 study aids (coach move
   classification with explanatory dialogs, hanging pieces, opening
   names, material/captures panel) plus the M5 polish pass and the
@@ -93,7 +98,7 @@ Release notes on GitHub mirror these sections in English.
   header; against a human it forfeits visibly in the status panel.
 - Qwen4 engine **removed**: source emptied and unregistered (it was a
   baseline configuration variant). Replacement is a blind,
-  from-scratch implementation by Qwen4 per `QWEN4_SPEC.md`, whose
+  from-scratch implementation by Qwen4 per `ENGINE_SPEC.md`, whose
   isolation rule forbids reading any other engine's implementation.
   Default match pair is Ember vs Random until delivery.
 - No GitHub release yet (local tag + `dist/` artifact only). First

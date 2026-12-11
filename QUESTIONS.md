@@ -36,7 +36,7 @@ never silent).
   owner decision (2026-12-11) that implementation was **deleted**
   (source emptied, unregistered) so the engine is genuinely
   Qwen4-authored: Qwen writes it from scratch, blind, per
-  `QWEN4_SPEC.md` (isolation rule: no reading other engines'
+  `ENGINE_SPEC.md` (isolation rule: no reading other engines'
   implementations), replacing only `qwen4.rs`, keeping id `qwen4`,
   bumping its engine version on changes. **Proposed default: sequential
   sessions, integrator registers; branches only if sessions run in

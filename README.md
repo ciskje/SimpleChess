@@ -12,7 +12,7 @@ Built-in engines (registered in `src/engines/`):
 | id | Engine | Notes |
 |---|---|---|
 | `ember` | Ember (Muse Ember) | Baseline alpha-beta + quiescence + piece-square tables |
-| `qwen4` | Qwen4 | Own alpha-beta + quiescence + piece-square tables, written blind from [`QWEN4_SPEC.md`](QWEN4_SPEC.md) (isolation rules there: no reading other engines' implementations) |
+| `qwen4` | Qwen4 | Own alpha-beta + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) (isolation rules there: no reading other engines' implementations) |
 | `random` | Random | Seeded random legal moves, for tests/smoke matches |
 
 ## Build and run

@@ -56,7 +56,7 @@ A desktop app with a single window that, once built (`cargo build`),
 needs nothing else:
 
 - you play a game against the **chosen engine** among those registered
-  (§5.9: Ember, Qwen4 — written blind from `QWEN4_SPEC.md` — and
+  (§5.9: Ember, Qwen4 — written blind from `ENGINE_SPEC.md` — and
   Random today, plus any future engine by another AI), with 5
   difficulty levels;
 - you can pit **two registered engines** against each other in
@@ -165,7 +165,7 @@ SimpleChess/
     │                           │   create_engine(id) (§5.9)
     │   ├── ember.rs          ← the "Ember" engine (plan baseline, §5.9)
     │   ├── qwen4.rs          ← Qwen4-authored engine, written blind from
-    │                           │   QWEN4_SPEC.md (§5.9)
+    │                           │   ENGINE_SPEC.md (§5.9)
     │   └── random.rs         ← Random engine (match/CLI smoke tests only)
     ├── match.rs              ← engine-vs-engine runner: color schedule,
     │                           adjudication, standings, PGN (§6.6)
@@ -461,7 +461,7 @@ The baseline is one implementation of the `ChessEngine` trait
 baseline configuration. **Qwen4 is implemented and registered**
 (v0.1.0): its previous variant-config source was emptied and
 unregistered (2026-12-11), then Qwen4 authored it from scratch from
-the standalone `QWEN4_SPEC.md` under an isolation rule — that session
+the standalone `ENGINE_SPEC.md` under an isolation rule — that session
 must not read any other engine's implementation (see the spec).
 Other AIs may likewise replace their
 file with their own search/evaluation without touching the rest of
@@ -868,12 +868,12 @@ Registered engines in v1 (`src/engines/mod.rs`, order = selector order):
 | id | Name | Author (metadata) | Configuration |
 |---|---|---|---|
 | `ember` | Ember | Muse Ember | Exact §5.5 baseline: mobility 2, bishop pair 30, extras 0, quiescence on |
-| `qwen4` | Qwen4 | Qwen4 | Own implementation v0.1.0, written blind from `QWEN4_SPEC.md` (isolation rule there): iterative-deepening negamax, capture quiescence with check evasions, own piece-square tables (mirrored for Black), bishop pair, king endgame switch |
+| `qwen4` | Qwen4 | Qwen4 | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md` (isolation rule there): iterative-deepening negamax, capture quiescence with check evasions, own piece-square tables (mirrored for Black), bishop pair, king endgame switch |
 | `random` | Random | SimpleChess (dev) | No search: all legal moves at `Cp(0)` shuffled by seed; exists to test matches/CLI fast, excluded from `--diag` |
 
 `qwen4` was previously a baseline **configuration variant**; that
 implementation was deleted by owner decision (2026-12-11) so the
-engine is genuinely Qwen4-authored. `QWEN4_SPEC.md` is the complete,
+engine is genuinely Qwen4-authored. `ENGINE_SPEC.md` is the complete,
 self-contained assignment for that session — behavioral contract and
 allowed API only, with a fundamental isolation rule: **no reading
 any other engine's implementation** (Ember, Random, or the baseline

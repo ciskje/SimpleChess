@@ -20,6 +20,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `docs`: `QWEN4_SPEC.md` renamed to `ENGINE_SPEC.md` and generalized
+      into a reusable template (fill-in `<engine-id>`/`<Author>`/`<Name>`,
+      zero qwen4 references inside) so the same blind assignment can be
+      handed to other AIs; all doc references updated except the three
+      header comments in `src/engines/qwen4.rs` (integrator does not edit
+      Qwen4's engine file — left for Qwen4 to refresh) — Verified: grep
+      shows no `QWEN4_SPEC` outside `qwen4.rs` + this row, gate OK
+      (2026-12-11)
 - [x] `match`: per-game White/Black assignment now visible in the match
       panel — verification showed the runner already swaps colors every
       game (`pair_colors` test + live match records alternating), but the
@@ -107,7 +115,7 @@ version + `Verified:` evidence and are deleted at each release
 - [x] `engines`: Qwen4 engine deleted and replaced by a blind spec —
       previous variant-config implementation removed (`qwen4.rs` emptied
       to a placeholder comment, unregistered in `mod.rs`, preset removed
-      from `engine.rs`); `QWEN4_SPEC.md` now carries the complete
+      from `engine.rs`); `ENGINE_SPEC.md` now carries the complete
       assignment contract (allowed API verbatim, behavioral contract,
       conformance positions) with the fundamental isolation rule: the
       Qwen4 session must not read any other engine's implementation
