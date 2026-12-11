@@ -594,3 +594,6 @@ decisions live in `QUESTIONS.md`.
   egui types remains as harmless boundary hygiene. Do not restart an
   Iced migration without a new owner decision recorded here and in
   PLAN.md §12.
+- **Slint port adds `arboard`** (clipboard copy actions in the
+  `--slint` UI): Slint 1.19 std has no clipboard API, while the egui
+  path uses `ctx.copy_text` and needs no clipboard crate.

@@ -65,6 +65,28 @@ export component AppWindow inherits Window {
     in property <string> match-play-label;
     in property <string> match-pause-label;
     in property <string> match-stop-label;
+    in property <string> file-menu-label;
+    in property <string> game-menu-label;
+    in property <string> view-menu-label;
+    in property <string> help-menu-label;
+    in property <string> file-new-white-label;
+    in property <string> file-new-black-label;
+    in property <string> file-new-random-label;
+    in property <string> file-load-fen-label;
+    in property <string> menu-save-game-label;
+    in property <string> menu-load-game-label;
+    in property <string> file-copy-fen-label;
+    in property <string> file-export-pgn-label;
+    in property <string> file-exit-label;
+    in property <string> view-analysis-label;
+    in property <string> view-coach-label;
+    in property <string> view-hints-label;
+    in property <string> help-about-label;
+    in property <string> help-log-label;
+    in property <bool> analysis-on;
+    in property <bool> coach-on;
+    in property <bool> show-hints;
+    in property <bool> can-hint;
     callback square-clicked(int);
     callback new-game();
     callback undo();
@@ -87,6 +109,219 @@ export component AppWindow inherits Window {
     callback match-games-changed(int);
     callback match-budget-kind-changed(int);
     callback match-budget-value-changed(int);
+    callback focus-fen();
+    callback menu-new-game-as(int);
+    callback menu-open-game-files();
+    callback menu-copy-fen();
+    callback menu-open-export();
+    callback menu-exit();
+    callback menu-show-about();
+    callback menu-show-log();
+    callback toggle-analysis();
+    callback toggle-coach();
+    callback toggle-hints();
+    focus-fen => {
+        fen-edit.focus();
+    }
+
+    MenuBar {
+        Menu {
+            title: root.file-menu-label;
+            MenuItem {
+                title: root.file-new-white-label;
+                shortcut: @keys(Control + N);
+                activated => {
+                    root.menu-new-game-as(0);
+                }
+            }
+            MenuItem {
+                title: root.file-new-black-label;
+                activated => {
+                    root.menu-new-game-as(1);
+                }
+            }
+            MenuItem {
+                title: root.file-new-random-label;
+                activated => {
+                    root.menu-new-game-as(2);
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: root.file-load-fen-label;
+                shortcut: @keys(Control + O);
+                activated => {
+                    root.focus-fen();
+                }
+            }
+            MenuItem {
+                title: root.menu-save-game-label;
+                shortcut: @keys(Control + Shift + S);
+                activated => {
+                    root.menu-open-game-files();
+                }
+            }
+            MenuItem {
+                title: root.menu-load-game-label;
+                activated => {
+                    root.menu-open-game-files();
+                }
+            }
+            MenuItem {
+                title: root.file-copy-fen-label;
+                activated => {
+                    root.menu-copy-fen();
+                }
+            }
+            MenuItem {
+                title: root.file-export-pgn-label;
+                shortcut: @keys(Control + S);
+                activated => {
+                    root.menu-open-export();
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: root.file-exit-label;
+                shortcut: @keys(Control + Q);
+                activated => {
+                    root.menu-exit();
+                }
+            }
+        }
+        Menu {
+            title: root.game-menu-label;
+            MenuItem {
+                title: root.hint-label;
+                enabled: root.can-hint;
+                activated => {
+                    root.hint();
+                }
+            }
+            MenuItem {
+                title: root.undo-label;
+                shortcut: @keys(Control + Z);
+                activated => {
+                    root.undo();
+                }
+            }
+            MenuItem {
+                title: root.flip-label;
+                activated => {
+                    root.flip();
+                }
+            }
+            MenuSeparator {}
+            for label[idx] in root.mode-labels: MenuItem {
+                title: label;
+                checkable: true;
+                checked: root.mode == idx;
+                activated => {
+                    root.mode-changed(idx);
+                }
+            }
+            Menu {
+                title: root.difficulty-label;
+                for label[lvl] in root.level-labels: MenuItem {
+                    title: label;
+                    checkable: true;
+                    checked: root.level == lvl + 1;
+                    activated => {
+                        root.level-changed(lvl + 1);
+                    }
+                }
+            }
+            Menu {
+                title: root.opponent-label;
+                for name[i] in root.engines: MenuItem {
+                    title: name;
+                    checkable: true;
+                    checked: root.opponent-index == i;
+                    activated => {
+                        root.opponent-changed(i);
+                    }
+                }
+            }
+            Menu {
+                title: root.analysis-label;
+                for name[i] in root.engines: MenuItem {
+                    title: name;
+                    checkable: true;
+                    checked: root.analysis-index == i;
+                    activated => {
+                        root.analysis-changed(i);
+                    }
+                }
+            }
+        }
+        Menu {
+            title: root.view-menu-label;
+            MenuItem {
+                title: root.view-analysis-label;
+                checkable: true;
+                checked: root.analysis-on;
+                activated => {
+                    root.toggle-analysis();
+                }
+            }
+            MenuItem {
+                title: root.view-coach-label;
+                checkable: true;
+                checked: root.coach-on;
+                activated => {
+                    root.toggle-coach();
+                }
+            }
+            MenuItem {
+                title: root.view-hints-label;
+                checkable: true;
+                checked: root.show-hints;
+                activated => {
+                    root.toggle-hints();
+                }
+            }
+            MenuSeparator {}
+            Menu {
+                title: root.language-label;
+                for name[i] in root.languages: MenuItem {
+                    title: name;
+                    checkable: true;
+                    checked: root.language-index == i;
+                    activated => {
+                        root.language-changed(i);
+                    }
+                }
+            }
+            Menu {
+                title: root.theme-label;
+                for name[i] in root.themes: MenuItem {
+                    title: name;
+                    checkable: true;
+                    checked: root.theme-index == i;
+                    activated => {
+                        root.theme-changed(i);
+                    }
+                }
+            }
+        }
+        Menu {
+            title: root.help-menu-label;
+            MenuItem {
+                title: root.help-about-label;
+                shortcut: @keys(F1);
+                activated => {
+                    root.menu-show-about();
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: root.help-log-label;
+                activated => {
+                    root.menu-show-log();
+                }
+            }
+        }
+    }
 
     VerticalLayout {
         padding: 12px;
@@ -344,7 +579,7 @@ export component AppWindow inherits Window {
         }
         HorizontalLayout {
             spacing: 8px;
-            LineEdit {
+            fen-edit := LineEdit {
                 text <=> root.fen-text;
                 edited => {
                     root.fen-edited(self.text);
@@ -357,6 +592,271 @@ export component AppWindow inherits Window {
                 text: root.load-label;
                 clicked => {
                     root.fen-submit();
+                }
+            }
+        }
+    }
+}
+
+export struct GameFileRow {
+    stem: string,
+    label: string,
+}
+
+export component ErrorWindow inherits Window {
+    in property <string> win-theme: "system";
+    changed win-theme => {
+        Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
+    }
+    background: Palette.background;
+    in property <string> err-title: "Error";
+    in property <string> err-message;
+    in property <string> err-hint;
+    in property <string> action-label;
+    in property <bool> show-action;
+    in property <string> log-label;
+    in property <bool> show-log-button;
+    in property <string> close-label;
+    callback primary();
+    callback show-log();
+    callback close-window();
+    title: root.err-title;
+    width: 520px;
+    height: 240px;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        Text {
+            text: root.err-message;
+            wrap: word-wrap;
+            font-weight: 600;
+        }
+        Text {
+            text: root.err-hint;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            if root.show-action: Button {
+                text: root.action-label;
+                primary: true;
+                clicked => {
+                    root.primary();
+                }
+            }
+            if root.show-log-button: Button {
+                text: root.log-label;
+                clicked => {
+                    root.show-log();
+                }
+            }
+            Button {
+                text: root.close-label;
+                clicked => {
+                    root.close-window();
+                }
+            }
+        }
+    }
+}
+
+export component AboutWindow inherits Window {
+    in property <string> win-theme: "system";
+    changed win-theme => {
+        Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
+    }
+    background: Palette.background;
+    in property <string> about-title: "About";
+    in property <string> about-text;
+    in property <string> close-label;
+    callback close-window();
+    title: root.about-title;
+    width: 540px;
+    height: 380px;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        ScrollView {
+            VerticalLayout {
+                padding: 4px;
+                Text {
+                    text: root.about-text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: root.close-label;
+                clicked => {
+                    root.close-window();
+                }
+            }
+        }
+    }
+}
+
+export component TextWindow inherits Window {
+    in property <string> win-theme: "system";
+    changed win-theme => {
+        Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
+    }
+    background: Palette.background;
+    in property <string> win-title: "Text";
+    in property <string> text;
+    in property <string> copy-label;
+    in property <string> close-label;
+    callback copy-text();
+    callback close-window();
+    title: root.win-title;
+    width: 620px;
+    height: 440px;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        ScrollView {
+            VerticalLayout {
+                padding: 4px;
+                Text {
+                    text: root.text;
+                    wrap: word-wrap;
+                    font-size: 13px;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Button {
+                text: root.copy-label;
+                clicked => {
+                    root.copy-text();
+                }
+            }
+            Button {
+                text: root.close-label;
+                clicked => {
+                    root.close-window();
+                }
+            }
+        }
+    }
+}
+
+export component GameFilesWindow inherits Window {
+    in property <string> win-theme: "system";
+    changed win-theme => {
+        Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
+    }
+    background: Palette.background;
+    in property <string> win-title: "Games";
+    in property <string> name-label;
+    in-out property <string> game-name;
+    in property <string> save-label;
+    in property <string> close-label;
+    in property <string> load-label;
+    in property <string> delete-label;
+    in property <string> none-label;
+    in property <[GameFileRow]> files;
+    in property <bool> no-files;
+    in property <string> overwrite-prompt;
+    in property <bool> show-overwrite;
+    in property <string> overwrite-label;
+    callback game-name-edited(string);
+    callback save-game();
+    callback overwrite-game();
+    callback cancel-overwrite();
+    callback load-game(string);
+    callback delete-game(string);
+    callback close-window();
+    title: root.win-title;
+    width: 560px;
+    height: 460px;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        Text {
+            text: root.name-label;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                text <=> root.game-name;
+                edited => {
+                    root.game-name-edited(self.text);
+                }
+                accepted => {
+                    root.save-game();
+                }
+            }
+            Button {
+                text: root.save-label;
+                primary: true;
+                clicked => {
+                    root.save-game();
+                }
+            }
+        }
+        if root.show-overwrite: VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: root.overwrite-prompt;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Button {
+                    text: root.overwrite-label;
+                    clicked => {
+                        root.overwrite-game();
+                    }
+                }
+                Button {
+                    text: root.close-label;
+                    clicked => {
+                        root.cancel-overwrite();
+                    }
+                }
+            }
+        }
+        ScrollView {
+            VerticalLayout {
+                padding: 4px;
+                spacing: 6px;
+                if root.no-files: Text {
+                    text: root.none-label;
+                }
+                for row in root.files: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: row.label;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: root.load-label;
+                        clicked => {
+                            root.load-game(row.stem);
+                        }
+                    }
+                    Button {
+                        text: root.delete-label;
+                        clicked => {
+                            root.delete-game(row.stem);
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: root.close-label;
+                clicked => {
+                    root.close-window();
                 }
             }
         }

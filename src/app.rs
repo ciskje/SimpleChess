@@ -3279,22 +3279,22 @@ fn format_nodes(n: u64) -> String {
 /// A saved game: starting position + played moves + the settings that
 /// give them context. Serialized as flat JSON (all values are codes,
 /// numbers or UCI strings — no escaping surprises).
-struct GameSave {
-    game_start_fen: String,
-    history_uci: Vec<String>,
-    mode: String,
-    player_color: String,
-    player_current: String,
-    level: u8,
-    flipped: bool,
-    opponent_engine: String,
-    analysis_engine: String,
-    match_white: String,
-    match_black: String,
+pub(crate) struct GameSave {
+    pub(crate) game_start_fen: String,
+    pub(crate) history_uci: Vec<String>,
+    pub(crate) mode: String,
+    pub(crate) player_color: String,
+    pub(crate) player_current: String,
+    pub(crate) level: u8,
+    pub(crate) flipped: bool,
+    pub(crate) opponent_engine: String,
+    pub(crate) analysis_engine: String,
+    pub(crate) match_white: String,
+    pub(crate) match_black: String,
 }
 
 impl GameSave {
-    fn serialize(&self, saved_at_unix: u64) -> String {
+    pub(crate) fn serialize(&self, saved_at_unix: u64) -> String {
         let hist: Vec<String> = self
             .history_uci
             .iter()
@@ -3316,7 +3316,7 @@ impl GameSave {
         )
     }
 
-    fn parse(text: &str) -> Result<GameSave, String> {
+    pub(crate) fn parse(text: &str) -> Result<GameSave, String> {
         let game_start_fen = crate::settings::get_str(text, "game_start_fen")
             .ok_or_else(|| "missing game_start_fen".to_string())?;
         let history_uci =
@@ -3370,7 +3370,7 @@ fn save_get_str_array(text: &str, key: &str) -> Option<Vec<String>> {
 }
 
 /// File-stem-safe save name: trimmed, `.json` stripped, unsafe chars → `-`.
-fn sanitize_game_name(raw: &str) -> String {
+pub(crate) fn sanitize_game_name(raw: &str) -> String {
     let trimmed = raw.trim();
     let stem = trimmed.strip_suffix(".json").unwrap_or(trimmed);
     let mut out: String = stem

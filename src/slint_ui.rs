@@ -1,5 +1,6 @@
-//! Slint UI behind `--slint` (PLAN.md section 12, port increment 1).
-//! The egui window remains the default until this reaches parity.
+//! Slint UI behind `--slint` (PLAN.md section 12, port increment 2:
+//! menus + error dialogs). The egui window remains the default until
+//! this reaches parity.
 //! Searches and the match runner run on worker threads; a Slint
 //! `Timer` drains their channels, the feedback console channel and
 //! refreshes the view (mirrors egui's poll_console pattern).
@@ -15,7 +16,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use shakmaty::{Color, Role};
 
 use crate::analysis::{self, HangingPiece};
-use crate::app::{level_params, Mode, MATCH_DEPTH_PRESETS, MATCH_GAME_PRESETS, MATCH_TIME_PRESETS_MS};
+use crate::app::{
+    level_params, sanitize_game_name, GameSave, Mode, MATCH_DEPTH_PRESETS, MATCH_GAME_PRESETS,
+    MATCH_TIME_PRESETS_MS,
+};
 use crate::board::{Board as AppBoard, Color as PieceColor, Move, PieceKind, Square as AppSquare};
 use crate::engine::{
     choose_candidate, validate_ranked, Candidate, EngineId, Score, SearchContext, SearchPurpose,
@@ -69,6 +73,54 @@ struct PendingSearch {
     engine_id: EngineId,
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<(u32, u64)>>,
+}
+
+/// What the error dialog's primary button does (mirrors egui's
+/// `ErrorAction`): reason + solution hint with a primary fix action.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SlintErrorAction {
+    FixMatchEngines,
+    ResetPosition,
+    FocusFen,
+    Dismiss,
+}
+
+/// Primary-button label for an error action (`None` = no primary
+/// button, the egui `Dismiss` case).
+fn error_action_label(
+    lang: &str,
+    action: &SlintErrorAction,
+    match_white: &str,
+) -> Option<String> {
+    match action {
+        SlintErrorAction::FixMatchEngines => engines::all_engines()
+            .into_iter()
+            .find(|i| i.id != match_white)
+            .map(|o| l10n::tr(lang, "app.fix_black_engine", &[o.name])),
+        SlintErrorAction::ResetPosition => Some(l10n::tr(lang, "app.new_game", &[])),
+        SlintErrorAction::FocusFen => Some(l10n::tr(lang, "dialog.focus_fen", &[])),
+        SlintErrorAction::Dismiss => None,
+    }
+}
+
+fn copy_to_clipboard(text: &str) {
+    match arboard::Clipboard::new() {
+        Ok(mut clipboard) => {
+            if let Err(e) = clipboard.set_text(text.to_string()) {
+                log::add(&format!("clipboard set failed: {e}"));
+            }
+        }
+        Err(e) => log::add(&format!("clipboard unavailable: {e}")),
+    }
+}
+
+fn games_dir() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("SIMPLECHESS_GAMES_DIR") {
+        if !p.trim().is_empty() {
+            return Some(PathBuf::from(p));
+        }
+    }
+    Settings::data_dir().map(|d| d.join("games"))
 }
 
 struct PendingCoach {
@@ -135,6 +187,17 @@ struct UiState {
     match_black_id: EngineId,
     match_cancel: Option<Arc<AtomicBool>>,
     match_pause: Option<Arc<AtomicBool>>,
+    error_dialog: Option<SlintErrorAction>,
+    export_text: String,
+    game_name: String,
+    game_files: Vec<(String, String, usize)>,
+    pending_overwrite: Option<String>,
+    main_win: slint::Weak<AppWindow>,
+    error_win: slint::Weak<ErrorWindow>,
+    about_win: slint::Weak<AboutWindow>,
+    log_win: slint::Weak<TextWindow>,
+    export_win: slint::Weak<TextWindow>,
+    gamefiles_win: slint::Weak<GameFilesWindow>,
 }
 
 fn static_id(id: &str) -> EngineId {
@@ -287,6 +350,17 @@ impl UiState {
             match_black_id: "random",
             match_cancel: None,
             match_pause: None,
+            error_dialog: None,
+            export_text: String::new(),
+            game_name: String::new(),
+            game_files: Vec::new(),
+            pending_overwrite: None,
+            main_win: slint::Weak::default(),
+            error_win: slint::Weak::default(),
+            about_win: slint::Weak::default(),
+            log_win: slint::Weak::default(),
+            export_win: slint::Weak::default(),
+            gamefiles_win: slint::Weak::default(),
         };
         state.refresh_hanging();
         state
@@ -833,6 +907,12 @@ impl UiState {
             Err(e) => {
                 self.engine_status = e.clone();
                 log::add(&format!("FEN load failed: {e}"));
+                self.show_error(
+                    self.tr("error.fen_invalid", &[]),
+                    e,
+                    self.tr("error.fen_hint", &[]),
+                    SlintErrorAction::FocusFen,
+                );
             }
         }
     }
@@ -841,6 +921,522 @@ impl UiState {
         self.settings.player_color = color.to_string();
         self.save_settings();
         self.new_game();
+    }
+
+    /// Open the (single) error dialog with reason + solution hint —
+    /// mirrors egui's `show_error` (AGENTS.md §Error dialogs). Every
+    /// user-facing error goes through here, never status-bar only.
+    fn show_error(
+        &mut self,
+        title: String,
+        message: String,
+        hint: String,
+        action: SlintErrorAction,
+    ) {
+        log::add(&format!("error dialog: {title}: {message}"));
+        let show_log_button = matches!(action, SlintErrorAction::ResetPosition);
+        let action_label =
+            error_action_label(&self.lang, &action, &self.settings.match_white.clone());
+        self.error_dialog = Some(action);
+        if let Some(win) = self.error_win.upgrade() {
+            win.set_err_title(title.into());
+            win.set_win_theme(self.settings.theme.as_str().into());
+            win.set_err_message(message.into());
+            win.set_err_hint(hint.into());
+            win.set_show_action(action_label.is_some());
+            win.set_action_label(action_label.unwrap_or_default().into());
+            win.set_show_log_button(show_log_button);
+            win.set_log_label(self.tr("help.show_log", &[]).into());
+            win.set_close_label(self.tr("dialog.close", &[]).into());
+            let _ = win.show();
+        }
+    }
+
+    fn dismiss_error(&mut self) {
+        self.error_dialog = None;
+        if let Some(win) = self.error_win.upgrade() {
+            let _ = win.hide();
+        }
+    }
+
+    /// Repair a same-vs-same match pair: Black becomes the first
+    /// registered engine different from White (egui parity).
+    fn fix_same_engine_match(&mut self) {
+        if let Some(other) = engines::all_engines()
+            .into_iter()
+            .find(|i| i.id != self.settings.match_white)
+        {
+            self.settings.match_black = other.id.to_string();
+        }
+        let was_fix = matches!(self.error_dialog, Some(SlintErrorAction::FixMatchEngines));
+        if was_fix {
+            self.error_dialog = None;
+            if let Some(win) = self.error_win.upgrade() {
+                let _ = win.hide();
+            }
+        }
+        self.engine_status.clear();
+        self.save_settings();
+        log::add(&format!(
+            "match engines repaired: white={} black={}",
+            self.settings.match_white, self.settings.match_black
+        ));
+    }
+
+    fn apply_error_action(&mut self) {
+        let Some(action) = self.error_dialog else {
+            return;
+        };
+        match action {
+            SlintErrorAction::FixMatchEngines => self.fix_same_engine_match(),
+            SlintErrorAction::ResetPosition => {
+                self.dismiss_error();
+                self.new_game();
+            }
+            SlintErrorAction::FocusFen => {
+                self.dismiss_error();
+                if let Some(ui) = self.main_win.upgrade() {
+                    ui.invoke_focus_fen();
+                }
+            }
+            SlintErrorAction::Dismiss => self.dismiss_error(),
+        }
+    }
+
+    fn about_text(&self) -> String {
+        let mut text = format!("SimpleChess v{}\n\n", crate::version::DISPLAY);
+        for info in engines::all_engines() {
+            text.push_str(&format!(
+                "{} {} ({}) — {}\n",
+                info.name,
+                info.version,
+                info.author,
+                self.tr(info.description_key, &[])
+            ));
+        }
+        text.push_str(&format!(
+            "\nv{}\n\n{}",
+            crate::version::FULL,
+            self.tr("dialog.about_commands", &[])
+        ));
+        text
+    }
+
+    fn log_text(&self) -> String {
+        let mut s = format!(
+            "SimpleChess   v{}\nopen: {}\nplatform: {} / {}\n\n=== Engine ===\nopponent: {} · analysis: {}\nlevel: {}\n\n=== Saved settings ===\n{}\n\n=== Event log ===\n",
+            crate::version::FULL,
+            "session",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            self.settings.opponent_engine,
+            self.settings.analysis_engine,
+            self.settings.level,
+            self.settings.to_json().trim(),
+        );
+        let lines = log::lines();
+        if lines.is_empty() {
+            s.push_str("(empty)\n");
+        } else {
+            for line in lines {
+                s.push_str(&line);
+                s.push('\n');
+            }
+        }
+        s
+    }
+
+    fn open_about(&self) {
+        if let Some(win) = self.about_win.upgrade() {
+            win.set_about_title(self.tr("help.about", &[]).into());
+            win.set_win_theme(self.settings.theme.as_str().into());
+            win.set_about_text(self.about_text().into());
+            win.set_close_label(self.tr("dialog.close", &[]).into());
+            let _ = win.show();
+        }
+    }
+
+    fn open_log(&self) {
+        if let Some(win) = self.log_win.upgrade() {
+            win.set_win_title(self.tr("help.show_log", &[]).into());
+            win.set_win_theme(self.settings.theme.as_str().into());
+            win.set_text(self.log_text().into());
+            win.set_copy_label(self.tr("dialog.copy", &[]).into());
+            win.set_close_label(self.tr("dialog.close", &[]).into());
+            let _ = win.show();
+        }
+    }
+
+    fn result_token(&self) -> &'static str {
+        if self.board.is_checkmate() {
+            if self.board.turn() == PieceColor::White {
+                "0-1"
+            } else {
+                "1-0"
+            }
+        } else if self.board.is_stalemate() || self.board.is_draw() {
+            "1/2-1/2"
+        } else {
+            "*"
+        }
+    }
+
+    fn current_pgn(&self) -> String {
+        if self.mode == Mode::EngineMatch && !self.match_records.is_empty() {
+            let label = if self.match_budget_time {
+                MatchBudget::FixedTimeMs(self.match_time_ms).label()
+            } else {
+                MatchBudget::FixedDepth(self.match_depth).label()
+            };
+            return match_mod::match_pgn(&self.match_records, &label, self.match_seed);
+        }
+        let mut out = String::new();
+        out.push_str("[Event \"SimpleChess\"]\n");
+        let (white_lbl, black_lbl) = match self.mode {
+            Mode::VsEngine => {
+                let opp = engine_name_of(&self.settings.opponent_engine);
+                if self.player_color == PieceColor::White {
+                    ("White".to_string(), opp)
+                } else {
+                    (opp, "White".to_string())
+                }
+            }
+            Mode::EngineMatch => (
+                engine_name_of(&self.settings.match_white),
+                engine_name_of(&self.settings.match_black),
+            ),
+            _ => ("White".to_string(), "Black".to_string()),
+        };
+        out.push_str(&format!("[White \"{white_lbl}\"]\n"));
+        out.push_str(&format!("[Black \"{black_lbl}\"]\n"));
+        out.push_str(&format!("[Result \"{}\"]\n\n", self.result_token()));
+        let mut board =
+            AppBoard::from_fen(&self.game_start_fen).unwrap_or_else(|_| AppBoard::startpos());
+        let start_black = board.turn() == PieceColor::Black;
+        let mut line = String::new();
+        for (i, uci) in self.history.iter().enumerate() {
+            let is_white_move = (i % 2 == 0) == !start_black;
+            let move_no = self.game_start_fullmove + ((i + start_black as usize) / 2) as u32;
+            if is_white_move {
+                line.push_str(&format!("{move_no}. "));
+            } else if i == 0 {
+                line.push_str(&format!("{move_no}... "));
+            }
+            let san = board
+                .legal_moves()
+                .into_iter()
+                .find(|m| &m.uci == uci)
+                .map(|m| board.san_of(&m))
+                .unwrap_or_else(|| uci.clone());
+            line.push_str(&san);
+            line.push(' ');
+            let _ = board.play_uci(uci);
+        }
+        out.push_str(&format!("{line}{}\n", self.result_token()));
+        out
+    }
+
+    fn open_export(&mut self) {
+        self.export_text = self.current_pgn();
+        if let Some(win) = self.export_win.upgrade() {
+            win.set_win_title(self.tr("file.export_pgn", &[]).into());
+            win.set_win_theme(self.settings.theme.as_str().into());
+            win.set_text(self.export_text.clone().into());
+            win.set_copy_label(self.tr("dialog.copy", &[]).into());
+            win.set_close_label(self.tr("dialog.close", &[]).into());
+            let _ = win.show();
+        }
+    }
+
+    /// (file stem, modified timestamp text, played plies) newest first.
+    fn list_game_files(&self) -> Vec<(String, String, usize)> {
+        let Some(dir) = games_dir() else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(String, String, usize, u64)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map(|e| e != "json").unwrap_or(true) {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let plies = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| GameSave::parse(&t).ok())
+                .map(|g| g.history_uci.len())
+                .unwrap_or(0);
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            rows.push((stem, log::format_timestamp(modified), plies, modified));
+        }
+        rows.sort_by(|a, b| b.3.cmp(&a.3));
+        rows.into_iter().map(|(s, d, p, _)| (s, d, p)).collect()
+    }
+
+    fn open_game_files(&mut self) {
+        if self.game_name.is_empty() {
+            self.game_name = format!("game-{}", log::now_stamp());
+        }
+        self.game_files = self.list_game_files();
+        self.pending_overwrite = None;
+        if let Some(win) = self.gamefiles_win.upgrade() {
+            win.set_win_title(self.tr("dialog.game_files", &[]).into());
+            win.set_win_theme(self.settings.theme.as_str().into());
+            win.set_name_label(self.tr("dialog.file_name", &[]).into());
+            win.set_save_label(self.tr("dialog.save", &[]).into());
+            win.set_close_label(self.tr("dialog.close", &[]).into());
+            win.set_load_label(self.tr("app.load_position", &[]).into());
+            win.set_delete_label(self.tr("dialog.delete", &[]).into());
+            win.set_none_label(self.tr("app.none", &[]).into());
+            win.set_overwrite_label(self.tr("dialog.overwrite_confirm", &[]).into());
+            win.set_game_name(self.game_name.as_str().into());
+            self.update_game_files_window(&win);
+            let _ = win.show();
+        }
+    }
+
+    fn update_game_files_window(&self, win: &GameFilesWindow) {
+        let rows: Vec<GameFileRow> = self
+            .game_files
+            .iter()
+            .map(|(stem, date, plies)| GameFileRow {
+                stem: stem.as_str().into(),
+                label: format!("{stem} · {date} · {plies}").into(),
+            })
+            .collect();
+        win.set_no_files(self.game_files.is_empty());
+        win.set_files(slint::ModelRc::new(slint::VecModel::from(rows)));
+        win.set_show_overwrite(self.pending_overwrite.is_some());
+        win.set_overwrite_prompt(
+            match &self.pending_overwrite {
+                Some(p) => format!("{}: {p}", self.tr("dialog.overwrite", &[])),
+                None => String::new(),
+            }
+            .into(),
+        );
+    }
+
+    fn refresh_game_files_window(&mut self) {
+        self.game_files = self.list_game_files();
+        if let Some(win) = self.gamefiles_win.upgrade() {
+            self.update_game_files_window(&win);
+        }
+    }
+
+    fn save_named(&self, raw_name: &str) -> Result<PathBuf, String> {
+        let dir = games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let name = sanitize_game_name(raw_name);
+        let path = dir.join(format!("{name}.json"));
+        let mode = match self.mode {
+            Mode::VsEngine => "engine",
+            Mode::EngineMatch => "match",
+            Mode::Analysis => "analysis",
+            Mode::TwoPlayers => "two",
+        };
+        let save = GameSave {
+            game_start_fen: self.game_start_fen.clone(),
+            history_uci: self.history.clone(),
+            mode: mode.into(),
+            player_color: self.settings.player_color.clone(),
+            player_current: match self.player_color {
+                PieceColor::White => "white".into(),
+                PieceColor::Black => "black".into(),
+            },
+            level: self.settings.level,
+            flipped: self.settings.flipped,
+            opponent_engine: self.settings.opponent_engine.clone(),
+            analysis_engine: self.settings.analysis_engine.clone(),
+            match_white: self.settings.match_white.clone(),
+            match_black: self.settings.match_black.clone(),
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        crate::settings::write_atomic(&path, &save.serialize(now))?;
+        log::add(&format!(
+            "saved game {name} ({} plies) to {}",
+            save.history_uci.len(),
+            path.display()
+        ));
+        Ok(path)
+    }
+
+    /// Save button flow (egui parity): an existing file first asks
+    /// for overwrite confirmation inside the same dialog.
+    fn save_game_flow(&mut self) {
+        let sanitized = sanitize_game_name(&self.game_name.clone());
+        let exists = games_dir()
+            .map(|d| d.join(format!("{sanitized}.json")).exists())
+            .unwrap_or(false);
+        if exists && self.pending_overwrite.as_deref() != Some(sanitized.as_str()) {
+            self.pending_overwrite = Some(sanitized);
+            if let Some(win) = self.gamefiles_win.upgrade() {
+                let prompt = format!(
+                    "{}: {}",
+                    self.tr("dialog.overwrite", &[]),
+                    self.pending_overwrite.clone().unwrap_or_default()
+                );
+                win.set_show_overwrite(true);
+                win.set_overwrite_prompt(prompt.into());
+            }
+        } else {
+            self.overwrite_game();
+        }
+    }
+
+    fn overwrite_game(&mut self) {
+        let name = self.game_name.clone();
+        match self.save_named(&name) {
+            Ok(_) => {
+                self.pending_overwrite = None;
+                self.refresh_game_files_window();
+            }
+            Err(e) => {
+                self.show_error(
+                    self.tr("error.save_failed", &[]),
+                    e,
+                    self.tr("error.save_io_hint", &[]),
+                    SlintErrorAction::Dismiss,
+                );
+            }
+        }
+    }
+
+    fn load_named(&mut self, raw_name: &str) -> Result<(), String> {
+        match self.load_named_inner(raw_name) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.show_error(
+                    self.tr("error.save_invalid", &[]),
+                    e.clone(),
+                    self.tr("error.save_hint", &[]),
+                    SlintErrorAction::Dismiss,
+                );
+                Err(e)
+            }
+        }
+    }
+
+    fn load_named_inner(&mut self, raw_name: &str) -> Result<(), String> {
+        let dir = games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
+        let name = sanitize_game_name(raw_name);
+        let path = dir.join(format!("{name}.json"));
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let save = GameSave::parse(&text)?;
+
+        // Replay into temporaries first: a broken file must not half-apply.
+        let start_fullmove = AppBoard::from_fen(&save.game_start_fen)?.fullmove_number();
+        let mut board = AppBoard::from_fen(&save.game_start_fen)?;
+        let mut fen_stack: Vec<String> = Vec::new();
+        let mut san_history: Vec<String> = Vec::new();
+        let mut last_move: Option<(AppSquare, AppSquare)> = None;
+        for uci in &save.history_uci {
+            let m = board
+                .legal_moves()
+                .into_iter()
+                .find(|m| &m.uci == uci)
+                .ok_or_else(|| format!("illegal move '{uci}' in saved game"))?;
+            fen_stack.push(board.to_fen());
+            let san = board.san_of(&m);
+            board.play(&m).map_err(|e| e.to_string())?;
+            san_history.push(san);
+            last_move = Some((m.from, m.to));
+        }
+
+        self.cancel_searches();
+        self.stop_match_internal();
+        self.game_start_fen = save.game_start_fen.clone();
+        self.game_start_fullmove = start_fullmove;
+        self.board = board;
+        self.fen_stack = fen_stack;
+        self.history = save.history_uci.clone();
+        self.san_history = san_history;
+        self.last_move = last_move;
+        self.selected = None;
+        self.targets.clear();
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+        self.pending_promotion = None;
+        self.engine_status.clear();
+        self.forfeited = None;
+
+        let ids = engines::engine_ids();
+        let valid_engine = |id: &str, fallback: &str| -> String {
+            if ids.contains(&id) {
+                id.to_string()
+            } else {
+                fallback.to_string()
+            }
+        };
+        self.settings.level = save.level;
+        self.settings.flipped = save.flipped;
+        self.settings.opponent_engine =
+            valid_engine(&save.opponent_engine, &self.settings.opponent_engine.clone());
+        self.settings.analysis_engine =
+            valid_engine(&save.analysis_engine, &self.settings.analysis_engine.clone());
+        self.settings.match_white =
+            valid_engine(&save.match_white, &self.settings.match_white.clone());
+        self.settings.match_black =
+            valid_engine(&save.match_black, &self.settings.match_black.clone());
+        if ["white", "black", "random"].contains(&save.player_color.as_str()) {
+            self.settings.player_color = save.player_color.clone();
+        }
+        self.player_color = match save.player_current.as_str() {
+            "black" => PieceColor::Black,
+            _ => {
+                if save.player_color == "black" {
+                    PieceColor::Black
+                } else {
+                    PieceColor::White
+                }
+            }
+        };
+        self.mode = match save.mode.as_str() {
+            "match" => Mode::EngineMatch,
+            "analysis" => Mode::Analysis,
+            "two" => Mode::TwoPlayers,
+            _ => Mode::VsEngine,
+        };
+        self.settings.mode = save.mode.clone();
+        if self.settings.match_white == self.settings.match_black {
+            if let Some(other) = ids.iter().find(|id| *id != &self.settings.match_white) {
+                self.settings.match_black = other.to_string();
+            }
+        }
+        self.save_settings();
+        log::add(&format!(
+            "loaded game {name} ({} plies) fen={}",
+            self.history.len(),
+            self.board.to_fen()
+        ));
+        self.coach_message = None;
+        self.refresh_hanging();
+        self.after_position_change();
+        Ok(())
+    }
+
+    fn delete_game_named(&mut self, stem: &str) {
+        if let Some(dir) = games_dir() {
+            let path = dir.join(format!("{}.json", sanitize_game_name(stem)));
+            let _ = std::fs::remove_file(&path);
+            log::add(&format!("deleted saved game {stem}"));
+            self.refresh_game_files_window();
+        }
     }
 
     fn state_signature(&self) -> String {
@@ -1196,7 +1792,19 @@ impl UiState {
 
     fn start_match(&mut self) {
         if self.settings.match_white == self.settings.match_black {
-            self.engine_status = self.tr("app.error_same_engine", &[]);
+            let msg = self.tr("app.error_same_engine", &[]);
+            self.engine_status = msg.clone();
+            let detail = format!(
+                "{msg}: {} vs {}",
+                engine_name_of(&self.settings.match_white),
+                engine_name_of(&self.settings.match_black)
+            );
+            self.show_error(
+                self.tr("app.error_same_engine", &[]),
+                detail,
+                self.tr("error.match_hint", &[]),
+                SlintErrorAction::FixMatchEngines,
+            );
             log::add("match refused: same engine on both sides");
             return;
         }
@@ -1349,7 +1957,14 @@ impl UiState {
                             .map(engine_name_of)
                             .unwrap_or_default();
                         let mv = record.fault_move.clone().unwrap_or_default();
-                        self.engine_status = self.tr("error.illegal_move_message", &[&who, &mv]);
+                        let msg = self.tr("error.illegal_move_message", &[&who, &mv]);
+                        self.engine_status = msg.clone();
+                        self.show_error(
+                            self.tr("error.illegal_move", &[]),
+                            msg,
+                            self.tr("error.illegal_hint", &[]),
+                            SlintErrorAction::Dismiss,
+                        );
                     }
                     self.match_records.push(record);
                 }
@@ -1410,7 +2025,17 @@ impl UiState {
             if kind == JobKind::Opponent {
                 self.forfeited = Some(msg.clone());
             }
-            self.engine_status = msg;
+            self.engine_status = msg.clone();
+            self.show_error(
+                self.tr("error.illegal_move", &[]),
+                msg,
+                self.tr("error.illegal_hint", &[]),
+                if kind == JobKind::Opponent {
+                    SlintErrorAction::ResetPosition
+                } else {
+                    SlintErrorAction::Dismiss
+                },
+            );
             return;
         }
         self.search_depth = data.depth;
@@ -1484,7 +2109,14 @@ impl UiState {
                     }
                     Err(e) => {
                         log::add(&format!("feedback port bind {spec} failed: {e}"));
-                        self.engine_status = format!("Feedback port {spec} unavailable: {e}");
+                        let err_text = format!("Feedback port {spec} unavailable: {e}");
+                        self.engine_status = err_text.clone();
+                        self.show_error(
+                            self.tr("dialog.error_title", &[]),
+                            err_text,
+                            self.tr("error.port_hint", &[]),
+                            SlintErrorAction::Dismiss,
+                        );
                     }
                 }
             }
@@ -1719,6 +2351,10 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_language_index(language_index(&state.settings.language));
     ui.set_theme_index(theme_index(&state.settings.theme));
     ui.set_win_theme(state.settings.theme.as_str().into());
+    ui.set_analysis_on(state.settings.analysis_on);
+    ui.set_coach_on(state.settings.coach_on);
+    ui.set_show_hints(state.settings.show_hints);
+    ui.set_can_hint(state.can_hint());
     ui.set_match_white_index(engine_index(&state.settings.match_white));
     ui.set_match_black_index(engine_index(&state.settings.match_black));
     ui.set_match_games_index(
@@ -1965,6 +2601,24 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
         slint::SharedString::from(state.tr("app.budget_depth", &[])),
         slint::SharedString::from(state.tr("app.budget_time", &[])),
     ])));
+    ui.set_file_menu_label(state.tr("menu.file", &[]).into());
+    ui.set_game_menu_label(state.tr("menu.game", &[]).into());
+    ui.set_view_menu_label(state.tr("menu.view", &[]).into());
+    ui.set_help_menu_label(state.tr("menu.help", &[]).into());
+    ui.set_file_new_white_label(state.tr("file.new_white", &[]).into());
+    ui.set_file_new_black_label(state.tr("file.new_black", &[]).into());
+    ui.set_file_new_random_label(state.tr("file.new_random", &[]).into());
+    ui.set_file_load_fen_label(state.tr("file.load_fen", &[]).into());
+    ui.set_menu_save_game_label(state.tr("menu.save_game", &[]).into());
+    ui.set_menu_load_game_label(state.tr("menu.load_game", &[]).into());
+    ui.set_file_copy_fen_label(state.tr("file.copy_fen", &[]).into());
+    ui.set_file_export_pgn_label(state.tr("file.export_pgn", &[]).into());
+    ui.set_file_exit_label(state.tr("file.exit", &[]).into());
+    ui.set_view_analysis_label(state.tr("view.auto_analysis", &[]).into());
+    ui.set_view_coach_label(state.tr("view.coach", &[]).into());
+    ui.set_view_hints_label(state.tr("view.visual_hints", &[]).into());
+    ui.set_help_about_label(state.tr("help.about", &[]).into());
+    ui.set_help_log_label(state.tr("help.show_log", &[]).into());
     refresh_budget_values(ui, state);
 }
 
@@ -2056,7 +2710,18 @@ fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
 pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
     ui.set_win_title(format!("SimpleChess v{}", crate::version::DISPLAY).into());
+    let error_win = ErrorWindow::new()?;
+    let about_win = AboutWindow::new()?;
+    let log_win = TextWindow::new()?;
+    let export_win = TextWindow::new()?;
+    let gamefiles_win = GameFilesWindow::new()?;
     let mut state = UiState::new();
+    state.main_win = ui.as_weak();
+    state.error_win = error_win.as_weak();
+    state.about_win = about_win.as_weak();
+    state.log_win = log_win.as_weak();
+    state.export_win = export_win.as_weak();
+    state.gamefiles_win = gamefiles_win.as_weak();
     state.setup_feedback(console, port);
     apply_labels(&ui, &state);
     refresh(&ui, &state);
@@ -2285,6 +2950,181 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         }
     });
 
+    // Menu actions (AGENTS.md §Menus parity with the egui bar).
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_menu_new_game_as(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            let color = match idx {
+                1 => "black",
+                2 => "random",
+                _ => "white",
+            };
+            st.borrow_mut().new_game_as(color);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    ui.on_menu_open_game_files(move || {
+        st.borrow_mut().open_game_files();
+    });
+    let st = state.clone();
+    ui.on_menu_copy_fen(move || {
+        let fen = st.borrow().board.to_fen();
+        copy_to_clipboard(&fen);
+    });
+    let st = state.clone();
+    ui.on_menu_open_export(move || {
+        st.borrow_mut().open_export();
+    });
+    ui.on_menu_exit(move || {
+        let _ = slint::quit_event_loop();
+    });
+    let st = state.clone();
+    ui.on_menu_show_about(move || {
+        st.borrow().open_about();
+    });
+    let st = state.clone();
+    ui.on_menu_show_log(move || {
+        st.borrow().open_log();
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_toggle_analysis(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.analysis_on = !s.settings.analysis_on;
+            let on = s.settings.analysis_on;
+            s.save_settings();
+            if on {
+                s.after_position_change();
+            }
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_toggle_coach(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.coach_on = !s.settings.coach_on;
+            s.save_settings();
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_toggle_hints(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.show_hints = !s.settings.show_hints;
+            s.save_settings();
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+
+    // Error dialog actions.
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    error_win.on_primary(move || {
+        {
+            let mut s = st.borrow_mut();
+            s.apply_error_action();
+        }
+        if let Some(ui) = ui_weak.upgrade() {
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    error_win.on_show_log(move || {
+        st.borrow().open_log();
+    });
+    let st = state.clone();
+    error_win.on_close_window(move || {
+        st.borrow_mut().dismiss_error();
+    });
+
+    // About / log / export dialog actions.
+    let aw = about_win.as_weak();
+    about_win.on_close_window(move || {
+        if let Some(w) = aw.upgrade() {
+            let _ = w.hide();
+        }
+    });
+    let lw = log_win.as_weak();
+    log_win.on_close_window(move || {
+        if let Some(w) = lw.upgrade() {
+            let _ = w.hide();
+        }
+    });
+    let lw = log_win.as_weak();
+    log_win.on_copy_text(move || {
+        if let Some(w) = lw.upgrade() {
+            copy_to_clipboard(&w.get_text());
+        }
+    });
+    let ew = export_win.as_weak();
+    export_win.on_close_window(move || {
+        if let Some(w) = ew.upgrade() {
+            let _ = w.hide();
+        }
+    });
+    let st = state.clone();
+    export_win.on_copy_text(move || {
+        let text = st.borrow().export_text.clone();
+        copy_to_clipboard(&text);
+    });
+
+    // Game files dialog actions.
+    let gw = gamefiles_win.as_weak();
+    gamefiles_win.on_close_window(move || {
+        if let Some(w) = gw.upgrade() {
+            let _ = w.hide();
+        }
+    });
+    let st = state.clone();
+    gamefiles_win.on_game_name_edited(move |text| {
+        st.borrow_mut().game_name = text.to_string();
+    });
+    let st = state.clone();
+    gamefiles_win.on_save_game(move || {
+        st.borrow_mut().save_game_flow();
+    });
+    let st = state.clone();
+    gamefiles_win.on_overwrite_game(move || {
+        st.borrow_mut().overwrite_game();
+    });
+    let gw = gamefiles_win.as_weak();
+    let st = state.clone();
+    gamefiles_win.on_cancel_overwrite(move || {
+        let mut s = st.borrow_mut();
+        s.pending_overwrite = None;
+        if let Some(w) = gw.upgrade() {
+            s.update_game_files_window(&w);
+        }
+    });
+    let gw = gamefiles_win.as_weak();
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    gamefiles_win.on_load_game(move |stem| {
+        let ok = st.borrow_mut().load_named(&stem.to_string()).is_ok();
+        if ok {
+            if let Some(w) = gw.upgrade() {
+                let _ = w.hide();
+            }
+        }
+        if let Some(ui) = ui_weak.upgrade() {
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    gamefiles_win.on_delete_game(move |stem| {
+        st.borrow_mut().delete_game_named(&stem.to_string());
+    });
+
     let timer = slint::Timer::default();
     let ui_weak_poll = ui.as_weak();
     let st_poll = state.clone();
@@ -2307,5 +3147,29 @@ mod tests {
         assert_eq!(initial_mode("two"), Mode::TwoPlayers);
         assert_eq!(initial_mode("engine"), Mode::VsEngine);
         assert_eq!(initial_mode("bogus"), Mode::VsEngine);
+    }
+
+    #[test]
+    fn error_action_labels_match_egui_sites() {
+        assert_eq!(
+            error_action_label("en", &SlintErrorAction::Dismiss, "ember"),
+            None
+        );
+        assert_eq!(
+            error_action_label("en", &SlintErrorAction::ResetPosition, "ember"),
+            Some(l10n::tr("en", "app.new_game", &[]))
+        );
+        assert_eq!(
+            error_action_label("en", &SlintErrorAction::FocusFen, "ember"),
+            Some(l10n::tr("en", "dialog.focus_fen", &[]))
+        );
+        let other = engines::all_engines()
+            .into_iter()
+            .find(|i| i.id != "ember")
+            .unwrap();
+        assert_eq!(
+            error_action_label("en", &SlintErrorAction::FixMatchEngines, "ember"),
+            Some(l10n::tr("en", "app.fix_black_engine", &[other.name]))
+        );
     }
 }

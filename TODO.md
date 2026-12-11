@@ -12,6 +12,17 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint port increment 2 — File/Game/View/Help menus +
+      unified error dialogs (title/reason/hint/primary action, egui
+      parity per AGENTS §Menus/§Error dialogs) with About, Log,
+      PGN-export and Game-files windows as menu destinations;
+      clipboard via `arboard` (cached crate, deviation recorded in
+      AGENTS.md) — done: Verified: `cargo test --release` 150 passed
+      0 warnings (new error-action label test), gate OK, release
+      screenshots show the menu bar and the dark error dialog on an
+      invalid FEN loaded via the feedback port (2026-12-11).
+      Remaining after: charts, keyboard shortcuts beyond the menu
+      accelerators, window bounds persistence
 - [x] `ui`: Slint board clicks never reach the callback (white piece
       never highlights, live `--slint` window) — explicit TouchArea
       size inside each square Rectangle + cache the squares model

@@ -7,6 +7,25 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.8.0.0 in development
 
+- Slint port increment 2 (menus + error dialogs; egui stays the
+  shipped default): File/Game/View/Help `MenuBar` mirroring the egui
+  structure — new game as White/Black/random, load FEN (focuses the
+  field), save/load games, copy FEN, PGN export, exit; hint/undo/
+  flip, mode radios, difficulty/opponent/analysis-engine submenus;
+  View checkables for automatic analysis/coach/visual hints plus
+  language and theme submenus; About and Show log/diagnostics —
+  with menu accelerators (Ctrl+N/O/S/Z/Q, Ctrl+Shift+S, F1).
+  Unified error dialogs (title, concrete reason, solution hint,
+  primary fix action: Edit FEN focus, one-click same-engine match
+  repair, New game reset with secondary Show log) now cover every
+  user-facing error site, and About, log/diagnostics, PGN-export
+  and Game-files (save/load/delete with overwrite confirmation)
+  windows complete the menu destinations; clipboard copy via
+  `arboard`. Verified: `cargo test --release` 150 passed with
+  0 warnings, gate OK, release screenshots (menu bar; dark error
+  dialog from an invalid FEN loaded over the feedback port).
+  Remaining parity: charts, keyboard shortcuts beyond the menu
+  accelerators, window-bounds persistence.
 - Slint board clicks fixed: explicit `TouchArea` size inside each
   square and a cached squares model (reset only when the
   board/selection/targets change), so the 50 ms poll can no longer
