@@ -1133,7 +1133,9 @@ The engine thread calls it (translating progress into `Match*` events,
 §4.2) and so does the `--match` CLI. The match panel shows the per-game
 White/Black assignment, the standings, and a cumulative score-by-game
 chart (one line per engine, updated live as games end and final at match
-end). Types:
+end). Transport controls are Play/Pause/Stop; Pause freezes the runner
+between moves (a search already running finishes its current move first).
+Types:
 
 ```rust
 pub enum MatchBudget { FixedDepth(u32), FixedTimeMs(u64) }
@@ -1147,6 +1149,7 @@ pub struct MatchRequest {
     pub max_plies: u32,                              // default 200
     pub seed: u64,                                   // for PRNG moves; recorded in PGN
     pub delay_ms: u64,                               // 0 = as fast as possible
+    pub pause: Arc<AtomicBool>,                      // GUI transport pause (shared)
 }
 
 #[derive(Clone, PartialEq)]

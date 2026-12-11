@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::board::{Board, Color};
@@ -46,6 +47,10 @@ pub struct MatchRequest {
     pub max_plies: u32,
     pub seed: u64,
     pub delay_ms: u64,
+    /// Transport pause flag shared with the UI: while set, the runner
+    /// waits between moves (a search already running finishes first).
+    /// CLI/tests leave it cleared.
+    pub pause: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +346,14 @@ fn sleep_interruptible(ms: u64, cancel: &AtomicBool) {
     }
 }
 
+/// Block while the transport pause flag is set, waking promptly on
+/// cancel so Stop still discards the current game immediately.
+fn wait_while_paused(pause: &AtomicBool, cancel: &AtomicBool) {
+    while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Play the whole match synchronously with the registry engines.
 /// Returns completed game records; a game interrupted by cancellation
 /// is discarded (not recorded). Illegal engine output forfeits the game.
@@ -402,6 +415,7 @@ where
             let mut probe = board.clone();
             if line.iter().all(|u| probe.play_uci(u).is_ok()) {
                 for uci in line {
+                    wait_while_paused(&req.pause, cancel);
                     let mover = board.turn();
                     board.play_uci(uci).expect("book line pre-validated");
                     moves.push(uci.to_string());
@@ -429,6 +443,7 @@ where
             if cancel.load(Ordering::Relaxed) {
                 break None; // discard this game, stop the match
             }
+            wait_while_paused(&req.pause, cancel);
             let ply = moves.len() as u32;
             let repetitions = history
                 .last()
@@ -622,6 +637,7 @@ mod tests {
             max_plies: 20,
             seed: 7,
             delay_ms: 0,
+            pause: Arc::new(AtomicBool::new(false)),
         };
         let records = run_match(&req, &cancel, |_| {});
         assert_eq!(records.len(), 3);
@@ -770,6 +786,50 @@ mod tests {
     }
 
     #[test]
+    fn pause_freezes_runner_until_resumed() {
+        use std::sync::mpsc;
+        let pause = Arc::new(AtomicBool::new(true));
+        let req = MatchRequest {
+            match_id: 77,
+            engine_a: "random",
+            engine_b: "ember",
+            games: 1,
+            start_fen: Board::startpos().to_fen(),
+            budget: MatchBudget::FixedDepth(1),
+            max_plies: 12,
+            seed: 7,
+            delay_ms: 0,
+            pause: pause.clone(),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let cancel2 = cancel.clone();
+            run_match_with(&req, &cancel2, move |p| {
+                let _ = tx.send(p);
+            }, &|id: EngineId| engines::create_engine(id))
+        });
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(MatchProgress::GameStarted { .. }) => {}
+            _ => panic!("expected GameStarted first"),
+        }
+        assert!(
+            matches!(rx.recv_timeout(Duration::from_millis(300)), Err(mpsc::RecvTimeoutError::Timeout)),
+            "no progress (not even book plies) while paused"
+        );
+        pause.store(false, Ordering::Relaxed);
+        let mut saw_end = false;
+        while let Ok(p) = rx.recv_timeout(Duration::from_secs(10)) {
+            if matches!(p, MatchProgress::GameEnded { .. }) {
+                saw_end = true;
+            }
+        }
+        assert!(saw_end, "match must complete after resume");
+        let records = handle.join().expect("runner thread");
+        assert_eq!(records.len(), 1);
+    }
+
+    #[test]
     fn illegal_move_forfeits_the_game() {
         let cancel = AtomicBool::new(false);
         let req = MatchRequest {
@@ -782,6 +842,7 @@ mod tests {
             max_plies: 10,
             seed: 3,
             delay_ms: 0,
+            pause: Arc::new(AtomicBool::new(false)),
         };
         let factory = |id: EngineId| {
             if id == "ember" {
@@ -820,6 +881,7 @@ mod tests {
             max_plies: 10,
             seed: 3,
             delay_ms: 0,
+            pause: Arc::new(AtomicBool::new(false)),
         };
         let factory = |id: EngineId| {
             if id == "ember" {
@@ -848,6 +910,7 @@ mod tests {
             max_plies: 12,
             seed: 7,
             delay_ms: 0,
+            pause: Arc::new(AtomicBool::new(false)),
         };
         let first = run_match(&req, &cancel, |_| {});
         let second = run_match(&req, &cancel, |_| {});

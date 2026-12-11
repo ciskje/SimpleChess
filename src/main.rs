@@ -419,6 +419,7 @@ fn run_match_cli(args: &[String]) -> i32 {
         max_plies,
         seed,
         delay_ms: 0,
+        pause: std::sync::Arc::new(AtomicBool::new(false)),
     };
     let cancel = AtomicBool::new(false);
     let games = run_match(&req, &cancel, |p| match p {

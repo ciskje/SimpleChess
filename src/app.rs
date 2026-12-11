@@ -126,6 +126,8 @@ pub struct App {
     match_max_plies: u32,
     match_records: Vec<crate::r#match::GameRecord>,
     match_running: bool,
+    match_paused: bool,
+    match_pause: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     match_current: u32,
     match_total: u32,
     match_seed: u64,
@@ -309,6 +311,8 @@ impl App {
             match_max_plies: 200,
             match_records: Vec::new(),
             match_running: false,
+            match_paused: false,
+            match_pause: None,
             match_current: 0,
             match_total: 0,
             match_seed: 1,
@@ -886,6 +890,10 @@ impl App {
         // the old match_id and must never land on a new/loaded board.
         self.match_counter += 1;
         self.match_running = false;
+        self.match_paused = false;
+        if let Some(pause) = &self.match_pause {
+            pause.store(false, Ordering::Relaxed);
+        }
         self.thinking_started = None;
     }
 
@@ -1301,6 +1309,7 @@ impl App {
         let match_id = self.match_counter;
         self.match_records.clear();
         self.match_running = true;
+        self.match_paused = false;
         self.match_current = 0;
         self.match_total = self.match_games;
         self.engine_status.clear();
@@ -1317,6 +1326,8 @@ impl App {
         self.match_seed = seed;
         self.match_white_id = static_engine_id(&self.settings.match_white.clone());
         self.match_black_id = static_engine_id(&self.settings.match_black.clone());
+        let pause = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.match_pause = Some(pause.clone());
         let req = crate::r#match::MatchRequest {
             match_id,
             engine_a: self.match_white_id,
@@ -1327,6 +1338,7 @@ impl App {
             max_plies: self.match_max_plies,
             seed,
             delay_ms: self.match_delay_ms,
+            pause,
         };
         crate::log::add(&format!(
             "match start {} vs {} games={} budget={}",
@@ -1338,11 +1350,33 @@ impl App {
         let _ = self.engine_tx.send(EngineCmd::StartMatch(req));
     }
 
+    /// Freeze the match runner between moves (a search already running
+    /// finishes its current move first).
+    fn pause_match(&mut self) {
+        if let Some(pause) = &self.match_pause {
+            pause.store(true, Ordering::Relaxed);
+        }
+        self.match_paused = true;
+        crate::log::add("match paused by user");
+    }
+
+    fn resume_match(&mut self) {
+        if let Some(pause) = &self.match_pause {
+            pause.store(false, Ordering::Relaxed);
+        }
+        self.match_paused = false;
+        crate::log::add("match resumed by user");
+    }
+
     fn stop_match(&mut self) {
         crate::log::add("match stopped by user");
         self.cancel.store(true, Ordering::Relaxed);
+        if let Some(pause) = &self.match_pause {
+            pause.store(false, Ordering::Relaxed);
+        }
         self.match_counter += 1;
         self.match_running = false;
+        self.match_paused = false;
         self.thinking_started = None;
     }
 
@@ -1882,6 +1916,7 @@ impl App {
                 if match_id == self.match_counter {
                     self.match_records = games;
                     self.match_running = false;
+                    self.match_paused = false;
                     self.thinking_started = None;
                 }
             }
@@ -3834,13 +3869,34 @@ impl eframe::App for App {
                             }
                         }
                     });
-                    if self.match_running {
-                        if ui.button(self.tr("app.stop_match", &[])).clicked() {
+                    ui.horizontal(|ui| {
+                        let play_enabled = !self.match_running || self.match_paused;
+                        if ui
+                            .add_enabled(play_enabled, egui::Button::new(self.tr("app.play", &[])))
+                            .clicked()
+                        {
+                            if self.match_running {
+                                self.resume_match();
+                            } else {
+                                self.start_match();
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                self.match_running && !self.match_paused,
+                                egui::Button::new(self.tr("app.pause", &[])),
+                            )
+                            .clicked()
+                        {
+                            self.pause_match();
+                        }
+                        if ui
+                            .add_enabled(self.match_running, egui::Button::new(self.tr("app.stop_match", &[])))
+                            .clicked()
+                        {
                             self.stop_match();
                         }
-                    } else if ui.button(self.tr("app.start_match", &[])).clicked() {
-                        self.start_match();
-                    }
+                    });
                     ui.separator();
                     ui.heading(self.tr("app.standings", &[]));
                     for s in crate::r#match::standings(&self.match_records) {
@@ -4673,6 +4729,26 @@ mod tests {
         assert_eq!(app.eval_trace, vec![150, 1500], "mate saturates at the clamp");
         started(&mut app, 1);
         assert!(app.eval_trace.is_empty(), "a new game resets the trace");
+    }
+
+    #[test]
+    fn match_pause_resume_stop_controls() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.start_match();
+        assert!(app.match_running && !app.match_paused);
+        let pause = app.match_pause.clone().expect("pause flag created at start");
+        assert!(!pause.load(Ordering::Relaxed));
+        app.pause_match();
+        assert!(app.match_paused && pause.load(Ordering::Relaxed));
+        app.resume_match();
+        assert!(!app.match_paused && !pause.load(Ordering::Relaxed));
+        app.pause_match();
+        app.stop_match();
+        assert!(
+            !app.match_running && !app.match_paused && !pause.load(Ordering::Relaxed),
+            "stop clears the pause flag so the runner can observe cancel"
+        );
     }
 
     #[test]
