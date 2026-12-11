@@ -609,106 +609,6 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.show-charts: VerticalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: root.score-chart-label;
-                        font-weight: 600;
-                    }
-                    Rectangle {
-                        height: 110px;
-                        background: Palette.alternate-background;
-                        border-width: 1px;
-                        border-color: Palette.border;
-                        Text {
-                            x: 6px;
-                            y: 3px;
-                            text: root.score-chart-legend-a;
-                            color: #2e9e6b;
-                            font-size: 11px;
-                        }
-                        Text {
-                            x: 6px;
-                            y: 16px;
-                            text: root.score-chart-legend-b;
-                            color: #e08a2e;
-                            font-size: 11px;
-                        }
-                        Text {
-                            x: 2px;
-                            y: 28px;
-                            text: root.score-chart-top-label;
-                            color: #9a9a9a;
-                            font-size: 10px;
-                        }
-                        Text {
-                            x: 2px;
-                            y: parent.height - 14px;
-                            text: "0";
-                            color: #9a9a9a;
-                            font-size: 10px;
-                        }
-                        Path {
-                            width: 100%;
-                            height: 100%;
-                            stroke-width: 2px;
-                            stroke: #2e9e6b;
-                            commands: root.score-chart-a;
-                        }
-                        Path {
-                            width: 100%;
-                            height: 100%;
-                            stroke-width: 2px;
-                            stroke: #e08a2e;
-                            commands: root.score-chart-b;
-                        }
-                    }
-                    Text {
-                        text: root.eval-chart-label;
-                        font-weight: 600;
-                    }
-                    Rectangle {
-                        height: 90px;
-                        background: Palette.alternate-background;
-                        border-width: 1px;
-                        border-color: Palette.border;
-                        Text {
-                            x: 2px;
-                            y: 1px;
-                            text: root.eval-chart-top-label;
-                            color: #9a9a9a;
-                            font-size: 10px;
-                        }
-                        Text {
-                            x: 2px;
-                            y: parent.height / 2 - 6px;
-                            text: "0";
-                            color: #9a9a9a;
-                            font-size: 10px;
-                        }
-                        Text {
-                            x: 2px;
-                            y: parent.height - 12px;
-                            text: root.eval-chart-bottom-label;
-                            color: #9a9a9a;
-                            font-size: 10px;
-                        }
-                        Rectangle {
-                            x: 0px;
-                            y: parent.height / 2 - 0.5px;
-                            width: 100%;
-                            height: 1px;
-                            background: Palette.border;
-                        }
-                        Path {
-                            width: 100%;
-                            height: 100%;
-                            stroke-width: 2px;
-                            stroke: #2e9e6b;
-                            commands: root.eval-chart-commands;
-                        }
-                    }
-                }
             ScrollView {
                 horizontal-stretch: 1;
                 vertical-stretch: 1;
@@ -716,6 +616,106 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 6px;
                     spacing: 8px;
+                    if root.show-charts: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.score-chart-label;
+                            font-weight: 600;
+                        }
+                        Rectangle {
+                            height: 110px;
+                            background: Palette.alternate-background;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            Text {
+                                x: 6px;
+                                y: 3px;
+                                text: root.score-chart-legend-a;
+                                color: #2e9e6b;
+                                font-size: 11px;
+                            }
+                            Text {
+                                x: 6px;
+                                y: 16px;
+                                text: root.score-chart-legend-b;
+                                color: #e08a2e;
+                                font-size: 11px;
+                            }
+                            Text {
+                                x: 2px;
+                                y: 28px;
+                                text: root.score-chart-top-label;
+                                color: #9a9a9a;
+                                font-size: 10px;
+                            }
+                            Text {
+                                x: 2px;
+                                y: parent.height - 14px;
+                                text: "0";
+                                color: #9a9a9a;
+                                font-size: 10px;
+                            }
+                            Path {
+                                width: 100%;
+                                height: 100%;
+                                stroke-width: 2px;
+                                stroke: #2e9e6b;
+                                commands: root.score-chart-a;
+                            }
+                            Path {
+                                width: 100%;
+                                height: 100%;
+                                stroke-width: 2px;
+                                stroke: #e08a2e;
+                                commands: root.score-chart-b;
+                            }
+                        }
+                        Text {
+                            text: root.eval-chart-label;
+                            font-weight: 600;
+                        }
+                        Rectangle {
+                            height: 90px;
+                            background: Palette.alternate-background;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            Text {
+                                x: 2px;
+                                y: 1px;
+                                text: root.eval-chart-top-label;
+                                color: #9a9a9a;
+                                font-size: 10px;
+                            }
+                            Text {
+                                x: 2px;
+                                y: parent.height / 2 - 6px;
+                                text: "0";
+                                color: #9a9a9a;
+                                font-size: 10px;
+                            }
+                            Text {
+                                x: 2px;
+                                y: parent.height - 12px;
+                                text: root.eval-chart-bottom-label;
+                                color: #9a9a9a;
+                                font-size: 10px;
+                            }
+                            Rectangle {
+                                x: 0px;
+                                y: parent.height / 2 - 0.5px;
+                                width: 100%;
+                                height: 1px;
+                                background: Palette.border;
+                            }
+                            Path {
+                                width: 100%;
+                                height: 100%;
+                                stroke-width: 2px;
+                                stroke: #2e9e6b;
+                                commands: root.eval-chart-commands;
+                            }
+                        }
+                    }
                     if root.opening-text != "": Text {
                         text: root.opening-text;
                         wrap: word-wrap;

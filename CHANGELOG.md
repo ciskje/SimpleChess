@@ -7,6 +7,11 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- Slint match charts moved inside the panel ScrollView (owner
+  report: pinned charts blocked the column scroll) — the whole
+  right column now scrolls as one, charts included at the top
+  of the scroll area under the pinned header. Verified: release
+  match screenshot with labeled charts in the scroll flow.
 - Slint window/panel polish from live owner reports: the window
   is resizable again (`preferred-width/height` + broad min/max
   instead of fixed `width/height`); the right column is anchored

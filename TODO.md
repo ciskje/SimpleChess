@@ -12,6 +12,12 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint right column scrolls incompletely, charts stay
+      pinned/blocked (owner report) — move the match charts inside
+      the panel ScrollView so the whole column scrolls as one —
+      done: Verified: release match screenshot shows the labeled
+      charts at the top of the scroll area under the pinned
+      header, with the scrollbar on the column edge (2026-12-11)
 - [x] `ui`: Slint window has no icon (owner report) — set the
       window icon from `assets/icon.png` on the main and dialog
       windows (egui sets it via the viewport icon) — done:
