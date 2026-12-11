@@ -253,6 +253,6 @@ mod tests {
         let same_pair =
             Settings::from_json("{\"MatchWhite\": \"ember\", \"MatchBlack\": \"ember\"}");
         assert_ne!(same_pair.match_white, same_pair.match_black);
-        assert_eq!(same_pair.match_black, "random");
+        assert_eq!(same_pair.match_black, "qwen4");
     }
 }

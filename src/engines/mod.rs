@@ -2,10 +2,8 @@
 //! Add an engine = one module here + one line in `all_engines`/`create_engine`.
 
 pub mod ember;
+pub mod qwen4;
 pub mod random;
-// NOTE: no `qwen4` module yet — src/engines/qwen4.rs is an intentionally
-// empty placeholder. Qwen4 registers here only after delivering an
-// implementation written from QWEN4_SPEC.md (blind, see that file).
 
 use crate::engine::{ChessEngine, EngineId, EngineInfo};
 
@@ -13,7 +11,11 @@ pub const DEFAULT_ENGINE: EngineId = "ember";
 
 /// Every registered engine, in UI selector order.
 pub fn all_engines() -> Vec<EngineInfo> {
-    vec![ember::create().info(), random::create().info()]
+    vec![
+        ember::create().info(),
+        qwen4::create().info(),
+        random::create().info(),
+    ]
 }
 
 /// Instantiate an engine by id. `None` for unknown ids (ids are stable
@@ -21,6 +23,7 @@ pub fn all_engines() -> Vec<EngineInfo> {
 pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
     match id {
         "ember" => Some(Box::new(ember::create())),
+        "qwen4" => Some(Box::new(qwen4::create())),
         "random" => Some(Box::new(random::create())),
         _ => None,
     }

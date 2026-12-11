@@ -12,13 +12,8 @@ Built-in engines (registered in `src/engines/`):
 | id | Engine | Notes |
 |---|---|---|
 | `ember` | Ember (Muse Ember) | Baseline alpha-beta + quiescence + piece-square tables |
+| `qwen4` | Qwen4 | Own alpha-beta + quiescence + piece-square tables, written blind from [`QWEN4_SPEC.md`](QWEN4_SPEC.md) (isolation rules there: no reading other engines' implementations) |
 | `random` | Random | Seeded random legal moves, for tests/smoke matches |
-
-The **Qwen4** engine is intentionally not implemented yet: its source
-(`src/engines/qwen4.rs`) is empty and unregistered, pending a blind,
-from-scratch implementation by Qwen4 from [`QWEN4_SPEC.md`](QWEN4_SPEC.md)
-(isolation rules there: no reading other engines' implementations).
-It will appear in the selectors only after delivery + conformance.
 
 ## Build and run
 
@@ -107,4 +102,4 @@ and budget in the headers).
   versioning, tests, feedback loop)
 - `TODO.md` / `CHANGELOG.md` / `QUESTIONS.md` — change tracking
 
-Current version: `0.3.0.0` (in development). See `src/version.rs`.
+Current version: `0.4.0.0` (in development). See `src/version.rs`.

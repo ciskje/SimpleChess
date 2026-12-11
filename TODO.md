@@ -12,8 +12,6 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
-- [ ] `engine`: M4 coach/hanging/openings (PLAN.md §8 M4) — opening names
-      and coach phrases as l10n template keys, never hardcoded strings
 - [ ] `build`: M5 final manual checks only — GUI click-through on a
       desktop session (board/menus/match panel), airplane-mode run
       (network physically off; selfcheck+match), first real Windows
@@ -22,6 +20,20 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Done
 
+- [x] `engines`: Qwen4 engine registered (own blind implementation
+      v0.1.0) in `src/engines/mod.rs` — `qwen4.rs` delivered by Qwen4 and
+      not modified by the integrator (sha256 verified before/after);
+      two delivery bugs fixed by Qwen4 on integrator review (PST
+      mirroring for Black; `play_trusted` hoisted out of `debug_assert!`,
+      whose arguments release builds do not evaluate). App bumped to
+      0.4.0.0 (new registered engine = new function set), l10n
+      description finalized, registry-order test expectations updated
+      (`settings.rs`/`app.rs` first-different engine `qwen4`) —
+      Verified: `cargo test --release` 80 passed 0 warnings,
+      `--selfcheck` passed (qwen4 conformance ok), `--diag` depth 3
+      qwen4 startpos 9850 nodes/8 ms, kiwipete 436586/930 ms (same best
+      moves as ember), `--match ember qwen4 --games 2 --depth 3` 1-1
+      (2026-12-11)
 - [x] `engine`: M4 study aids — `analysis.rs` (`cp_loss` + thresholds,
       hanging pieces, opening prefixes, material/captures), coach panel
       messages with capture/check facts, clickable hanging list + red
@@ -38,7 +50,7 @@ version + `Verified:` evidence and are deleted at each release
 - [x] `build`: M0 scaffold — Cargo.toml (eframe 0.29, shakmaty 0.27),
       `version.rs`/`l10n.rs` (EFIGS + parity tests)/`settings.rs`/`log.rs`,
       `tools/check_release.py`, window with command bar + status panel —
-      0.2.0.0 dev: Verified: `cargo test --release` 65 passed 0 warnings,
+      0.2.0.0 dev: Verified: `cargo test --release` 80 passed 0 warnings,
       `python3 tools/check_release.py` ALL CHECKS OK, `--selfcheck` passed
       (2026-12-11)
 - [x] `ui`: M1 playable board (PLAN.md §8 M1 in `app.rs`: click→click

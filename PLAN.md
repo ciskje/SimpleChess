@@ -56,9 +56,9 @@ A desktop app with a single window that, once built (`cargo build`),
 needs nothing else:
 
 - you play a game against the **chosen engine** among those registered
-  (§5.9: Ember and Random today; Qwen4 pending its blind implementation
-  from `QWEN4_SPEC.md`, and any future engine by
-  another AI), with 5 difficulty levels;
+  (§5.9: Ember, Qwen4 — written blind from `QWEN4_SPEC.md` — and
+  Random today, plus any future engine by another AI), with 5
+  difficulty levels;
 - you can pit **two registered engines** against each other in
   automatic games (colors alternate every game, identical move budget
   for both, standings and exportable PGN; §6.6) — also from the
@@ -119,7 +119,7 @@ them afterwards** without reason:
 ```toml
 [package]
 name = "simplechess"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 
 [dependencies]
@@ -164,8 +164,8 @@ SimpleChess/
     │   ├── mod.rs            ← REGISTRY: EngineInfo of every engine +
     │                           │   create_engine(id) (§5.9)
     │   ├── ember.rs          ← the "Ember" engine (plan baseline, §5.9)
-    │   ├── qwen4.rs          ← INTENTIONALLY EMPTY placeholder: Qwen4 engine
-    │                           │   to be written blind from QWEN4_SPEC.md (§5.9)
+    │   ├── qwen4.rs          ← Qwen4-authored engine, written blind from
+    │                           │   QWEN4_SPEC.md (§5.9)
     │   └── random.rs         ← Random engine (match/CLI smoke tests only)
     ├── match.rs              ← engine-vs-engine runner: color schedule,
     │                           adjudication, standings, PGN (§6.6)
@@ -458,11 +458,12 @@ is analyzing).
 
 The baseline is one implementation of the `ChessEngine` trait
 (§4.2bis) with parameters in `EngineConfig` (§5.9); Ember is the
-baseline configuration. **Qwen4 is not implemented**: its source was
-emptied and unregistered (2026-12-11) and it will be authored from
-scratch by Qwen4 from the standalone `QWEN4_SPEC.md`, under an
-isolation rule — that session must not read any other engine's
-implementation (see the spec). Other AIs may likewise replace their
+baseline configuration. **Qwen4 is implemented and registered**
+(v0.1.0): its previous variant-config source was emptied and
+unregistered (2026-12-11), then Qwen4 authored it from scratch from
+the standalone `QWEN4_SPEC.md` under an isolation rule — that session
+must not read any other engine's implementation (see the spec).
+Other AIs may likewise replace their
 file with their own search/evaluation without touching the rest of
 the program. §5.9 defines configurations, the registry and the
 headless CLI.
@@ -867,7 +868,7 @@ Registered engines in v1 (`src/engines/mod.rs`, order = selector order):
 | id | Name | Author (metadata) | Configuration |
 |---|---|---|---|
 | `ember` | Ember | Muse Ember | Exact §5.5 baseline: mobility 2, bishop pair 30, extras 0, quiescence on |
-| `qwen4` | Qwen4 | Qwen4 | **Pending**: source intentionally empty and unregistered; to be implemented blind from `QWEN4_SPEC.md` (isolation rule there), registered only after conformance passes |
+| `qwen4` | Qwen4 | Qwen4 | Own implementation v0.1.0, written blind from `QWEN4_SPEC.md` (isolation rule there): iterative-deepening negamax, capture quiescence with check evasions, own piece-square tables (mirrored for Black), bishop pair, king endgame switch |
 | `random` | Random | SimpleChess (dev) | No search: all legal moves at `Cp(0)` shuffled by seed; exists to test matches/CLI fast, excluded from `--diag` |
 
 `qwen4` was previously a baseline **configuration variant**; that
@@ -877,8 +878,10 @@ self-contained assignment for that session — behavioral contract and
 allowed API only, with a fundamental isolation rule: **no reading
 any other engine's implementation** (Ember, Random, or the baseline
 search/evaluation inside `engine.rs`), in the working tree or via git
-history. The integrator re-registers the id only after delivery and
-conformance (§6 of the spec). The baseline stays the reference for
+history. Qwen4 delivered, fixed the PST mirroring and the
+release-profile `debug_assert!` move-play bugs found in integration
+review, and the integrator registered the id after conformance (§6 of
+the spec; app 0.4.0.0). The baseline stays the reference for
 comparison.
 
 Adding another AI's engine = this checklist, nothing else:
@@ -1363,7 +1366,7 @@ the next. One milestone = one round of work for the implementing AI.
   `choose_candidate` policy (§5.7); `ChessEngine` trait +
   `SearchContext` (§4.2bis).
 - `src/engines/`: `mod.rs` registry + `ember.rs` (baseline config) +
-  `qwen4.rs` (empty placeholder until blind delivery, §5.9) + `random.rs`, all behind the trait.
+  `qwen4.rs` (Qwen4's own blind implementation, §5.9) + `random.rs`, all behind the trait.
 - Conformance tests (§9) looped over **all registered engines**:
   adding an engine must require no new specific tests, only the
   registration.
@@ -1413,8 +1416,8 @@ the next. One milestone = one round of work for the implementing AI.
   seed, budget).
 - Friendly error messages everywhere (FEN, cancelled search, unknown
   engine id).
-- Manual check: match between two registered engines (Ember vs Random
-  today; Ember vs Qwen4 once delivered), 2 games at depth 3 (colors
+- Manual check: match between two registered engines (Ember vs Qwen4
+  today), 2 games at depth 3 (colors
   swapped), standings consistent with the exported PGN; then
   `cargo run --release -- --match random ember --games 1 --depth 1`
   from a terminal with printed results.
@@ -1493,7 +1496,7 @@ comment — never silently delete it.
 - [ ] Engine: finds mate in 1 and the free queen in tests;
       `search_depth` shown in the UI rises while thinking.
 - [ ] **Interchangeable engines**: opponent and analysis engines are
-      selectable (Ember/Random today; Qwen4 once delivered+registered); the choice survives a restart
+      selectable (Ember/Qwen4/Random today); the choice survives a restart
       (settings); an unknown engine id in settings falls back to
       `ember` without crashing.
 - [ ] **Engine-vs-engine match**: a 2-game match with swapped colors
@@ -1501,7 +1504,7 @@ comment — never silently delete it.
       (headers with id+version, seed, budget, results); *Stop*
       mid-game discards the current game and leaves no phantom moves.
 - [ ] **CLI**: `--diag` prints a bench per registered non-random engine
-      (Ember today; Qwen4 once delivered);
+      (Ember and Qwen4 today);
       `--match random ember --games 1 --depth 1` finishes in a
       terminal and prints result/standings; `--selfcheck` lists
       every engine.

@@ -3975,7 +3975,7 @@ mod tests {
         );
         assert!(!app.match_running);
         app.fix_same_engine_match();
-        assert_eq!(app.settings.match_black, "random");
+        assert_eq!(app.settings.match_black, "qwen4");
         assert!(app.error_dialog.is_none());
         app.start_match();
         assert!(app.match_running, "repaired pair must start");

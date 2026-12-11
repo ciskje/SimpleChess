@@ -589,11 +589,11 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Motor alpha-beta base (Muse Ember).",
         ],
         "engine.qwen4.desc" => [
-            "Independent engine by Qwen4 (in development, see QWEN4_SPEC.md).",
-            "Moteur indépendant de Qwen4 (en développement, voir QWEN4_SPEC.md).",
-            "Motore indipendente di Qwen4 (in sviluppo, vedi QWEN4_SPEC.md).",
-            "Unabhängige Engine von Qwen4 (in Entwicklung, siehe QWEN4_SPEC.md).",
-            "Motor independiente de Qwen4 (en desarrollo, ver QWEN4_SPEC.md).",
+            "Independent engine by Qwen4.",
+            "Moteur indépendant de Qwen4.",
+            "Motore indipendente di Qwen4.",
+            "Unabhängige Engine von Qwen4.",
+            "Motor independiente de Qwen4.",
         ],
         "engine.random.desc" => [
             "Seeded random legal moves, for tests only.",
