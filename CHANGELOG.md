@@ -7,6 +7,22 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.8.0.0 in development
 
+- Slint port increment 3 (remaining parity items; egui stays the
+  shipped default): pinned match charts above the panel scroll
+  area — cumulative score-by-game lines (empty frame from match
+  start, egui semantics) and the per-ply centipawn eval trace with
+  zero line (book plies excluded, ±1500 clamp, reset each game);
+  keyboard shortcuts beyond the menus via a `FocusScope` capture
+  handler (Esc closes About/log/export/game-files dialogs, F1
+  toggles About); window-bounds persistence (logical size/position
+  in `WindowWidth`/`WindowHeight`/`WindowX`/`WindowY` settings,
+  Slint only, throttled writes); promotion picker under the board
+  (Queen/Rook/Bishop/Knight images + Cancel) replacing the
+  auto-queen shortcut; hanging-piece red markers on the board
+  (Visual hints gate). Verified: `cargo test --release` 151 passed
+  with 0 warnings, gate OK, live feedback-port match screenshot
+  (chart frames + trace building, hanging marker) and persisted
+  bounds in settings.json. Drag-to-move is the last parity gap.
 - Slint port increment 2 (menus + error dialogs; egui stays the
   shipped default): File/Game/View/Help `MenuBar` mirroring the egui
   structure — new game as White/Black/random, load FEN (focuses the

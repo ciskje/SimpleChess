@@ -150,6 +150,7 @@ struct UiState {
     candidates: Vec<Candidate>,
     match_candidates: Vec<Candidate>,
     match_eval: Option<Score>,
+    eval_trace: Vec<i32>,
     book_active: bool,
     analysis_pending: Option<PendingSearch>,
     opponent_pending: Option<PendingSearch>,
@@ -171,6 +172,9 @@ struct UiState {
     snapshot_sig_stored: String,
     last_snapshot_check: Option<Instant>,
     squares_sig: RefCell<String>,
+    promo_sig: RefCell<String>,
+    about_open: std::cell::Cell<bool>,
+    last_bounds_check: Option<Instant>,
     images: HashMap<(Color, Role), slint::Image>,
     match_games: u32,
     match_depth: u32,
@@ -313,6 +317,7 @@ impl UiState {
             candidates: Vec::new(),
             match_candidates: Vec::new(),
             match_eval: None,
+            eval_trace: Vec::new(),
             book_active: false,
             analysis_pending: None,
             opponent_pending: None,
@@ -334,6 +339,9 @@ impl UiState {
             snapshot_sig_stored: String::new(),
             last_snapshot_check: None,
             squares_sig: RefCell::new(String::new()),
+            promo_sig: RefCell::new(String::new()),
+            about_open: std::cell::Cell::new(false),
+            last_bounds_check: None,
             images: load_piece_images(),
             match_games: 2,
             match_depth: 2,
@@ -753,11 +761,19 @@ impl UiState {
                 .cloned()
                 .collect();
             if dest.len() > 1 {
-                // Spike-grade promotion: auto-queen (picker is a later
-                // increment, noted in the UI status text).
-                if let Some(m) = dest.into_iter().find(|m| m.promotion == Some(PieceKind::Queen)) {
-                    self.apply_user_move(m);
-                }
+                // Promotion choice: the picker row under the board
+                // applies the selected move. Options are ordered
+                // Queen/Rook/Bishop/Knight here so picker indices
+                // match this vector.
+                let mut dest = dest;
+                dest.sort_by_key(|m| match m.promotion {
+                    Some(PieceKind::Queen) => 0,
+                    Some(PieceKind::Rook) => 1,
+                    Some(PieceKind::Bishop) => 2,
+                    Some(PieceKind::Knight) => 3,
+                    _ => 4,
+                });
+                self.pending_promotion = Some(dest);
                 return;
             }
             if let Some(m) = dest.into_iter().next() {
@@ -1047,6 +1063,7 @@ impl UiState {
     }
 
     fn open_about(&self) {
+        self.about_open.set(true);
         if let Some(win) = self.about_win.upgrade() {
             win.set_about_title(self.tr("help.about", &[]).into());
             win.set_win_theme(self.settings.theme.as_str().into());
@@ -1439,6 +1456,114 @@ impl UiState {
         }
     }
 
+    fn pinned_score_series(&self) -> Option<match_mod::ScoreSeries> {
+        if self.mode != Mode::EngineMatch || self.match_total == 0 {
+            return None;
+        }
+        Some(match_mod::score_series(&self.match_records).unwrap_or_else(|| {
+            match_mod::ScoreSeries {
+                engine_a: self.match_white_id,
+                points_a: Vec::new(),
+                engine_b: self.match_black_id,
+                points_b: Vec::new(),
+            }
+        }))
+    }
+
+    fn score_chart_commands(&self) -> (String, String) {
+        let Some(series) = self.pinned_score_series() else {
+            return (String::new(), String::new());
+        };
+        (
+            score_commands(&series.points_a, self.match_total, 328.0, 104.0),
+            score_commands(&series.points_b, self.match_total, 328.0, 104.0),
+        )
+    }
+
+    fn eval_chart_commands(&self) -> String {
+        eval_commands(&self.eval_trace, 328.0, 84.0)
+    }
+
+    fn pick_promotion(&mut self, idx: i32) {
+        let Some(moves) = self.pending_promotion.take() else {
+            return;
+        };
+        if let Some(m) = moves.get(idx.max(0) as usize).cloned() {
+            self.apply_user_move(m);
+        }
+    }
+
+    fn cancel_promotion(&mut self) {
+        self.pending_promotion = None;
+    }
+
+    fn close_dialogs(&self) {
+        self.about_open.set(false);
+        if let Some(w) = self.about_win.upgrade() {
+            let _ = w.hide();
+        }
+        if let Some(w) = self.log_win.upgrade() {
+            let _ = w.hide();
+        }
+        if let Some(w) = self.export_win.upgrade() {
+            let _ = w.hide();
+        }
+        if let Some(w) = self.gamefiles_win.upgrade() {
+            let _ = w.hide();
+        }
+    }
+
+    fn toggle_about(&self) {
+        if self.about_open.get() {
+            self.about_open.set(false);
+            if let Some(w) = self.about_win.upgrade() {
+                let _ = w.hide();
+            }
+        } else {
+            self.open_about();
+        }
+    }
+
+    /// Persist logical window size/position, throttled to one check
+    /// per second and only written when changed (Slint-only bounds).
+    fn persist_window_bounds(&mut self, ui: &AppWindow) {
+        let now = Instant::now();
+        if let Some(t) = self.last_bounds_check {
+            if now.duration_since(t) < Duration::from_secs(1) {
+                return;
+            }
+        }
+        self.last_bounds_check = Some(now);
+        let win = ui.window();
+        if win.is_maximized() || win.is_minimized() {
+            return;
+        }
+        let scale = win.scale_factor().max(0.25);
+        let size = win.size();
+        let pos = win.position();
+        let w = (size.width as f32 / scale).round() as i32;
+        let h = (size.height as f32 / scale).round() as i32;
+        let x = (pos.x as f32 / scale).round() as i32;
+        let y = (pos.y as f32 / scale).round() as i32;
+        if w < 200 || h < 200 {
+            return;
+        }
+        if (w, h, x, y)
+            != (
+                self.settings.window_width,
+                self.settings.window_height,
+                self.settings.window_x,
+                self.settings.window_y,
+            )
+        {
+            self.settings.window_width = w;
+            self.settings.window_height = h;
+            self.settings.window_x = x;
+            self.settings.window_y = y;
+            self.save_settings();
+        }
+    }
+
     fn state_signature(&self) -> String {
         format!(
             "{}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}",
@@ -1817,6 +1942,7 @@ impl UiState {
         self.match_current = 0;
         self.match_total = self.match_games;
         self.engine_status.clear();
+        self.eval_trace.clear();
         self.reset_board();
         let budget = if self.match_budget_time {
             MatchBudget::FixedTimeMs(self.match_time_ms)
@@ -1900,6 +2026,7 @@ impl UiState {
                 self.thinking_nodes = 0;
                 self.search_depth = 0;
                 self.match_eval = None;
+                self.eval_trace.clear();
                 self.match_candidates.clear();
                 self.book_active = false;
                 self.thinking_max_depth = if self.match_budget_time { 0 } else { self.match_depth };
@@ -1922,6 +2049,9 @@ impl UiState {
                 self.thinking_nodes = nodes;
                 self.book_active = book;
                 self.match_eval = Some(score);
+                if !book {
+                    self.eval_trace.push(score.white_value().clamp(-1500, 1500));
+                }
                 self.match_candidates.clear();
                 self.thinking_started = Some(Instant::now());
             }
@@ -2245,6 +2375,9 @@ fn square_bg(state: &UiState, sq: AppSquare) -> slint::Color {
             c = blend(c, slint::Color::from_argb_u8(90, 255, 220, 80));
         }
     }
+    if state.settings.show_hints && state.hanging.iter().any(|h| h.square == sq) {
+        c = blend(c, slint::Color::from_argb_u8(120, 200, 40, 40));
+    }
     let is_target = state
         .targets
         .iter()
@@ -2253,6 +2386,45 @@ fn square_bg(state: &UiState, sq: AppSquare) -> slint::Color {
         c = blend(c, slint::Color::from_argb_u8(110, 46, 125, 91));
     }
     c
+}
+
+/// SVG path for the cumulative score chart: origin before game 1,
+/// one point per finished game, y scaled to the match total.
+fn score_commands(points: &[f64], total_games: u32, width: f32, height: f32) -> String {
+    if points.is_empty() {
+        return String::new();
+    }
+    let pad = 6.0f32;
+    let total = total_games.max(1) as f32;
+    let mut out = format!("M {pad:.1} {:.1}", height - pad);
+    for (i, p) in points.iter().enumerate() {
+        let x = pad + ((i + 1) as f32 / total) * (width - 2.0 * pad);
+        let y = (height - pad) - (*p as f32 / total) * (height - 2.0 * pad);
+        out.push_str(&format!(" L {x:.1} {y:.1}"));
+    }
+    out
+}
+
+/// SVG path for the per-ply eval trace (White perspective, clamped
+/// to ±1500 cp by the caller), zero line at vertical centre.
+fn eval_commands(trace: &[i32], width: f32, height: f32) -> String {
+    if trace.len() < 2 {
+        return String::new();
+    }
+    let pad = 6.0f32;
+    let mid = height / 2.0;
+    let n = trace.len() as f32;
+    let mut out = String::new();
+    for (i, v) in trace.iter().enumerate() {
+        let x = pad + (i as f32 / (n - 1.0)) * (width - 2.0 * pad);
+        let y = mid - (*v as f32 / 1500.0) * (mid - pad);
+        if i == 0 {
+            out.push_str(&format!("M {x:.1} {y:.1}"));
+        } else {
+            out.push_str(&format!(" L {x:.1} {y:.1}"));
+        }
+    }
+    out
 }
 
 fn refresh(ui: &AppWindow, state: &UiState) {
@@ -2355,6 +2527,68 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_coach_on(state.settings.coach_on);
     ui.set_show_hints(state.settings.show_hints);
     ui.set_can_hint(state.can_hint());
+    // Match charts (pinned block above the panel scroll area,
+    // egui parity): score series + per-ply eval trace.
+    let show_charts = state.mode == Mode::EngineMatch && state.match_total > 0;
+    ui.set_show_charts(show_charts);
+    if show_charts {
+        ui.set_score_chart_label(state.tr("app.score_chart", &[]).into());
+        ui.set_eval_chart_label(state.tr("app.eval_chart", &[]).into());
+        let (a_cmd, b_cmd) = state.score_chart_commands();
+        ui.set_score_chart_a(a_cmd.into());
+        ui.set_score_chart_b(b_cmd.into());
+        ui.set_eval_chart_commands(state.eval_chart_commands().into());
+    }
+    // Promotion picker options, rebuilt only when the pending
+    // promotion changes (same mid-press rebuild hazard as squares).
+    let promo_sig = match &state.pending_promotion {
+        Some(moves) => moves
+            .iter()
+            .map(|m| m.uci.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+        None => String::new(),
+    };
+    {
+        let mut cached = state.promo_sig.borrow_mut();
+        if *cached != promo_sig {
+            *cached = promo_sig;
+            ui.set_show_promotion(state.pending_promotion.is_some());
+            let rows: Vec<PromotionOption> = match &state.pending_promotion {
+                Some(moves) => {
+                    let color = state.board.turn();
+                    moves
+                        .iter()
+                        .map(|m| {
+                            let kind = m.promotion.unwrap_or(PieceKind::Queen);
+                            let scolor = match color {
+                                PieceColor::White => Color::White,
+                                PieceColor::Black => Color::Black,
+                            };
+                            let role = match kind {
+                                PieceKind::King => Role::King,
+                                PieceKind::Queen => Role::Queen,
+                                PieceKind::Rook => Role::Rook,
+                                PieceKind::Bishop => Role::Bishop,
+                                PieceKind::Knight => Role::Knight,
+                                PieceKind::Pawn => Role::Pawn,
+                            };
+                            PromotionOption {
+                                img: state
+                                    .images
+                                    .get(&(scolor, role))
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                label: kind.letter().to_string().into(),
+                            }
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            ui.set_promotion_options(slint::ModelRc::new(slint::VecModel::from(rows)));
+        }
+    }
     ui.set_match_white_index(engine_index(&state.settings.match_white));
     ui.set_match_black_index(engine_index(&state.settings.match_black));
     ui.set_match_games_index(
@@ -2619,6 +2853,7 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_view_hints_label(state.tr("view.visual_hints", &[]).into());
     ui.set_help_about_label(state.tr("help.about", &[]).into());
     ui.set_help_log_label(state.tr("help.show_log", &[]).into());
+    ui.set_promotion_cancel_label(state.tr("dialog.close", &[]).into());
     refresh_budget_values(ui, state);
 }
 
@@ -2703,8 +2938,11 @@ fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
     }
     st.write_state_if_changed();
     drop(st);
-    let st = state.borrow();
-    refresh(&ui, &st);
+    {
+        let st = state.borrow();
+        refresh(&ui, &st);
+    }
+    state.borrow_mut().persist_window_bounds(&ui);
 }
 
 pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
@@ -2725,6 +2963,17 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     state.setup_feedback(console, port);
     apply_labels(&ui, &state);
     refresh(&ui, &state);
+    if state.settings.window_width > 0 && state.settings.window_height > 0 {
+        let win = ui.window();
+        win.set_size(slint::LogicalSize::new(
+            state.settings.window_width as f32,
+            state.settings.window_height as f32,
+        ));
+        win.set_position(slint::LogicalPosition::new(
+            state.settings.window_x as f32,
+            state.settings.window_y as f32,
+        ));
+    }
     let state = Rc::new(RefCell::new(state));
 
     let ui_weak = ui.as_weak();
@@ -3049,7 +3298,9 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
 
     // About / log / export dialog actions.
     let aw = about_win.as_weak();
+    let st = state.clone();
     about_win.on_close_window(move || {
+        st.borrow().about_open.set(false);
         if let Some(w) = aw.upgrade() {
             let _ = w.hide();
         }
@@ -3125,6 +3376,33 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         st.borrow_mut().delete_game_named(&stem.to_string());
     });
 
+    // Keyboard shortcuts beyond the menus (FocusScope capture in
+    // the .slint) + promotion picker actions.
+    let st = state.clone();
+    ui.on_escape_pressed(move || {
+        st.borrow().close_dialogs();
+    });
+    let st = state.clone();
+    ui.on_f1_pressed(move || {
+        st.borrow().toggle_about();
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_promotion_picked(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().pick_promotion(idx);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_promotion_cancelled(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().cancel_promotion();
+            refresh(&ui, &st.borrow());
+        }
+    });
+
     let timer = slint::Timer::default();
     let ui_weak_poll = ui.as_weak();
     let st_poll = state.clone();
@@ -3171,5 +3449,18 @@ mod tests {
             error_action_label("en", &SlintErrorAction::FixMatchEngines, "ember"),
             Some(l10n::tr("en", "app.fix_black_engine", &[other.name]))
         );
+    }
+
+    #[test]
+    fn chart_commands_shape() {
+        assert_eq!(score_commands(&[], 4, 328.0, 104.0), "");
+        let s = score_commands(&[1.0, 1.5], 4, 328.0, 104.0);
+        assert!(s.starts_with("M "), "origin move: {s}");
+        assert_eq!(s.matches(" L ").count(), 2, "one point per game: {s}");
+        assert_eq!(eval_commands(&[100], 328.0, 84.0), "");
+        let e = eval_commands(&[0, 1500, -1500], 328.0, 84.0);
+        assert_eq!(e.matches(" L ").count(), 2, "trace points: {e}");
+        // Zero value sits at vertical centre (84/2 = 42).
+        assert!(e.contains(" 42.0"), "zero at centre: {e}");
     }
 }

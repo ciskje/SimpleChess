@@ -382,7 +382,9 @@ appears in the file):
   `Mode` (`"engine"|"match"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
   `ShowHints` (true), `Flipped` (false), `PlayerColor`
   (`"white"|"black"|"random"`), `OpponentEngine`/`AnalysisEngine`
-  (`"ember"`), `MatchWhite`/`MatchBlack` (`"ember"`/`"qwen4"`).
+  (`"ember"`), `MatchWhite`/`MatchBlack` (`"ember"`/`"qwen4"`),
+  `WindowWidth`/`WindowHeight`/`WindowX`/`WindowY` (0 = unset;
+  logical px, written by the Slint UI only).
   Engine ids unknown to the registry (engine removed/renamed) →
   fall back to `"ember"`, never a crash.
 - **Load tolerance**: missing/corrupt file → defaults, no error shown;
@@ -558,9 +560,11 @@ decisions live in `QUESTIONS.md`.
   Cargo idiomatic layout wins for a single-stack Rust repo; the rest of
   the scheme (`packaging/`, `dist/`, `screenshots/`, docs at root) is
   kept.
-- **Window bounds not persisted** in v1 (initial size only). Rationale:
-  egui window geometry persistence needs extra plumbing; revisit if the
-  owner asks (macos-swift made the same call).
+- **Window bounds not persisted by egui** in v1 (initial size only).
+  Rationale: egui window geometry persistence needs extra plumbing;
+  revisit if the owner asks (macos-swift made the same call). The
+  Slint port does persist logical size/position
+  (`WindowWidth`/`WindowHeight`/`WindowX`/`WindowY`, increment 3).
 - **Version has a 4th component B** that Cargo cannot store; mirrored
   in `Cargo.toml` as X.Y.Z + `src/version.rs` as single source, kept
   coherent by test + `tools/check_release.py`.

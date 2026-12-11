@@ -22,6 +22,10 @@ pub struct Settings {
     pub analysis_engine: String,
     pub match_white: String,
     pub match_black: String,
+    pub window_width: i32,
+    pub window_height: i32,
+    pub window_x: i32,
+    pub window_y: i32,
 }
 
 impl Default for Settings {
@@ -40,6 +44,10 @@ impl Default for Settings {
             analysis_engine: engines::DEFAULT_ENGINE.into(),
             match_white: "ember".into(),
             match_black: "random".into(),
+            window_width: 0,
+            window_height: 0,
+            window_x: 0,
+            window_y: 0,
         }
     }
 }
@@ -47,7 +55,7 @@ impl Default for Settings {
 impl Settings {
     pub fn to_json(&self) -> String {
         format!(
-            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"Flipped\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\"\n}}\n",
+            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"Flipped\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
             self.language,
             self.theme,
             self.level,
@@ -61,6 +69,10 @@ impl Settings {
             self.analysis_engine,
             self.match_white,
             self.match_black,
+            self.window_width,
+            self.window_height,
+            self.window_x,
+            self.window_y,
         )
     }
 
@@ -112,6 +124,22 @@ impl Settings {
                     *slot = v;
                 }
             }
+        }
+        if let Some(v) = get_int(text, "WindowWidth") {
+            if (200..=10000).contains(&v) {
+                s.window_width = v as i32;
+            }
+        }
+        if let Some(v) = get_int(text, "WindowHeight") {
+            if (200..=10000).contains(&v) {
+                s.window_height = v as i32;
+            }
+        }
+        if let Some(v) = get_int(text, "WindowX") {
+            s.window_x = v.clamp(-10000, 10000) as i32;
+        }
+        if let Some(v) = get_int(text, "WindowY") {
+            s.window_y = v.clamp(-10000, 10000) as i32;
         }
         // A persisted same-vs-same pair would make Start refuse forever;
         // repair it to the first different registered engine.
@@ -240,6 +268,10 @@ mod tests {
         s.language = "it".into();
         s.theme = "dark".into();
         s.opponent_engine = "random".into();
+        s.window_width = 1400;
+        s.window_height = 900;
+        s.window_x = -50;
+        s.window_y = 30;
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back.level, 5);
         assert!(back.flipped);
@@ -247,6 +279,10 @@ mod tests {
         assert_eq!(back.theme, "dark");
         assert_eq!(back.opponent_engine, "random");
         assert_eq!(back.match_black, "random");
+        assert_eq!(back.window_width, 1400);
+        assert_eq!(back.window_height, 900);
+        assert_eq!(back.window_x, -50);
+        assert_eq!(back.window_y, 30);
     }
 
     #[test]

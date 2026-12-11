@@ -12,6 +12,19 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint port increment 3 (final parity) — match charts
+      (cumulative score + per-ply eval trace pinned above the panel,
+      egui `pinned_score_chart`/`draw_eval_chart` semantics), keyboard
+      shortcuts beyond the menus (Esc closes dialogs, F1 toggles
+      About, via a `FocusScope` capture handler), window-bounds
+      persistence (logical size/position in settings, Slint only),
+      promotion picker replacing auto-queen, hanging-piece board
+      markers — done: Verified: `cargo test --release` 151 passed
+      0 warnings (new chart-commands + settings bounds roundtrip
+      tests), gate OK; live match over the feedback port showed
+      both chart frames building with the eval trace, the hanging
+      marker on d5, and `WindowWidth/Height/X/Y` persisted in
+      settings.json (2026-12-11). Drag-to-move remains open
 - [x] `ui`: Slint port increment 2 — File/Game/View/Help menus +
       unified error dialogs (title/reason/hint/primary action, egui
       parity per AGENTS §Menus/§Error dialogs) with About, Log,
