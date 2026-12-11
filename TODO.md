@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: player labels above/below the board — engine name per side
+      (or "Human" for the human side in VsEngine, both sides in
+      Analysis/Two players), following the flip (top label = side
+      sitting on top), in every mode — done: Verified:
+      `cargo test --release` 123 passed 0 warnings (new
+      `board_side_labels_follow_mode_color_and_flip` covering
+      VsEngine both colors + flip, TwoPlayers, match pair/current
+      assignment), gate OK, GUI smoke (2026-12-11)
 - [x] `ui`: current best move + PV visible in the match Thinking
       panel — human modes already showed Best-so-far/PV from
       `candidates`, but match searches reported only depth/nodes

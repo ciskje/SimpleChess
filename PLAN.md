@@ -1035,6 +1035,11 @@ View ▸ Theme radio submenu; `System` follows the OS theme live via egui
 - Orientation: the human side at the bottom; *Flip* button swaps. The
   White/Black engine labels in the match panel follow the board
   orientation (the top side's label first).
+- Player labels above and below the board (top = the side sitting on
+  top, following *Flip*): the engine name for an engine-driven side,
+  "Human" for a human-driven one (both sides in Analysis/Two players;
+  in matches the current game's assignment, or the selected pair
+  before the first game starts).
 
 ### 6.2 Evaluation bar
 

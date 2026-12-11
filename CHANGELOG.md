@@ -7,6 +7,15 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.6.0.0 in development
 
+- Player labels above and below the board in every mode: engine name
+  per engine-driven side, localized "Human" for a human-driven side
+  (both sides in Analysis/Two players); the top label always names the
+  side sitting on top, so labels swap with Flip together with the
+  pieces. In matches the current game's assignment shows (the selected
+  pair before game 1). Verified: `cargo test --release` 123 passed
+  with 0 warnings (new `board_side_labels_follow_mode_color_and_flip`),
+  gate OK, GUI smoke.
+
 - Match Thinking panel now shows the current best move with its score
   and PV line (like the human modes already did): match search
   progress carries the ranked candidates from both the mover and the

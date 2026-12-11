@@ -1512,6 +1512,46 @@ impl App {
         Some(if self.settings.flipped { [white, black] } else { [black, white] })
     }
 
+    /// [(side color, player name); 2] ordered top-to-bottom as the
+    /// pieces sit on the board (following Flip): the engine name for an
+    /// engine-driven side, the localized "Human" for a human-driven
+    /// one (both sides in Analysis/Two players). In matches: the
+    /// current game's assignment, or the selected pair before game 1.
+    fn board_side_labels(&self) -> [(Color, String); 2] {
+        let name_for = |color: Color| -> String {
+            match self.mode {
+                Mode::EngineMatch => {
+                    if self.match_total > 0 {
+                        engine_name(if color == Color::White {
+                            self.match_white_id
+                        } else {
+                            self.match_black_id
+                        })
+                    } else if color == Color::White {
+                        engine_name(&self.settings.match_white)
+                    } else {
+                        engine_name(&self.settings.match_black)
+                    }
+                }
+                Mode::VsEngine => {
+                    if color == self.player_color {
+                        self.tr("app.human", &[])
+                    } else {
+                        engine_name(&self.settings.opponent_engine)
+                    }
+                }
+                Mode::Analysis | Mode::TwoPlayers => self.tr("app.human", &[]),
+            }
+        };
+        let top = if self.settings.flipped {
+            Color::White
+        } else {
+            Color::Black
+        };
+        let bottom = top.opposite();
+        [(top, name_for(top)), (bottom, name_for(bottom))]
+    }
+
     /// Cumulative-points chart under the match standings: one line per
     /// engine over game numbers (origin = before game 1), updated live
     /// as games complete and final at match end. Hand-drawn with the
@@ -4120,23 +4160,26 @@ impl eframe::App for App {
             let avail = ui.available_size();
             let bar_w = 22.0_f32;
             let gap = 10.0_f32;
-            let size = (avail.x - bar_w - gap).min(avail.y).max(50.0);
+            // Reserved bands above/below the board for the player labels.
+            let label_h = 26.0_f32;
+            let size = (avail.x - bar_w - gap).min(avail.y - 2.0 * label_h).max(50.0);
             let total_w = size + bar_w + gap;
             let origin = Pos2::new(
                 ui.min_rect().min.x + (avail.x - total_w) / 2.0,
-                ui.min_rect().min.y + (avail.y - size) / 2.0,
+                ui.min_rect().min.y + (avail.y - size - 2.0 * label_h) / 2.0,
             );
+            let board_y = origin.y + label_h;
 
             // Evaluation bar (White's perspective; white grows from bottom).
-            let bar_rect = Rect::from_min_size(origin, Vec2::new(bar_w, size));
+            let bar_rect = Rect::from_min_size(Pos2::new(origin.x, board_y), Vec2::new(bar_w, size));
             let p_white = self.eval_white_share();
             painter_rect(ui, bar_rect, Color32::from_rgb(25, 25, 25));
             let white_h = size * p_white;
             // White's segment sits on White's side of the board.
             let white_y = if self.settings.flipped {
-                origin.y
+                board_y
             } else {
-                origin.y + size - white_h
+                board_y + size - white_h
             };
             let white_rect = Rect::from_min_size(
                 Pos2::new(origin.x, white_y),
@@ -4149,10 +4192,26 @@ impl eframe::App for App {
                 Stroke::new(1.0_f32, Color32::from_rgb(120, 120, 120)),
             );
 
-            let board_origin = Pos2::new(origin.x + bar_w + gap, origin.y);
+            let board_origin = Pos2::new(origin.x + bar_w + gap, board_y);
             let flipped = self.settings.flipped;
             let cell = size / 8.0;
             let painter = ui.painter().clone();
+
+            // Player labels above/below the board, following Flip.
+            for (i, (color, name)) in self.board_side_labels().iter().enumerate() {
+                let y = if i == 0 {
+                    origin.y + label_h / 2.0
+                } else {
+                    board_y + size + label_h / 2.0
+                };
+                painter.text(
+                    Pos2::new(board_origin.x + size / 2.0, y),
+                    Align2::CENTER_CENTER,
+                    format!("{}: {}", self.color_name(*color), name),
+                    FontId::proportional(16.0),
+                    ui.visuals().strong_text_color(),
+                );
+            }
 
             // Green arrow (Hint, or last match move) drawn after the squares.
             let arrow_from_to = self.arrow_move();
@@ -4852,6 +4911,50 @@ mod tests {
                 ("app.black", "Ember".to_string())
             ]),
             "flipping the board flips the labels with the pieces"
+        );
+    }
+
+    #[test]
+    fn board_side_labels_follow_mode_color_and_flip() {
+        let mut app = App::new_headless();
+        // Vs engine, player White (default), standard orientation:
+        // Black (engine) on top, Human (White) at the bottom.
+        assert_eq!(
+            app.board_side_labels(),
+            [(Color::Black, "Ember".to_string()), (Color::White, "Human".to_string())]
+        );
+        // Flip swaps the sides with the pieces.
+        app.settings.flipped = true;
+        assert_eq!(
+            app.board_side_labels(),
+            [(Color::White, "Human".to_string()), (Color::Black, "Ember".to_string())]
+        );
+        // Playing Black: Human on top in standard orientation.
+        app.settings.flipped = false;
+        app.player_color = Color::Black;
+        assert_eq!(
+            app.board_side_labels(),
+            [(Color::Black, "Human".to_string()), (Color::White, "Ember".to_string())]
+        );
+        // Two players / analysis: Human on both sides.
+        app.set_mode(Mode::TwoPlayers);
+        assert_eq!(
+            app.board_side_labels(),
+            [(Color::Black, "Human".to_string()), (Color::White, "Human".to_string())]
+        );
+        // Match before game 1: the selected pair (ember vs random
+        // defaults), current assignment once a game has started.
+        app.set_mode(Mode::EngineMatch);
+        assert_eq!(
+            app.board_side_labels(),
+            [(Color::Black, "Random".to_string()), (Color::White, "Ember".to_string())]
+        );
+        app.match_total = 2;
+        app.match_white_id = "argon";
+        app.match_black_id = "ember";
+        assert_eq!(
+            app.board_side_labels(),
+            [(Color::Black, "Ember".to_string()), (Color::White, "Argon".to_string())]
         );
     }
 

@@ -27,6 +27,7 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
         "app.turn" => ["Turn", "Trait aux", "Turno", "Zug", "Turno"],
         "app.white" => ["White", "Blancs", "Bianchi", "Weiß", "Blancas"],
         "app.black" => ["Black", "Noirs", "Neri", "Schwarz", "Negras"],
+        "app.human" => ["Human", "Humain", "Umano", "Mensch", "Humano"],
         "app.check" => ["Check!", "Échec !", "Scacco!", "Schach!", "¡Jaque!"],
         "app.checkmate" => [
             "Checkmate — {0} wins",
@@ -661,6 +662,7 @@ pub const KEYS: &[&str] = &[
     "app.turn",
     "app.white",
     "app.black",
+    "app.human",
     "app.check",
     "app.checkmate",
     "app.stalemate",
