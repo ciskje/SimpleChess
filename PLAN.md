@@ -106,7 +106,7 @@ needs nothing else:
 | Engines | **Common `ChessEngine` trait in `src/engine.rs` + compile-time registry in `src/engines/`** (§5.9): shared alpha-beta baseline, one module per authoring AI | Total offline, no external binary; every AI writes its file behind the same contract and they get played against each other |
 | Match | Pure runner in `src/match.rs` (rules, standings, PGN), used by UI and `--match` CLI | The same fair game in-window and headless; testable without a GUI |
 | Evaluation | Material + piece-square tables + mobility (§5.5) | Classic, simple, surprisingly effective at depth 3–4 |
-| GUI | **`eframe` / `egui`** (one window; migration to Iced planned, §12) | Immediate mode: very little state code, native mouse clicks, well suited to an implementing AI |
+| GUI | **Slint** (default window since 0.9.0.0; legacy **`eframe`/`egui`** behind `--egui`, §12) | Standard widgets with platform styling (native-feel menus/dialogs); egui retained as fallback |
 | Engine thread | 1 dedicated thread + `std::sync::mpsc`, `AtomicBool` cancellation flag | No tokio/async: smaller error surface |
 | Randomness for easy levels | Tiny xorshift64* PRNG written in `engine.rs` | No extra crate |
 | Interface | EFIGS l10n keys via `src/l10n.rs` (see AGENTS.md §Languages; "Italian" elsewhere in this plan = the `it` row, never hardcoded) | House habit from MandelF |
@@ -1614,4 +1614,11 @@ the owner chose to return to egui; all Iced code, the dependency and
 the `--iced` flag were removed and eframe/egui remains the only UI.
 Engines, board, match runner, settings and l10n stay GUI-free
 regardless; do not restart the migration without a new owner
-decision recorded here.
+decision recorded here. **Slint port landed and became the default
+(owner decision, 2026-12-11; app 0.9.0.0).** Increments 1–3 brought
+the Slint window to parity (board/modes/match, menus, error
+dialogs, charts, shortcuts, bounds, drag); bare launches now open
+Slint and `--egui` keeps the legacy window. **License deferred**:
+Slint is GPLv3/commercial against this project's MIT — local/dev
+use only, no distribution of Slint binaries until that decision is
+recorded in AGENTS.md.

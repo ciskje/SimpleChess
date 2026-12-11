@@ -5,15 +5,24 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.8.0.0 in development
+## Unreleased — v0.9.0.0 in development
 
+- Default window flipped to Slint (owner decision, 2026-12-11;
+  app 0.9.0.0): bare launches open the Slint window at full parity
+  (increments 1–3 + drag below); `--egui` keeps the legacy window
+  as an explicit fallback and `--slint` remains accepted. The
+  Slint license question (GPLv3/commercial vs project MIT) is
+  deferred: local/dev use only, no distribution of Slint binaries
+  until the decision is recorded. Verified: `cargo test --release`
+  152 passed with 0 warnings, gate OK (0.9.0.178); no-flag launch
+  screenshot shows the Slint window titled v0.9 and `--egui`
+  shows the legacy window, both quitting cleanly.
 - Slint drag-to-move: press a piece and release on the destination
   square (click-click still works) via a board-level overlay
   `TouchArea` feeding press/release square handlers. Verified:
   152 tests (new `square_idx_at_bounds`), gate OK, live release
   game played through the new handlers. This closes the declared
-  parity list; flipping the default UI awaits the owner's license
-  decision (Slint GPL/commercial vs project MIT).
+  parity list (the flip itself is the entry above).
 - Slint port increment 3 (remaining parity items; egui stays the
   shipped default): pinned match charts above the panel scroll
   area — cumulative score-by-game lines (empty frame from match

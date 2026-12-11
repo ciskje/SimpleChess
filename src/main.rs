@@ -23,7 +23,7 @@ use board::Board;
 use engine::{SearchContext, SearchOutput, SearchPurpose, SearchRequest};
 use r#match::{match_pgn, run_match, standings, MatchBudget, MatchProgress, MatchRequest};
 
-const USAGE: &str = "usage:\n  simplechess                      open the window (TCP feedback port on 127.0.0.1:8765)\n  simplechess --console          open the window + stdin feedback console\n  simplechess [--console] --port ADDR|off  feedback TCP bind address (default 127.0.0.1:8765, LAN opt-in 0.0.0.0:8765)\n  simplechess --selfcheck        headless spot checks (exit 1 on failure)\n  simplechess --diag [--engine ID]  per-engine bench (depth 3)\n  simplechess --bench            host CPU benchmark (int/float/memory + perft)\n  simplechess --match WHITE BLACK [--games N] [--depth D | --time-ms M] [--max-plies N] [--seed S] [--out FILE.pgn]\n  simplechess --slint [--console] [--port ADDR|off]  Slint UI (port in progress; default is egui)";
+const USAGE: &str = "usage:\n  simplechess                      open the Slint window (TCP feedback port on 127.0.0.1:8765)\n  simplechess --console          open the window + stdin feedback console\n  simplechess [--console] --port ADDR|off  feedback TCP bind address (default 127.0.0.1:8765, LAN opt-in 0.0.0.0:8765)\n  simplechess --egui [--console] [--port ADDR|off]  legacy egui window (fallback)\n  simplechess --slint [--console] [--port ADDR|off]  Slint window (the default)\n  simplechess --selfcheck        headless spot checks (exit 1 on failure)\n  simplechess --diag [--engine ID]  per-engine bench (depth 3)\n  simplechess --bench            host CPU benchmark (int/float/memory + perft)\n  simplechess --match WHITE BLACK [--games N] [--depth D | --time-ms M] [--max-plies N] [--seed S] [--out FILE.pgn]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,7 +33,7 @@ fn main() {
 
 fn dispatch(args: &[String]) -> i32 {
     if args.is_empty() {
-        return run_gui(false, None);
+        return run_slint(false, None);
     }
     match args[0].as_str() {
         "--console" => {
@@ -41,11 +41,11 @@ fn dispatch(args: &[String]) -> i32 {
                 eprintln!("{USAGE}");
                 2
             } else {
-                run_gui(true, port_arg(args))
+                run_slint(true, port_arg(args))
             }
         }
         "--port" => match port_arg(args) {
-            Some(_) if console_args_ok(args) => run_gui(false, port_arg(args)),
+            Some(_) if console_args_ok(args) => run_slint(false, port_arg(args)),
             _ => {
                 eprintln!("{USAGE}");
                 2
@@ -76,6 +76,15 @@ fn dispatch(args: &[String]) -> i32 {
                 2
             } else {
                 run_slint(rest.iter().any(|a| a == "--console"), port_arg(rest))
+            }
+        }
+        "--egui" => {
+            let rest = &args[1..];
+            if !console_args_ok(rest) {
+                eprintln!("{USAGE}");
+                2
+            } else {
+                run_gui(rest.iter().any(|a| a == "--console"), port_arg(rest))
             }
         }
         _ => {
@@ -109,8 +118,8 @@ fn port_arg(args: &[String]) -> Option<String> {
         .map(|w| w[1].clone())
 }
 
-/// Slint UI entry (PLAN.md section 12): opt-in via `--slint` while
-/// the port progresses; the shipped default remains egui for now.
+/// Slint UI entry (PLAN.md section 12): the default window since
+/// the 0.9.0 flip; `--egui` keeps the legacy window available.
 fn run_slint(console: bool, port: Option<String>) -> i32 {
     match slint_ui::run(console, port) {
         Ok(()) => 0,

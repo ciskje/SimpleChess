@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint is now the default window (owner decision
+      2026-12-11) — bare launches and `--console`/`--port` open
+      Slint, `--egui` keeps the legacy window as explicit fallback,
+      `--slint` still accepted; license deferred (local use only,
+      see audit row below); app bumped to 0.9.0.0 (milestone-close)
+      — done: Verified: `cargo test --release` 152 passed
+      0 warnings, gate OK (0.9.0.178); no-flag launch screenshot
+      shows the Slint window titled v0.9, `--egui` launch shows
+      the legacy window and quits cleanly (2026-12-11)
 - [x] `ui`: Slint drag-to-move (press selects, release on another
       square moves; click-click kept) — board-level overlay
       TouchArea feeding press/release square handlers — done:
@@ -81,15 +90,18 @@ version + `Verified:` evidence and are deleted at each release
       save/load games, keyboard shortcuts, window bounds
 - [x] `audit`: Slint spike evaluation (`spikes/slint-board/`, separate
 
-- [ ] `audit`: Slint spike evaluation (`spikes/slint-board/`, separate
+- [x] `audit`: Slint spike evaluation (`spikes/slint-board/`, separate
       crate, main binary untouched) — native-feel widgets (button,
       combo, dialog window), PNG board with click-to-move via shakmaty
-      legality, EN/IT sample strings; gate: builds/runs on Windows +
-      macOS screenshots for the owner; license decision (GPL/commercial
-      vs MIT) still open before any port. Status 2026-12-11: spike
-      implemented (Slint 1.19, software renderer, `compat-1-18`);
-      Windows build clean (0 warnings) and the window opens/stays up;
-      macOS run + screenshots and the license decision remain
+      legality, EN/IT sample strings — done: spike built clean on
+      Windows (Slint 1.19.1, software renderer, `compat-1-18`) and
+      the port landed in the main binary with the default flipped
+      at 0.9.0.0. macOS run + screenshots still pending owner check
+      (2026-12-11)
+- [ ] `audit`: Slint license decision before distributing any binary
+      containing Slint (GPLv3/commercial vs project MIT) — owner
+      deferred 2026-12-11: local/dev use only until decided; no
+      dist/ artifacts or releases from the Slint default
 - [x] `ui`: Iced migration abandoned (owner decision, 2026-12-11) —
 
 - [x] `engines`: Orion engine by Orion (`src/engines/orion.rs`, engine

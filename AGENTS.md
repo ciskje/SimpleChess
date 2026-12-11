@@ -247,7 +247,7 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.8.0.0`** (in development, unreleased). Update this line
+- **Current: `0.9.0.0`** (in development, unreleased). Update this line
   in the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
@@ -270,7 +270,10 @@ MandelF lockstep semantics, single environment:
   implementation, engine v0.1.0, parallel multi-core root search over
   a tapered PeSTO-style evaluation); 0.8.0.0 stamps the Orion engine
   registration (its own blind implementation, engine v0.1.0, parallel
-  full-window root search over material + piece-square evaluation).)
+  full-window root search over material + piece-square evaluation);
+  0.9.0.0 stamps the Slint UI as the default window (`--egui`
+  fallback; owner decision 2026-12-11, license deferred — no Slint
+  binary distribution yet).)
 - **Engine versions are separate**: each registered engine carries its
   own version in `EngineInfo` (e.g. `ember 0.1.0`, `random 0.1.0`) and
   bumps it whenever its playing behavior changes. Changing an engine
@@ -598,6 +601,15 @@ decisions live in `QUESTIONS.md`.
   egui types remains as harmless boundary hygiene. Do not restart an
   Iced migration without a new owner decision recorded here and in
   PLAN.md §12.
+- **Slint is the default UI since 0.9.0.0** (owner decision
+  2026-12-11): bare launches open the Slint window (port increments
+  1–3 reached parity with the egui surface: menus, dialogs, charts,
+  shortcuts, bounds, drag); `--egui` keeps the legacy window as an
+  explicit fallback. **License deferred**: Slint is
+  GPLv3/commercial against this project's MIT — owner decision
+  2026-12-11 is local/dev use only; do not distribute Slint
+  binaries (no `dist/` artifacts or releases from the Slint
+  default) until the license decision is recorded here.
 - **Slint port adds `arboard`** (clipboard copy actions in the
   `--slint` UI): Slint 1.19 std has no clipboard API, while the egui
   path uses `ctx.copy_text` and needs no clipboard crate.

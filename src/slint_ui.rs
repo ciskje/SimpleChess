@@ -1,6 +1,6 @@
-//! Slint UI behind `--slint` (PLAN.md section 12, port increment 2:
-//! menus + error dialogs). The egui window remains the default until
-//! this reaches parity.
+//! Slint UI (PLAN.md section 12): the default window since the
+//! 0.9.0 flip (increments 1–3 reached egui parity); the egui window
+//! remains available behind `--egui`.
 //! Searches and the match runner run on worker threads; a Slint
 //! `Timer` drains their channels, the feedback console channel and
 //! refreshes the view (mirrors egui's poll_console pattern).
