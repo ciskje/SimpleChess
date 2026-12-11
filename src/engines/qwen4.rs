@@ -1,5 +1,5 @@
 //! Qwen4 chess engine — an original implementation written from scratch
-//! for SimpleChess, from `QWEN4_SPEC.md` (repo root).
+//! for SimpleChess, from `ENGINE_SPEC.md` (repo root).
 //!
 //! Design in five lines:
 //! 1. Iterative deepening `1..=max_depth`; every root move is searched with
@@ -16,7 +16,7 @@
 //!
 //! Isolation note: written blind to the other engines and to the search /
 //! evaluation internals of `engine.rs`. Only the public contract of
-//! `board.rs` and `engine.rs` reproduced in QWEN4_SPEC.md §2 is used.
+//! `board.rs` and `engine.rs` reproduced in ENGINE_SPEC.md §2 is used.
 //!
 //! Spec ambiguities resolved (see also the delivery report):
 //! - §3.4 vs §3.5 on abort: when the deadline hits mid-iteration and at
@@ -708,7 +708,7 @@ fn rank_candidates(ranked: &mut [Candidate]) {
 }
 
 // ---------------------------------------------------------------------------
-// Conformance tests (QWEN4_SPEC.md §4).
+// Conformance tests (ENGINE_SPEC.md §4).
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
