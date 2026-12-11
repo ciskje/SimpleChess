@@ -247,7 +247,7 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.9.0.0`** (in development, unreleased). Update this line
+- **Current: `0.10.0.0`** (in development, unreleased). Update this line
   in the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
@@ -273,7 +273,9 @@ MandelF lockstep semantics, single environment:
   full-window root search over material + piece-square evaluation);
   0.9.0.0 stamps the Slint UI as the default window (`--egui`
   fallback; owner decision 2026-12-11; license adopted as GPLv3
-  on 2026-12-12).)
+  on 2026-12-12); 0.10.0.0 stamps the recovered single-core
+  Qwen4 0.1.1 engine (`qwen4sc`) registered alongside the
+  multi-core Qwen4 0.2.0.)
 - **Engine versions are separate**: each registered engine carries its
   own version in `EngineInfo` (e.g. `ember 0.1.0`, `random 0.1.0`) and
   bumps it whenever its playing behavior changes. Changing an engine

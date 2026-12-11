@@ -6,6 +6,7 @@ pub mod deepseek;
 pub mod ember;
 pub mod orion;
 pub mod qwen4;
+pub mod qwen4sc;
 pub mod random;
 pub mod spark;
 
@@ -18,6 +19,7 @@ pub fn all_engines() -> Vec<EngineInfo> {
     vec![
         ember::create().info(),
         qwen4::create().info(),
+        qwen4sc::create().info(),
         deepseek::create().info(),
         argon::create().info(),
         spark::create().info(),
@@ -32,6 +34,7 @@ pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
     match id {
         "ember" => Some(Box::new(ember::create())),
         "qwen4" => Some(Box::new(qwen4::create())),
+        "qwen4sc" => Some(Box::new(qwen4sc::create())),
         "deepseek" => Some(Box::new(deepseek::create())),
         "argon" => Some(Box::new(argon::create())),
         "spark" => Some(Box::new(spark::create())),

@@ -5,8 +5,17 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.9.0.0 in development
+## Unreleased — v0.10.0.0 in development
 
+- Recovered single-core Qwen4 engine registered alongside the
+  multi-core one (owner request): the v0.1.1 implementation from
+  git commit `3577c75` returns as `src/engines/qwen4sc.rs` with
+  registry id `qwen4sc`, name "Qwen4 SC", `multicore: false` (no
+  ⚡ marker); the multi-core `qwen4` 0.2.0 is unchanged. App
+  version bumped to 0.10.0.0 (new registered engine). Verified:
+  conformance loop covers `qwen4sc` automatically (mate/queen/
+  deadline), alt-target tests + gate OK, panel Engines list
+  screenshot shows both Qwen4 entries.
 - Slint Play/Pause/Stop moved to the top command row (owner
   request), always visible at the right end next to the status
   text, with the egui enable rules (Play when idle/paused,

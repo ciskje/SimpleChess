@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `engines`: recover the single-core Qwen4 0.1.1 alongside the
+      multi-core 0.2.0 (owner request) — new registry id `qwen4sc`
+      from commit `3577c75`, mechanically adapted to current APIs
+      if needed; `qwen4` (multi-core ⚡) unchanged; app minor bump
+      for the added engine — done: Verified: `cargo test --release`
+      (alt target dir) 170 passed incl. the recovered engine's own
+      test suite + conformance loop; screenshot shows both
+      `Qwen4 ⚡ 0.2.0` and `Qwen4 SC 0.1.1` in the Engines list
+      (2026-12-12)
 - [x] `ui`: move Play/Pause/Stop to the top command row (owner
       request) — always visible instead of buried in the panel
       scroll area during matches — done: Verified: test-instance
