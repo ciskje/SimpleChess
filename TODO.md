@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint fresh launch must not inherit persisted match mode
+      (board frozen with no match running, clicks dead) — start in
+      VsEngine instead; match mode is entered via the mode radio +
+      Play, as in egui the persisted mode is only a preference — done:
+      Verified: new `initial_mode` unit test, live `--slint` launch
+      reports `mode: engine` via feedback state (2026-12-11)
+- [x] `ui`: Slint port increment 1 (main binary, `--slint` flag, egui
+
 - [x] `ui`: Slint port increment 1 (main binary, `--slint` flag, egui
       stays default) — Slint window with board/labels/eval bar,
       command rows (mode/level/color radios, engine combos), right

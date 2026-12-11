@@ -207,16 +207,23 @@ fn load_piece_images() -> HashMap<(Color, Role), slint::Image> {
     map
 }
 
+/// Fresh-launch mode from the persisted setting. A persisted
+/// `"match"` deliberately starts in VsEngine: no match is running at
+/// launch, so EngineMatch would leave the board frozen with dead
+/// clicks (the user switches to match mode and presses Play).
+fn initial_mode(persisted: &str) -> Mode {
+    match persisted {
+        "analysis" => Mode::Analysis,
+        "two" => Mode::TwoPlayers,
+        _ => Mode::VsEngine,
+    }
+}
+
 impl UiState {
     fn new() -> Self {
         let settings = Settings::load();
         let lang = l10n::resolve(&settings.language, l10n::system_locale().as_deref()).to_string();
-        let mode = match settings.mode.as_str() {
-            "match" => Mode::EngineMatch,
-            "analysis" => Mode::Analysis,
-            "two" => Mode::TwoPlayers,
-            _ => Mode::VsEngine,
-        };
+        let mode = initial_mode(&settings.mode);
         let player_color = if settings.player_color == "black" {
             PieceColor::Black
         } else {
@@ -2259,4 +2266,18 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
 
     ui.run()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_mode_never_starts_frozen_match() {
+        assert_eq!(initial_mode("match"), Mode::VsEngine);
+        assert_eq!(initial_mode("analysis"), Mode::Analysis);
+        assert_eq!(initial_mode("two"), Mode::TwoPlayers);
+        assert_eq!(initial_mode("engine"), Mode::VsEngine);
+        assert_eq!(initial_mode("bogus"), Mode::VsEngine);
+    }
 }
