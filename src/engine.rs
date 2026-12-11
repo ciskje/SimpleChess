@@ -93,7 +93,7 @@ pub enum EngineEvent {
     Info { request_id: u64, depth: u32, nodes: u64, engine_id: EngineId, candidates: Vec<Candidate> },
     Done { request_id: u64, depth: u32, nodes: u64, engine_id: EngineId, candidates: Vec<Candidate>, chosen_uci: String },
     MatchGameStarted { match_id: u64, game_index: u32, white: EngineId, black: EngineId, fen: String },
-    MatchMove { match_id: u64, game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score },
+    MatchMove { match_id: u64, game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
     MatchGameEnded { match_id: u64, record: GameRecord },
     MatchEnded { match_id: u64, games: Vec<GameRecord> },
     /// The engine produced unusable output (illegal/duplicate/absent
@@ -827,8 +827,8 @@ pub fn run_engine_thread(
                         GameStarted { game_index, white, black, fen } => {
                             Some(EngineEvent::MatchGameStarted { match_id, game_index, white, black, fen })
                         }
-                        MovePlayed { game_index, ply, uci, engine_id, nodes, score } => {
-                            Some(EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, score })
+                        MovePlayed { game_index, ply, uci, engine_id, nodes, score, book } => {
+                            Some(EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, score, book })
                         }
                         GameEnded { record } => Some(EngineEvent::MatchGameEnded {
                             match_id,

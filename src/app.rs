@@ -100,6 +100,8 @@ pub struct App {
     /// Last move's search score during engine-vs-engine matches (match
     /// searches never feed `candidates`); drives the eval bar there.
     match_eval: Option<Score>,
+    /// True while the runner is playing seeded opening-book plies.
+    book_active: bool,
     search_depth: u32,
     thinking_engine: Option<EngineId>,
     thinking_nodes: u64,
@@ -284,6 +286,7 @@ impl App {
             hint_move: None,
             candidates: Vec::new(),
             match_eval: None,
+            book_active: false,
             search_depth: 0,
             thinking_engine: None,
             thinking_nodes: 0,
@@ -1527,6 +1530,26 @@ impl App {
         crate::r#match::score_series(&self.match_records)
     }
 
+    /// Depth part of the thinking line: the localized opening-book
+    /// label while book plies play (never a bare "Depth 0"), else
+    /// "<=max" before the first completed depth, "cur/max" during a
+    /// search, or "…" under a time budget with nothing completed yet.
+    fn thinking_depth_text(&self) -> String {
+        if self.book_active {
+            return self.tr("app.opening_book", &[]);
+        }
+        if self.search_depth == 0 && self.thinking_max_depth > 0 {
+            // Match searches report no per-depth progress.
+            format!("<={}", self.thinking_max_depth)
+        } else if self.thinking_max_depth > 0 {
+            format!("{}/{}", self.search_depth, self.thinking_max_depth)
+        } else if self.search_depth == 0 {
+            "…".to_string()
+        } else {
+            self.search_depth.to_string()
+        }
+    }
+
     fn poll_events(&mut self) {
         loop {
             match self.engine_rx.try_recv() {
@@ -1679,6 +1702,7 @@ impl App {
                     });
                     self.thinking_nodes = 0;
                     self.match_eval = None;
+                    self.book_active = false;
                     self.thinking_max_depth = if self.match_budget_time {
                         0
                     } else {
@@ -1687,7 +1711,7 @@ impl App {
                     self.thinking_started = Some(Instant::now());
                 }
             }
-            EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, score } => {
+            EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, score, book } => {
                 if match_id == self.match_counter {
                     if let Some(m) =
                         self.board.legal_moves().into_iter().find(|m| m.uci == uci)
@@ -1708,6 +1732,7 @@ impl App {
                     });
                     self.thinking_nodes = nodes;
                     self.match_eval = Some(score);
+                    self.book_active = book;
                     self.thinking_started = Some(Instant::now());
                 }
             }
@@ -3500,24 +3525,24 @@ impl eframe::App for App {
                     ui.separator();
                     ui.heading(self.tr("app.thinking", &[]));
                     let pending = self.opponent_pending || self.analysis_pending;
-                    let depth_text = if self.search_depth == 0 && self.thinking_max_depth > 0 {
-                        // Match searches report no per-depth progress.
-                        format!("<={}", self.thinking_max_depth)
-                    } else if self.thinking_max_depth > 0 {
-                        format!("{}/{}", self.search_depth, self.thinking_max_depth)
-                    } else {
-                        self.search_depth.to_string()
-                    };
                     ui.horizontal(|ui| {
                         if pending {
                             ui.spinner();
                         }
-                        ui.label(format!(
-                            "{} · {} {}",
-                            engine_name(eid),
-                            self.tr("app.depth_label", &[]),
-                            depth_text
-                        ));
+                        if self.book_active {
+                            ui.label(format!(
+                                "{} · {}",
+                                engine_name(eid),
+                                self.thinking_depth_text()
+                            ));
+                        } else {
+                            ui.label(format!(
+                                "{} · {} {}",
+                                engine_name(eid),
+                                self.tr("app.depth_label", &[]),
+                                self.thinking_depth_text()
+                            ));
+                        }
                     });
                     let elapsed = self
                         .thinking_started
@@ -4246,6 +4271,7 @@ mod tests {
             engine_id: "ember",
             nodes: 4321,
             score: Score::Cp(20),
+            book: false,
         });
         assert_eq!(app.thinking_engine, Some("random"), "next side to move thinks next");
         assert_eq!(app.thinking_nodes, 4321);
@@ -4273,6 +4299,7 @@ mod tests {
             engine_id: "ember",
             nodes: 10,
             score: Score::Cp(300),
+            book: false,
         });
         assert!(app.eval_white_share() > 0.5, "white advantage must grow the white share");
         app.on_engine_event(EngineEvent::MatchMove {
@@ -4283,6 +4310,7 @@ mod tests {
             engine_id: "random",
             nodes: 10,
             score: Score::Cp(-300),
+            book: false,
         });
         assert!(app.eval_white_share() < 0.5, "black advantage must shrink it");
     }
@@ -4308,6 +4336,7 @@ mod tests {
             engine_id: "ember",
             nodes: 10,
             score: Score::Cp(20),
+            book: false,
         });
         assert_eq!(
             app.arrow_move(),
@@ -4322,6 +4351,7 @@ mod tests {
             engine_id: "random",
             nodes: 10,
             score: Score::Cp(10),
+            book: false,
         });
         assert_eq!(
             app.arrow_move(),
@@ -4429,6 +4459,53 @@ mod tests {
             .expect("match mode with a finished game shows the chart");
         assert_eq!(series.points_a, vec![1.0]);
         assert_eq!(series.points_b, vec![0.0]);
+    }
+
+    #[test]
+    fn book_moves_label_thinking_as_opening_book() {
+        let mut app = App::new_headless();
+        app.set_mode(Mode::EngineMatch);
+        app.match_counter = 3;
+        app.match_total = 2;
+        app.on_engine_event(EngineEvent::MatchGameStarted {
+            match_id: 3,
+            game_index: 0,
+            white: "ember",
+            black: "random",
+            fen: Board::startpos().to_fen(),
+        });
+        assert!(!app.book_active);
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 1,
+            uci: "e2e4".into(),
+            engine_id: "ember",
+            nodes: 0,
+            score: Score::Cp(0),
+            book: true,
+        });
+        assert!(app.book_active, "a book ply marks the book as active");
+        assert_eq!(
+            app.thinking_depth_text(),
+            app.tr("app.opening_book", &[]),
+            "book plies must be labeled as the book, not a bare Depth 0"
+        );
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 7,
+            uci: "a7a6".into(),
+            engine_id: "random",
+            nodes: 123,
+            score: Score::Cp(15),
+            book: false,
+        });
+        assert!(!app.book_active, "the first searched move ends the book");
+        assert_eq!(app.thinking_depth_text(), "<=2");
+        app.thinking_max_depth = 0;
+        app.search_depth = 0;
+        assert_eq!(app.thinking_depth_text(), "…", "no bare Depth 0");
     }
 
     #[test]
@@ -4553,6 +4630,7 @@ mod tests {
             engine_id: "ember",
             nodes: 10,
             score: Score::Cp(20),
+            book: false,
         });
         assert!(app.history.is_empty(), "stale match move must not land on the new board");
     }

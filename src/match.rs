@@ -87,7 +87,7 @@ pub struct Standing {
 
 pub enum MatchProgress {
     GameStarted { game_index: u32, white: EngineId, black: EngineId, fen: String },
-    MovePlayed { game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score },
+    MovePlayed { game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
     GameEnded { record: GameRecord },
 }
 
@@ -415,6 +415,7 @@ where
                         engine_id: if mover == Color::White { white_id } else { black_id },
                         nodes: 0,
                         score: Score::Cp(0),
+                        book: true,
                     });
                     if req.delay_ms > 0 {
                         sleep_interruptible(req.delay_ms, cancel);
@@ -507,6 +508,7 @@ where
                 // GUI eval bar has no candidates during matches, so the
                 // runner reports the evaluation with the move.
                 score: chosen.score,
+                book: false,
             });
             if req.delay_ms > 0 {
                 sleep_interruptible(req.delay_ms, cancel);
