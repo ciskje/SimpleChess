@@ -12,6 +12,12 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `menus`: mode selection in the egui Game menu was a nested
+      dropdown submenu — flattened to direct round radio rows in the
+      menu itself (native macOS menu keeps its Mode submenu, muda has
+      no radio item); AGENTS.md menu structure updated — done:
+      Verified: `cargo test --release` 123 passed 0 warnings, gate OK,
+      GUI smoke (2026-12-11)
 - [x] `ui`: round radio indicators in the command bar — mode,
       difficulty and player-color selectors were square text buttons
       with a ✓ prefix (widget choice mirroring the menus); switched to

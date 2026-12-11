@@ -146,8 +146,11 @@ File:       New game as White (Cmd+N) | New game as Black | New game (random col
                Copy FEN | PGN… (Cmd+S, opens the export dialog) | — | Exit (Cmd+Q)
 Game:       Hint (decide key in QUESTIONS.md before shipping — see below)
             — | Undo move (Cmd+Z) | Flip board | —
-            Mode ▸  ✓Against engine / Engine vs engine / Analysis / Two players
-                                                              (radio, persisted)
+            ○ Against engine / ○ Engine vs engine / ○ Analysis / ○ Two players
+                                                              (round radios in the
+                                                              egui menu; persisted.
+                                                              Native macOS menu keeps
+                                                              the Mode ▸ check submenu)
             Difficulty ▸ ✓1 Beginner … ✓5 Advanced             (radio, persisted)
             Opponent engine ▸ ✓<each registered engine>        (radio, persisted)
             Analysis engine ▸ ✓<each registered engine>        (radio, persisted)

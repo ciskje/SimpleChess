@@ -3509,19 +3509,21 @@ impl eframe::App for App {
                         self.save_settings();
                     }
                     ui.separator();
-                    ui.menu_button(self.tr("game.mode", &[]), |ui| {
-                        for (mode, key) in [
-                            (Mode::VsEngine, "app.mode_vs"),
-                            (Mode::EngineMatch, "app.mode_match"),
-                            (Mode::Analysis, "app.mode_analysis"),
-                            (Mode::TwoPlayers, "app.mode_two"),
-                        ] {
-                            let mark = if self.mode == mode { "✓ " } else { "" };
-                            if ui.button(format!("{mark}{}", self.tr(key, &[]))).clicked() {
-                                self.set_mode(mode);
-                            }
+                    // Mode as direct round radio rows (owner request):
+                    // no nested dropdown in the egui Game menu. The
+                    // native macOS menu keeps its Mode submenu (muda
+                    // has check items only, no radio item).
+                    let mut mode = self.mode;
+                    for (m, key) in [
+                        (Mode::VsEngine, "app.mode_vs"),
+                        (Mode::EngineMatch, "app.mode_match"),
+                        (Mode::Analysis, "app.mode_analysis"),
+                        (Mode::TwoPlayers, "app.mode_two"),
+                    ] {
+                        if ui.radio_value(&mut mode, m, self.tr(key, &[])).changed() {
+                            self.set_mode(m);
                         }
-                    });
+                    }
                     ui.menu_button(self.tr("app.difficulty", &[]), |ui| {
                         for lvl in 1..=5u8 {
                             let key = format!("app.level{lvl}");

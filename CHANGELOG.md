@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.6.0.0 in development
 
+- The egui Game menu no longer nests the mode picker in a dropdown
+  submenu: the four modes are direct round radio rows in the menu
+  (circle + dot, persisted), matching the command bar. The native
+  macOS menu keeps its Mode check submenu (muda has no radio item).
+  Verified: `cargo test --release` 123 passed with 0 warnings, gate
+  OK, GUI smoke.
+
 - Command-bar selectors (mode, difficulty, player color) now use
   egui's native round radio buttons (circle + dot) instead of square
   text buttons with a ✓ prefix. Menus keep the ✓ checkmark pattern
