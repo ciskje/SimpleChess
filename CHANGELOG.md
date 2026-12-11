@@ -7,6 +7,14 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.9.0.0 in development
 
+- License change (owner decision, 2026-12-12): the program adopts
+  Slint's GPLv3 terms — `LICENSE` now holds the GPL-3.0-only text
+  and Cargo declares `license = "GPL-3.0-only"`, replacing the
+  previous MIT terms everywhere (README, AGENTS deviations, PLAN
+  §12, spike note). This closes the deferred Slint license
+  decision; distribution is under GPLv3 obligations. Verified:
+  release gate OK, LICENSE verified against the Slint-bundled
+  GPL-3.0-only copy (header/tail/size).
 - Match games presets gain 32 and 64 (2/4/8/16/32/64, both UIs),
   and the budget-type names are fixed/simplified: the Slint kind
   combo referenced missing l10n keys and showed raw key text;

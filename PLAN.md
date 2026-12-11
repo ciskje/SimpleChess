@@ -1618,7 +1618,7 @@ decision recorded here. **Slint port landed and became the default
 (owner decision, 2026-12-11; app 0.9.0.0).** Increments 1–3 brought
 the Slint window to parity (board/modes/match, menus, error
 dialogs, charts, shortcuts, bounds, drag); bare launches now open
-Slint and `--egui` keeps the legacy window. **License deferred**:
-Slint is GPLv3/commercial against this project's MIT — local/dev
-use only, no distribution of Slint binaries until that decision is
-recorded in AGENTS.md.
+Slint and `--egui` keeps the legacy window. **License: GPLv3** —
+owner decision 2026-12-12 adopts Slint's GPLv3 terms for the whole
+program (`LICENSE` = GPL-3.0-only), replacing the previous MIT
+terms; see AGENTS.md deliberate deviations.

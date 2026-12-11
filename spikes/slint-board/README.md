@@ -31,7 +31,7 @@ renderer); macOS run/screenshot pending on the owner's machine.
 
 ## License warning
 
-Slint is dual-licensed (GPLv3 or a commercial license); SimpleChess
-is MIT. This spike is for internal evaluation only — a real port
-needs the license decision (commercial license, or accepting GPL)
-recorded before any Slint binary is distributed.
+Slint is dual-licensed (GPLv3 or a commercial license); by owner
+decision on 2026-12-12 SimpleChess as a whole adopted GPLv3 terms
+(see ../../LICENSE), so this spike's licensing question is settled
+in favor of GPL.

@@ -272,8 +272,8 @@ MandelF lockstep semantics, single environment:
   registration (its own blind implementation, engine v0.1.0, parallel
   full-window root search over material + piece-square evaluation);
   0.9.0.0 stamps the Slint UI as the default window (`--egui`
-  fallback; owner decision 2026-12-11, license deferred — no Slint
-  binary distribution yet).)
+  fallback; owner decision 2026-12-11; license adopted as GPLv3
+  on 2026-12-12).)
 - **Engine versions are separate**: each registered engine carries its
   own version in `EngineInfo` (e.g. `ember 0.1.0`, `random 0.1.0`) and
   bumps it whenever its playing behavior changes. Changing an engine
@@ -605,11 +605,11 @@ decisions live in `QUESTIONS.md`.
   2026-12-11): bare launches open the Slint window (port increments
   1–3 reached parity with the egui surface: menus, dialogs, charts,
   shortcuts, bounds, drag); `--egui` keeps the legacy window as an
-  explicit fallback. **License deferred**: Slint is
-  GPLv3/commercial against this project's MIT — owner decision
-  2026-12-11 is local/dev use only; do not distribute Slint
-  binaries (no `dist/` artifacts or releases from the Slint
-  default) until the license decision is recorded here.
+  explicit fallback. **License: GPL-3.0** — owner decision
+  2026-12-12: the program adopts Slint's GPLv3 terms too
+  (`LICENSE` = GPL-3.0-only text, Cargo `license = "GPL-3.0-only"`),
+  replacing the previous MIT terms; distribution is under GPLv3
+  obligations (source availability for distributed binaries).
 - **Slint port adds `arboard`** (clipboard copy actions in the
   `--slint` UI): Slint 1.19 std has no clipboard API, while the egui
   path uses `ctx.copy_text` and needs no clipboard crate.

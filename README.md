@@ -138,4 +138,7 @@ show the exact build; the window title shows X.Y). Current line:
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+GPL-3.0-only — see [LICENSE](LICENSE). Copyright © 2026
+Francesco Ferrara. SimpleChess adopted the GNU GPL v3 (the Slint
+community license) by owner decision on 2026-12-12, replacing the
+previous MIT terms.

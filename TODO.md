@@ -224,10 +224,14 @@ version + `Verified:` evidence and are deleted at each release
       the port landed in the main binary with the default flipped
       at 0.9.0.0. macOS run + screenshots still pending owner check
       (2026-12-11)
-- [ ] `audit`: Slint license decision before distributing any binary
-      containing Slint (GPLv3/commercial vs project MIT) — owner
-      deferred 2026-12-11: local/dev use only until decided; no
-      dist/ artifacts or releases from the Slint default
+- [x] `audit`: Slint license decision before distributing any binary
+      containing Slint (GPLv3/commercial vs project MIT) — decided
+      by the owner 2026-12-12: the whole program adopts Slint's
+      GPLv3 terms (`LICENSE` = GPL-3.0-only, Cargo license field),
+      replacing the previous MIT terms; distribution under GPLv3
+      obligations — done: Verified: release gate OK, LICENSE text
+      verified (header/tail/size) against the Slint-bundled
+      GPL-3.0-only copy (2026-12-12)
 - [x] `ui`: Iced migration abandoned (owner decision, 2026-12-11) —
 
 - [x] `engines`: Orion engine by Orion (`src/engines/orion.rs`, engine
