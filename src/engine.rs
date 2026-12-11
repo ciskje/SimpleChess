@@ -94,7 +94,7 @@ pub enum EngineEvent {
     Done { request_id: u64, depth: u32, nodes: u64, engine_id: EngineId, candidates: Vec<Candidate>, chosen_uci: String },
     MatchGameStarted { match_id: u64, game_index: u32, white: EngineId, black: EngineId, fen: String },
     MatchMove { match_id: u64, game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
-    MatchSearchProgress { match_id: u64, engine_id: EngineId, depth: u32, nodes: u64 },
+    MatchSearchProgress { match_id: u64, engine_id: EngineId, depth: u32, nodes: u64, candidates: Vec<Candidate> },
     MatchGameEnded { match_id: u64, record: GameRecord },
     MatchEnded { match_id: u64, games: Vec<GameRecord> },
     /// The engine produced unusable output (illegal/duplicate/absent
@@ -831,8 +831,8 @@ pub fn run_engine_thread(
                         MovePlayed { game_index, ply, uci, engine_id, nodes, score, book } => {
                             Some(EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, score, book })
                         }
-                        SearchProgress { engine_id, depth, nodes, .. } => {
-                            Some(EngineEvent::MatchSearchProgress { match_id, engine_id, depth, nodes })
+                        SearchProgress { engine_id, depth, nodes, candidates } => {
+                            Some(EngineEvent::MatchSearchProgress { match_id, engine_id, depth, nodes, candidates })
                         }
                         GameEnded { record } => Some(EngineEvent::MatchGameEnded {
                             match_id,

@@ -1148,7 +1148,8 @@ analysis engine in human modes; in matches the analysis engine if it is
 in the pair, even when it is not one of the two playing (the runner runs extra
 evaluation searches with it; played moves are unaffected); per-depth search progress is reported
 during matches so the thinking line shows the depth reached even under
-time budgets, and the thinking elapsed resets whenever the searching
+time budgets, including the current best move and its PV for the
+searching phase (mover or evaluator), and the thinking elapsed resets whenever the searching
 engine changes (mover search vs evaluation search within a ply, so each
 phase shows its own time against the per-move budget), and the White/Black pair selectors follow the board
 orientation like the color labels. The evaluation engine is selectable

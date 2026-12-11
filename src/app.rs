@@ -101,6 +101,10 @@ pub struct App {
     hint_pending: bool,
     hint_move: Option<String>,
     candidates: Vec<Candidate>,
+    /// Latest ranked list reported by match search progress (mover or
+    /// evaluator phase); feeds the Thinking panel's best-move/PV lines
+    /// during engine-vs-engine play, where `candidates` stays empty.
+    match_candidates: Vec<Candidate>,
     /// Last move's search score during engine-vs-engine matches (match
     /// searches never feed `candidates`); drives the eval bar there.
     match_eval: Option<Score>,
@@ -317,6 +321,7 @@ impl App {
             hint_pending: false,
             hint_move: None,
             candidates: Vec::new(),
+            match_candidates: Vec::new(),
             match_eval: None,
             book_active: false,
             eval_trace: Vec::new(),
@@ -1285,6 +1290,17 @@ impl App {
         }
     }
 
+    /// Current best candidate for the Thinking panel: the live search
+    /// ranking in human modes, the latest match-progress ranking
+    /// (mover or evaluator phase) during engine-vs-engine play.
+    fn thinking_best(&self) -> Option<&Candidate> {
+        if self.mode == Mode::EngineMatch {
+            self.match_candidates.first()
+        } else {
+            self.candidates.first()
+        }
+    }
+
     /// Any engine work in flight (opponent/analysis search, or a
     /// running engine-vs-engine match whose thread searches between
     /// move events): drives the thinking feedback everywhere.
@@ -1904,7 +1920,7 @@ impl App {
                 self.hint_pending = false;
                 self.thinking_started = None;
             }
-            EngineEvent::MatchSearchProgress { match_id, engine_id, depth, nodes, .. } => {
+            EngineEvent::MatchSearchProgress { match_id, engine_id, depth, nodes, candidates } => {
                 if match_id == self.match_counter {
                     // A ply can contain two searches (mover, then the
                     // designated evaluator); the elapsed timer belongs
@@ -1919,6 +1935,7 @@ impl App {
                     self.search_depth = depth;
                     self.thinking_nodes = nodes;
                     self.thinking_engine = Some(engine_id);
+                    self.match_candidates = candidates;
                 }
             }
             EngineEvent::MatchGameStarted { match_id, game_index, white, black, fen } => {
@@ -1944,6 +1961,7 @@ impl App {
                     self.thinking_nodes = 0;
                     self.search_depth = 0;
                     self.match_eval = None;
+                    self.match_candidates.clear();
                     self.book_active = false;
                     self.eval_trace.clear();
                     self.thinking_max_depth = if self.match_budget_time {
@@ -1975,6 +1993,7 @@ impl App {
                     });
                     self.thinking_nodes = nodes;
                     self.book_active = book;
+                    self.match_candidates.clear();
                     // Score already comes from the designated eval
                     // engine (runner-side); book plies carry Cp(0).
                     self.match_eval = Some(score);
@@ -2537,7 +2556,7 @@ impl App {
             .map(|m| format!("\"{}\"", esc(&m.uci)))
             .collect();
         format!(
-            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"theme\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
+            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}, \"best_move\": {}, \"pv\": [{}]}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"theme\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -2580,6 +2599,17 @@ impl App {
             self.thinking_nodes,
             self.thinking_max_depth,
             self.thinking_started.is_some(),
+            self.thinking_best()
+                .map(|c| format!("\"{}\"", esc(&c.move_uci)))
+                .unwrap_or_else(|| "null".into()),
+            self.thinking_best()
+                .map(|c| {
+                    c.pv.iter()
+                        .map(|m| format!("\"{}\"", esc(m)))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default(),
             self.coach_message
                 .as_ref()
                 .map(|m| format!("\"{}\"", esc(m)))
@@ -3878,7 +3908,7 @@ impl eframe::App for App {
                         self.tr("app.elapsed", &[]),
                         elapsed
                     ));
-                    if let Some(best) = self.candidates.first() {
+                    if let Some(best) = self.thinking_best() {
                         let san = self
                             .board
                             .legal_moves()
@@ -5074,15 +5104,26 @@ mod tests {
             engine_id: "ember",
             depth: 3,
             nodes: 999,
+            candidates: vec![Candidate {
+                rank: 1,
+                score: Score::Cp(25),
+                depth: 3,
+                move_uci: "e2e4".into(),
+                pv: vec!["e2e4".into(), "e7e5".into()],
+            }],
         });
         assert_eq!(app.search_depth, 3);
         assert_eq!(app.thinking_nodes, 999);
         assert_eq!(app.thinking_depth_text(), "3", "reached depth shows even under a time budget");
+        let best = app.thinking_best().expect("match progress carries the current best move");
+        assert_eq!(best.move_uci, "e2e4");
+        assert_eq!(best.pv, vec!["e2e4".to_string(), "e7e5".to_string()]);
         app.on_engine_event(EngineEvent::MatchSearchProgress {
             match_id: 99,
             engine_id: "ember",
             depth: 7,
             nodes: 555,
+            candidates: vec![],
         });
         assert_eq!(app.search_depth, 3, "stale-match progress is ignored");
     }
@@ -5108,6 +5149,13 @@ mod tests {
             engine_id: "ember",
             depth: 3,
             nodes: 999,
+            candidates: vec![Candidate {
+                rank: 1,
+                score: Score::Cp(25),
+                depth: 3,
+                move_uci: "e2e4".into(),
+                pv: vec!["e2e4".into(), "e7e5".into()],
+            }],
         });
         assert_eq!(app.thinking_started, Some(mover_start));
         // Evaluator phase within the same ply: the timer restarts, so
@@ -5117,6 +5165,7 @@ mod tests {
             engine_id: "argon",
             depth: 2,
             nodes: 111,
+            candidates: vec![],
         });
         let eval_start = app.thinking_started.expect("engine switch re-arms the timer");
         assert!(eval_start > mover_start, "timer must restart on engine switch");
@@ -5127,6 +5176,7 @@ mod tests {
             engine_id: "argon",
             depth: 4,
             nodes: 222,
+            candidates: vec![],
         });
         assert_eq!(app.thinking_started, Some(eval_start));
     }

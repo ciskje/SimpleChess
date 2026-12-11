@@ -7,6 +7,14 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.6.0.0 in development
 
+- Match Thinking panel now shows the current best move with its score
+  and PV line (like the human modes already did): match search
+  progress carries the ranked candidates from both the mover and the
+  evaluator searches to the panel and the `state.json` snapshot
+  (`thinking.best_move`/`pv`). Verified: `cargo test --release` 122
+  passed with 0 warnings (runner-progress candidates assertion, app
+  `thinking_best` test), gate OK, GUI smoke.
+
 - App icon and accent color: a generated app/window icon
   (`assets/icon.png` via `tools/make_icon.py`; viewport icon at
   runtime, macOS bundle icon in `packaging/make_dist.sh`) and a

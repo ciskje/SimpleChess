@@ -12,6 +12,16 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: current best move + PV visible in the match Thinking
+      panel — human modes already showed Best-so-far/PV from
+      `candidates`, but match searches reported only depth/nodes
+      (`SearchProgress` discarded the candidate list), so during matches
+      the Thinking section showed no move at all; plumbed candidates
+      runner → event → panel (and snapshot), per search phase — done:
+      Verified: `cargo test --release` 122 passed 0 warnings (runner
+      progress now asserts candidates; app test asserts
+      `thinking_best` from match progress), spike feature still
+      compiles, gate OK, GUI smoke (2026-12-11)
 - [x] `ui`: app icon + professional accent color in the shipped egui
       UI — generated app/window icon (`assets/icon.png`, viewport icon,
       macOS bundle icon), deep-green accent on the primary command-bar

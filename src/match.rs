@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::board::{Board, Color};
 use crate::engine::{
-    choose_candidate, EngineId, Score, SearchContext, SearchPurpose, SearchRequest,
+    choose_candidate, Candidate, EngineId, Score, SearchContext, SearchPurpose, SearchRequest,
     XorShift64Star,
 };
 use crate::engines;
@@ -98,8 +98,9 @@ pub struct Standing {
 pub enum MatchProgress {
     GameStarted { game_index: u32, white: EngineId, black: EngineId, fen: String },
     MovePlayed { game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
-    /// Per-depth progress during a search (mover or evaluator).
-    SearchProgress { engine_id: EngineId, depth: u32, nodes: u64 },
+    /// Per-depth progress during a search (mover or evaluator), with the
+    /// current ranked candidates (best move + PV for the Thinking panel).
+    SearchProgress { engine_id: EngineId, depth: u32, nodes: u64, candidates: Vec<Candidate> },
     GameEnded { record: GameRecord },
 }
 
@@ -373,7 +374,7 @@ fn eval_score_after(
     max_depth: u32,
     time_ms: u64,
     cancel: &AtomicBool,
-    progress: &dyn Fn(u32, u64),
+    progress: &dyn Fn(u32, &[Candidate], u64),
 ) -> Option<Score> {
     let req = SearchRequest {
         engine_id: eval_id,
@@ -387,8 +388,8 @@ fn eval_score_after(
     };
     let deadline = Instant::now() + Duration::from_millis(time_ms);
     let mut ctx = SearchContext::new(deadline, cancel);
-    let progress_cb = |depth: u32, _cands: &[crate::engine::Candidate], nodes: u64| {
-        progress(depth, nodes);
+    let progress_cb = |depth: u32, cands: &[crate::engine::Candidate], nodes: u64| {
+        progress(depth, cands, nodes);
     };
     ctx.progress = Some(&progress_cb);
     let searched =
@@ -519,11 +520,12 @@ where
             let mut ctx = SearchContext::new(deadline, cancel);
             let progress_cell = &on_progress;
             let on_search_progress =
-                move |depth: u32, _cands: &[crate::engine::Candidate], nodes: u64| {
+                move |depth: u32, cands: &[crate::engine::Candidate], nodes: u64| {
                     (*progress_cell.borrow_mut())(MatchProgress::SearchProgress {
                         engine_id: sreq.engine_id,
                         depth,
                         nodes,
+                        candidates: cands.to_vec(),
                     });
                 };
             ctx.progress = Some(&on_search_progress);
@@ -594,11 +596,12 @@ where
                         max_depth,
                         time_ms,
                         cancel,
-                        &|depth, nodes| {
+                        &|depth, cands, nodes| {
                             (*on_progress.borrow_mut())(MatchProgress::SearchProgress {
                                 engine_id: eval_id,
                                 depth,
                                 nodes,
+                                candidates: cands.to_vec(),
                             });
                         },
                     )
@@ -921,18 +924,22 @@ mod tests {
             pause: Arc::new(AtomicBool::new(false)),
             eval_engine: Arc::new(std::sync::Mutex::new("ember")),
         };
-        let seen = std::cell::RefCell::new((0usize, 0u32));
+        let seen = std::cell::RefCell::new((0usize, 0u32, false));
         let records = run_match(&req, &cancel, |p| {
-            if let MatchProgress::SearchProgress { depth, .. } = p {
+            if let MatchProgress::SearchProgress { depth, candidates, .. } = p {
                 let mut s = seen.borrow_mut();
                 s.0 += 1;
                 s.1 = s.1.max(depth);
+                if !candidates.is_empty() {
+                    s.2 = true;
+                }
             }
         });
         assert_eq!(records.len(), 1);
-        let (count, max_depth) = *seen.borrow();
+        let (count, max_depth, saw_candidates) = *seen.borrow();
         assert!(count > 0, "per-depth progress must be reported during searches");
         assert!(max_depth >= 1, "progress must include a completed depth");
+        assert!(saw_candidates, "progress must carry the current best candidates");
     }
 
     #[test]
