@@ -339,7 +339,7 @@ fn run_bench() -> i32 {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);
-    println!("logical cores available: {cores} (engines search single-threaded)");
+    println!("logical cores available: {cores} (spark searches multi-core; other engines single-threaded)");
     for line in bench::report_lines(1000) {
         println!("{line}");
     }

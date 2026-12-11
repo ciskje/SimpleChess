@@ -630,6 +630,13 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Unabhängige Engine von Argon.",
             "Motor independiente de Argon.",
         ],
+        "engine.spark.desc" => [
+            "Parallel search engine by Muse Spark (tapered eval, multi-core).",
+            "Moteur parallèle de Muse Spark (évaluation progressive, multi-cœur).",
+            "Motore parallelo di Muse Spark (valutazione rastremata, multi-core).",
+            "Parallele Engine von Muse Spark (Tapered Eval, Mehrkern).",
+            "Motor paralelo de Muse Spark (evaluación progresiva, multinúcleo).",
+        ],
         "engine.random.desc" => [
             "Seeded random legal moves, for tests only.",
             "Coups légaux aléatoires (graine), pour tests uniquement.",
@@ -783,6 +790,7 @@ pub const KEYS: &[&str] = &[
     "engine.qwen4.desc",
     "engine.deepseek.desc",
     "engine.argon.desc",
+    "engine.spark.desc",
     "engine.random.desc",
 ];
 

@@ -12,6 +12,18 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `engines`: Spark engine by Muse Spark — parallel multi-core
+      tapered-evaluation engine (`src/engines/spark.rs`, engine v0.1.0):
+      PeSTO-style MG/EG eval + pawn structure/king shelter/outposts/
+      threats, PVS + LMR + futility quiescence, `std::thread::scope`
+      root split across all CPUs with deterministic merge; app 0.6.0 →
+      0.7.0, l10n row added, registered before `random` — done:
+      Verified: `cargo test --release` 136 passed 0 warnings (10 new
+      Spark tests + conformance loop), `--selfcheck` PASS (spark mate/
+      queen/deadline ok), gate ALL CHECKS OK, `--diag` spark startpos
+      10535 nodes/6 ms d2d4 +0.34 / kiwipete 218882/125 ms d5e6 +0.54,
+      `--match spark ember --games 2 --depth 3` → spark 1.5–0.5
+      (2026-12-11)
 - [x] `ui`: remove the Best moves and Hanging pieces panel sections
       (owner request) — panel blocks and their l10n keys only; the
       board hanging markers stay (owner clarification), hanging data

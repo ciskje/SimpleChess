@@ -56,7 +56,7 @@ A desktop app with a single window that, once built (`cargo build`),
 needs nothing else:
 
 - you play a game against the **chosen engine** among those registered
-  (§5.9: Ember, Qwen4, DeepSeek and Argon — the latter three written
+  (§5.9: Ember, Qwen4, DeepSeek, Argon and Spark — the latter four written
   blind from `ENGINE_SPEC.md` — and Random today, plus any future
   engine by another AI), with 5 difficulty levels;
 - you can pit **two registered engines** against each other in
@@ -119,7 +119,7 @@ them afterwards** without reason:
 ```toml
 [package]
 name = "simplechess"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 
 [dependencies]
@@ -875,6 +875,7 @@ Registered engines in v1 (`src/engines/mod.rs`, order = selector order):
 | `qwen4` | Qwen4 | Qwen4 | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md` (isolation rule there): iterative-deepening negamax, capture quiescence with check evasions, own piece-square tables (mirrored for Black), bishop pair, king endgame switch |
 | `deepseek` | DeepSeek | DeepSeek | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md`: iterative-deepening negamax, quiescence with check evasions, killer/history ordering, own PST + pawn-structure evaluation (passers, rook files, king shield), mate early-exit |
 | `argon` | Argon | Argon | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md`: iterative-deepening PVS negamax, full-window root scores, quiescence with horizon check evasions, killer/history ordering, tapered MG/EG pawn-structure evaluation |
+| `spark` | Spark | Muse Spark | Own implementation v0.1.0, written blind from `ENGINE_SPEC.md` under the same isolation rule: parallel multi-core root search (`std::thread::scope`, one worker per root move, deterministic merge), PVS + LMR + futility/mate-distance pruning, capture/check-evasion quiescence, tapered PeSTO-style MG/EG evaluation with pawn structure, king shelter/storm, outposts and threat terms |
 | `random` | Random | SimpleChess (dev) | No search: all legal moves at `Cp(0)` shuffled by seed; exists to test matches/CLI fast, excluded from `--diag` |
 
 `qwen4` was previously a baseline **configuration variant**; that

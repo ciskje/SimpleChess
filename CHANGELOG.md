@@ -5,7 +5,27 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.6.0.0 in development
+## Unreleased — v0.7.0.0 in development
+
+- Version stamped **0.7.0.0** (was 0.6.0.0): the Spark engine (own blind
+  implementation, engine v0.1.0, by Muse Spark) is registered and
+  selectable everywhere. `spark.rs` was written from `ENGINE_SPEC.md`
+  under the isolation rule (no other engine module or baseline
+  search/eval was read); integrator review fixed two delivery findings
+  in the author's file (pawnless-halving wrongly scaled KQK/KRK —
+  now minor-only; mirror test replaced with same-king comparisons
+  since tuned tables are not rank-symmetric). Design: tapered
+  PeSTO-style MG/EG evaluation (phase interpolation, pawn structure,
+  outposts, open files, king shelter/storm, hanging-to-pawn threats,
+  mobility, bishop pair, endgame scaling) with a parallel root search
+  (`std::thread::scope`, one worker per root move across all CPUs,
+  deterministic merge) around PVS + LMR + futility/mate-distance
+  pruning and capture/check-evasion quiescence. Verified: `cargo test
+  --release` 136 passed with 0 warnings (10 Spark tests + conformance
+  loop), `--selfcheck` PASS, gate OK; `--diag` depth 3 — spark
+  startpos 10535 nodes/6 ms (d2d4 +0.34), kiwipete 218882/125 ms
+  (d5e6 +0.54, agreeing with DeepSeek); `--match spark ember --games 2
+  --depth 3` → spark 1.5–0.5 (checkmate win as White, draw as Black).
 
 - Removed the Best moves and Hanging pieces side-panel sections
   (owner request) with their l10n keys; the red hanging markers on
