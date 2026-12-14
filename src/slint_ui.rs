@@ -645,13 +645,38 @@ impl UiState {
         }
     }
 
-    /// Spinner rotation (degrees) from the wall clock: one
-    /// revolution per 600 ms, stepped by the poll tick.
-    fn spinner_angle(&self) -> f32 {
+    /// Spinner position (0..8) from the wall clock: one step
+    /// every 75 ms, i.e. one revolution per 600 ms. Discrete
+    /// positions on purpose: the software renderer ignores item
+    /// rotation, so the .slint ring steps a dot through 8
+    /// fixed spots instead of rotating it.
+    fn spinner_step(&self) -> i32 {
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        (ms % 600) as f32 * 0.6
+        ((ms / 75) % 8) as i32
+    }
+
+    /// Current pinned evaluation as signed white-centric
+    /// centipawns (mate as M-notation), same source as the
+    /// pinned score line above the panel: shown next to the
+    /// Evaluation chart heading.
+    fn pinned_eval_cp(&self) -> Option<String> {
+        let score = self
+            .candidates
+            .first()
+            .map(|best| best.score)
+            .or_else(|| {
+                if self.mode == Mode::EngineMatch {
+                    self.match_eval
+                } else {
+                    None
+                }
+            })?;
+        Some(match score {
+            Score::Cp(cp) => format!("{cp:+}"),
+            m => m.format(),
+        })
     }
 
     fn status_text(&self) -> String {
@@ -3056,7 +3081,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_bottom_turn(state.turn_highlight(labels[1].0));
     ui.set_top_spinner(state.cpu_thinking(labels[0].0));
     ui.set_bottom_spinner(state.cpu_thinking(labels[1].0));
-    ui.set_spinner_angle(state.spinner_angle());
+    ui.set_spinner_step(state.spinner_step());
 
     let share = state.eval_white_share().clamp(0.01, 0.99);
     let white_px = (share * 512.0) as f32;
@@ -3134,7 +3159,13 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             )));
         }
     }
-    ui.set_eval_chart_label(state.tr("app.eval_chart", &[]).into());
+    ui.set_eval_chart_label(
+        match state.pinned_eval_cp() {
+            Some(cp) => format!("{} ({cp})", state.tr("app.eval_chart", &[])),
+            None => state.tr("app.eval_chart", &[]).to_string(),
+        }
+        .into(),
+    );
     ui.set_eval_chart_commands(state.eval_chart_commands().into());
     let max_abs = eval_chart_max(eval_trace);
     ui.set_eval_chart_top_label(format!("+{max_abs}").into());
@@ -4544,9 +4575,42 @@ mod tests {
         st.match_paused = false;
         assert!(!st.side_is_cpu(PieceColor::White));
         assert!(!st.cpu_thinking(PieceColor::White));
-        // Spinner angle always lands in [0, 360).
-        let a = st.spinner_angle();
-        assert!((0.0..360.0).contains(&a), "angle {a} in range");
+        // Spinner step always lands in 0..8.
+        let s = st.spinner_step();
+        assert!((0..8).contains(&s), "step {s} in range");
+    }
+
+    #[test]
+    fn pinned_eval_cp_shows_signed_centipawns() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.mode = Mode::VsEngine;
+        assert_eq!(st.pinned_eval_cp(), None, "no candidates, no match eval");
+        let cand = |cp: i32| Candidate {
+            rank: 1,
+            score: Score::Cp(cp),
+            depth: 4,
+            move_uci: "e2e4".to_string(),
+            pv: vec!["e2e4".to_string()],
+        };
+        st.candidates = vec![cand(45)];
+        assert_eq!(st.pinned_eval_cp().as_deref(), Some("+45"));
+        st.candidates = vec![cand(-120)];
+        assert_eq!(st.pinned_eval_cp().as_deref(), Some("-120"));
+        st.candidates = vec![Candidate {
+            rank: 1,
+            score: Score::Mate(5),
+            depth: 4,
+            move_uci: "e2e4".to_string(),
+            pv: vec!["e2e4".to_string()],
+        }];
+        assert_eq!(st.pinned_eval_cp().as_deref(), Some("M5"));
+        // Match mode falls back to the runner eval.
+        st.candidates.clear();
+        st.mode = Mode::EngineMatch;
+        st.match_eval = Some(Score::Cp(30));
+        assert_eq!(st.pinned_eval_cp().as_deref(), Some("+30"));
     }
 
     #[test]

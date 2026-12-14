@@ -20,6 +20,29 @@ export struct PromotionOption {
     label: string,
 }
 
+// Thinking-CPU indicator: a yellow ring with a dot stepping
+// through 8 positions around it. Discrete positions on purpose:
+// the software renderer ignores item rotation (its rotate() is
+// an unimplemented TODO), so transform-rotation would never
+// animate here.
+component CpuSpinner inherits Rectangle {
+    in property <int> step;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    border-width: 2px;
+    border-color: #ffcc00;
+    background: transparent;
+    if step == 0: Rectangle { x: 6px; y: -1px; width: 6px; height: 6px; border-radius: 3px; background: #ffcc00; }
+    if step == 1: Rectangle { x: 11px; y: 1px; width: 6px; height: 6px; border-radius: 3px; background: #ffcc00; }
+    if step == 2: Rectangle { x: 12px; y: 6px; width: 6px; height: 6px; border-radius: 3px; background: #ffcc00; }
+    if step == 3: Rectangle { x: 11px; y: 11px; width: 6px; height: 6px; border-radius: 3px; background: #ffcc00; }
+    if step == 4: Rectangle { x: 6px; y: 12px; width: 6px; height: 6px; border-radius: 3px; background: #ffcc00; }
+    if step == 5: Rectangle { x: 1px; y: 11px; width: 6px; height: 6px; border-radius: 3px; background: #ffcc00; }
+    if step == 6: Rectangle { x: 0px; y: 6px; width: 6px; height: 6px; border-radius: 3px; background: #ffcc00; }
+    if step == 7: Rectangle { x: 1px; y: 1px; width: 6px; height: 6px; border-radius: 3px; background: #ffcc00; }
+}
+
 component RadioOption inherits Rectangle {
     in property <string> text;
     in property <bool> checked;
@@ -127,7 +150,7 @@ export component AppWindow inherits Window {
     in property <bool> bottom-turn;
     in property <bool> top-spinner;
     in property <bool> bottom-spinner;
-    in property <float> spinner-angle;
+    in property <int> spinner-step;
     in property <length> eval-white-h;
     in property <length> eval-black-h;
     in property <string> new-game-label;
@@ -781,28 +804,10 @@ export component AppWindow inherits Window {
                     Rectangle {
                         width: 26px;
                         height: 26px;
-                        if root.top-spinner: Rectangle {
-                            width: 18px;
-                            height: 18px;
+                        if root.top-spinner: CpuSpinner {
                             x: 4px;
                             y: 4px;
-                            border-radius: 9px;
-                            border-width: 2px;
-                            border-color: #ffcc00;
-                            background: transparent;
-                            Rectangle {
-                                width: 100%;
-                                height: 100%;
-                                transform-rotation: root.spinner-angle * 1deg;
-                                Rectangle {
-                                    x: 6px;
-                                    y: -1px;
-                                    width: 6px;
-                                    height: 6px;
-                                    border-radius: 3px;
-                                    background: #ffcc00;
-                                }
-                            }
+                            step: root.spinner-step;
                         }
                     }
                 }
@@ -928,28 +933,10 @@ export component AppWindow inherits Window {
                     Rectangle {
                         width: 26px;
                         height: 26px;
-                        if root.bottom-spinner: Rectangle {
-                            width: 18px;
-                            height: 18px;
+                        if root.bottom-spinner: CpuSpinner {
                             x: 4px;
                             y: 4px;
-                            border-radius: 9px;
-                            border-width: 2px;
-                            border-color: #ffcc00;
-                            background: transparent;
-                            Rectangle {
-                                width: 100%;
-                                height: 100%;
-                                transform-rotation: root.spinner-angle * 1deg;
-                                Rectangle {
-                                    x: 6px;
-                                    y: -1px;
-                                    width: 6px;
-                                    height: 6px;
-                                    border-radius: 3px;
-                                    background: #ffcc00;
-                                }
-                            }
+                            step: root.spinner-step;
                         }
                     }
                 }

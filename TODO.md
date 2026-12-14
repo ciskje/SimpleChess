@@ -12,6 +12,25 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: CPU spinner never rotates (owner report 2026-12-14)
+      — the dot uses transform-rotation, but the software
+      renderer ignores rotate() entirely (TODO #6068 in its
+      sources), so replace with 8 discrete dot positions
+      around the ring stepped by the existing spinner angle
+      — done: Verified: new `CpuSpinner` component (no
+      transforms) + `spinner_step` (75ms/step, 600ms/rev);
+      suite green (183 passed, alt target dir); test-instance
+      match (Time 8000ms budget) screenshots show the dot at
+      different ring positions ~1s apart (2026-12-14). Applies
+      from the next launch
+- [x] `ui`: evaluation in centipawns above the chart (owner
+      request 2026-12-14) — show the current pinned score as
+      a signed cp integer next to the Evaluation heading —
+      done: Verified: new `pinned_eval_cp_shows_signed_centipawns`
+      unit test + suite green (183 passed); test-instance
+      screenshot shows "Evaluation (centipawns) (+65)" above
+      the live chart (2026-12-14). Applies from the next
+      launch
 - [x] `ui`: board coordinates missing in Slint (owner report
       2026-12-14) — no file letters/rank numbers on the board;
       add corner labels inside edge squares (rank digit on the

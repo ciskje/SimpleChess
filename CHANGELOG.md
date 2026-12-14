@@ -7,6 +7,21 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint CPU spinner actually animates + eval in centipawns
+  above the chart (owner report/request): the spinner dot
+  used `transform-rotation`, which the software renderer
+  silently ignores (its `rotate()` is an unimplemented
+  TODO #6068) — the dot never moved. It is replaced by a
+  `CpuSpinner` component stepping the dot through 8 fixed
+  ring positions (75 ms each, one revolution per 600 ms),
+  with no transforms at all. The Evaluation chart heading
+  now also shows the current pinned score as signed
+  white-centric centipawns ("Evaluation (centipawns)
+  (+65)"; mate shown as M-notation), same source as the
+  pinned score line. Verified: new `pinned_eval_cp_...` unit
+  test + 183 green + alt-target screenshots (dot at
+  different ring positions ~1s apart in a Time-budget match;
+  "(+65)" heading above the live chart).
 - Slint board coordinates restored + readable stable PV line
   (owner report/request): the board had no file letters or
   rank numbers — each square now carries a small corner label
