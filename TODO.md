@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: infinite continuous analysis in Analysis mode (owner
+      request) — analysis searches run unbounded (publish each
+      completed depth live to score/chart/thinking) until the
+      position or mode changes — done: Verified: alt-target test
+      instance in Analysis mode shows analysis pending with
+      depth 6 (> old cap 4), max_depth 64 and live candidates at
+      startup (2026-12-12). Requires Automatic analysis on;
+      applies from the next launch
 - [x] `ui`: replace the Difficulty selector with direct budget
       selection (owner request) — VsEngine opponent uses chosen
       Depth/Time budget like a tournament (best-move policy);

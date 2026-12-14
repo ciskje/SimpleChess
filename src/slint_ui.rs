@@ -68,11 +68,20 @@ enum JobKind {
     Analysis { hint: bool },
 }
 
+/// Latest completed-depth snapshot published by a search thread
+/// (depth, nodes, top candidates) for live UI updates.
+#[derive(Debug, Clone)]
+struct ProgressSnap {
+    depth: u32,
+    nodes: u64,
+    top: Vec<Candidate>,
+}
+
 struct PendingSearch {
     id: u64,
     engine_id: EngineId,
     cancel: Arc<AtomicBool>,
-    progress: Arc<Mutex<(u32, u64)>>,
+    progress: Arc<Mutex<ProgressSnap>>,
 }
 
 /// What the error dialog's primary button does (mirrors egui's
@@ -629,7 +638,11 @@ impl UiState {
         self.request_counter += 1;
         let id = self.request_counter;
         let cancel = Arc::new(AtomicBool::new(false));
-        let progress = Arc::new(Mutex::new((0u32, 0u64)));
+        let progress = Arc::new(Mutex::new(ProgressSnap {
+            depth: 0,
+            nodes: 0,
+            top: Vec::new(),
+        }));
         if self.thinking_started.is_none() || self.thinking_engine != Some(engine_id) {
             self.thinking_started = Some(Instant::now());
         }
@@ -659,9 +672,23 @@ impl UiState {
     }
 
     fn start_analysis(&mut self, hint: bool) {
-        let time_ms = if hint { 1500 } else { 1200 };
         let engine_id = static_id(&self.settings.analysis_engine.clone());
-        self.start_search(JobKind::Analysis { hint }, engine_id, SearchPurpose::Analysis, 3, 4, time_ms);
+        if self.mode == Mode::Analysis && !hint {
+            // Continuous analysis: effectively unbounded (1h
+            // deadline, depth cap 64), cancelled by any position
+            // or mode change; progress publishes live from poll().
+            self.start_search(
+                JobKind::Analysis { hint },
+                engine_id,
+                SearchPurpose::Analysis,
+                3,
+                64,
+                3_600_000,
+            );
+        } else {
+            let time_ms = if hint { 1500 } else { 1200 };
+            self.start_search(JobKind::Analysis { hint }, engine_id, SearchPurpose::Analysis, 3, 4, time_ms);
+        }
     }
 
     fn start_opponent(&mut self, merged_analysis: bool) {
@@ -2572,7 +2599,7 @@ fn blocking_search(
     time_ms: u64,
     seed: u64,
     cancel: Arc<AtomicBool>,
-    progress: Arc<Mutex<(u32, u64)>>,
+    progress: Arc<Mutex<ProgressSnap>>,
 ) -> Option<DoneData> {
     let mut eng = engines::create_engine(engine_id)?;
     let board = AppBoard::from_fen(&fen).ok()?;
@@ -2586,9 +2613,13 @@ fn blocking_search(
         time_ms,
         seed,
     };
-    let progress_cb = move |d: u32, _c: &[Candidate], n: u64| {
+    let progress_cb = move |d: u32, c: &[Candidate], n: u64| {
         if let Ok(mut g) = progress.lock() {
-            *g = (d, n);
+            *g = ProgressSnap {
+                depth: d,
+                nodes: n,
+                top: c.iter().take(3).cloned().collect(),
+            };
         }
     };
     let mut ctx = SearchContext::with_progress(
@@ -3439,7 +3470,7 @@ fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
     for slot in [&st.analysis_pending, &st.opponent_pending] {
         if let Some(p) = slot {
             if let Ok(g) = p.progress.lock() {
-                updates.push((p.engine_id, g.0, g.1));
+                updates.push((p.engine_id, g.depth, g.nodes));
             }
         }
     }
@@ -3449,6 +3480,22 @@ fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
                 st.search_depth = d;
             }
             st.thinking_nodes = n;
+        }
+    }
+    // Continuous analysis publishes each completed depth live:
+    // surface its candidates (score line, PV, chart) immediately
+    // instead of waiting for a Done that may never come.
+    let live_top: Option<(u32, Vec<Candidate>)> = st
+        .analysis_pending
+        .as_ref()
+        .and_then(|p| p.progress.lock().ok().map(|g| (g.depth, g.top.clone())));
+    if let Some((depth, top)) = live_top {
+        if depth > 0 && !top.is_empty() && depth >= st.search_depth {
+            if let Some(best) = top.first() {
+                let score = best.score;
+                st.candidates = top;
+                st.record_human_eval(score);
+            }
         }
     }
     st.write_state_if_changed();
@@ -3499,6 +3546,7 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             state.settings.window_y as f32,
         ));
     }
+    state.after_position_change();
     let state = Rc::new(RefCell::new(state));
 
     let ui_weak = ui.as_weak();

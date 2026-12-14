@@ -7,6 +7,17 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint Analysis mode now runs continuous infinite analysis
+  (owner request): searches there use an effectively unbounded
+  budget (depth cap 64, 1-hour deadline) instead of depth 4 /
+  1.2s, publishing each completed depth live to the thinking
+  panel, pinned score and eval chart (progress snapshots now
+  carry the top candidates); any position/mode change cancels
+  and restarts it. Analysis also starts at launch when the
+  persisted mode is Analysis. VsEngine/TwoPlayers analysis stays
+  bounded (1.2s, Hint 1.5s) for coach responsiveness. Verified:
+  alt-target test instance in Analysis mode shows pending
+  analysis past depth 4 (max_depth 64) with live candidates.
 - Slint VsEngine budget is now selected directly (owner
   request): the Difficulty combo is replaced by Budget
   Depth/Time + value presets (same `MatchBudget::search_params`
