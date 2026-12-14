@@ -12,6 +12,25 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: bottom-row charts share the window width equally and
+      align, titles tight to the charts (owner request/report
+      2026-12-14) — Score and Evaluation columns now take
+      `horizontal-stretch: 1` over a shared `min-width: 328px`
+      base (exactly half the row each when both show, full row
+      when only one does), both rectangles share one height
+      (`min-height: 110px`, growing with the window, pinned to
+      the bottom padding) so tops and bottoms line up, eval
+      traces generated at 110px like the score chart, score
+      gridlines scaled proportionally to the rectangle height,
+      and the titles are fixed 20px rows right above the
+      charts — done: Verified: `cargo test --release` (alt
+      target) 193 passed 0 warnings, `--selfcheck` PASS,
+      `tools/check_release.py` OK; alt-target screenshots
+      pixel-measured at 1384px client width (charts 672px
+      each, shared top/bottom borders, title glyphs ~7px above
+      the chart border, was ~61px and 625 vs 719px wide) and at
+      a taller window (615 vs 614px, titles y693-705 vs chart
+      tops y712) (2026-12-14). Applies from the next launch
 - [x] `engines`: single-core Spark derivation (owner request
       2026-12-14) — no mono-core spark ever existed in git
       (born parallel in 933130c); derive `sparksc 0.1.0`

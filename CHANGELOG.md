@@ -7,6 +7,21 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.11.0.0 in development
 
+- Slint bottom-row charts split the window width equally
+  (owner request), aligned and tight to their titles (owner
+  report): Score and Evaluation now take one half of the row
+  each (`horizontal-stretch: 1` over a shared 328px minimum,
+  full row when only one shows), share one height
+  (110px minimum, growing with the window and pinned to the
+  bottom), and their titles sit directly above the charts
+  (fixed 20px title rows; the eval trace is generated at the
+  same 110px height and the score gridlines scale with the
+  rectangle). Verified: `cargo test --release` (alt target)
+  193 passed 0 warnings, `--selfcheck` PASS, release gate OK;
+  alt-target screenshots pixel-measured 672px per chart at a
+  1384px-wide client with shared top/bottom borders and ~7px
+  from title glyphs to chart border (was fixed 328px widths,
+  110 vs 90px heights, ~61px title gap).
 - Single-core Spark engine derived and registered alongside
   the multi-core one (owner request): `spark.rs` never had a
   mono-core past in git (born parallel in `933130c`), so

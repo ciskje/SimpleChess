@@ -1277,13 +1277,17 @@ export component AppWindow inherits Window {
             spacing: 16px;
             if root.mode == 1: VerticalLayout {
                 spacing: 4px;
+                horizontal-stretch: 1;
             Text {
                 text: root.score-chart-label;
                 font-weight: 600;
+                height: 20px;
             }
             Rectangle {
-                width: 328px;
-                height: 110px;
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                min-width: 328px;
+                min-height: 110px;
                 background: Palette.alternate-background;
                 border-width: 1px;
                 border-color: Palette.border;
@@ -1303,7 +1307,7 @@ export component AppWindow inherits Window {
                 }
                 for label[i] in root.score-chart-y-labels: Rectangle {
                     x: 0px;
-                    y: parent.height - 14px - (parent.height - 48px) * i / root.score-chart-max - 5px;
+                    y: parent.height * (96 - 62 * i / root.score-chart-max) / 110 - 5px;
                     width: 100%;
                     height: 12px;
                     Rectangle {
@@ -1343,13 +1347,17 @@ export component AppWindow inherits Window {
             }
             if root.show-eval-chart: VerticalLayout {
                 spacing: 4px;
+                horizontal-stretch: 1;
             Text {
                 text: root.eval-chart-label;
                 font-weight: 600;
+                height: 20px;
             }
             Rectangle {
-                width: 328px;
-                height: 90px;
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                min-width: 328px;
+                min-height: 110px;
                 background: Palette.alternate-background;
                 border-width: 1px;
                 border-color: Palette.border;
@@ -1385,7 +1393,7 @@ export component AppWindow inherits Window {
                     width: 100%;
                     height: 100%;
                     viewbox-width: 328;
-                    viewbox-height: 90;
+                    viewbox-height: 110;
                     stroke-width: 2px;
                     stroke: #2e9e6b;
                     commands: root.eval-chart-commands;

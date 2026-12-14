@@ -1989,7 +1989,7 @@ impl UiState {
     }
 
     fn eval_chart_commands(&self) -> String {
-        eval_commands(self.current_eval_trace(), 328.0, 90.0)
+        eval_commands(self.current_eval_trace(), 328.0, 110.0)
     }
 
     fn pick_promotion(&mut self, idx: i32) {
