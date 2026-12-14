@@ -28,7 +28,7 @@ impl MatchBudget {
             MatchBudget::FixedTimeMs(ms) => format!("time {ms}ms per move"),
         }
     }
-    fn search_params(&self) -> (u32, u64) {
+    pub(crate) fn search_params(&self) -> (u32, u64) {
         match *self {
             MatchBudget::FixedDepth(d) => (d.max(1), 10_000),
             MatchBudget::FixedTimeMs(ms) => (64, ms.max(1)),

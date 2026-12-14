@@ -7,6 +7,14 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint VsEngine budget is now selected directly (owner
+  request): the Difficulty combo is replaced by Budget
+  Depth/Time + value presets (same `MatchBudget::search_params`
+  mapping and best-move policy as tournaments) in the pinned
+  panel header; the Game-menu Difficulty submenu is removed in
+  the Slint UI (`settings.level` remains for the egui fallback).
+  Verified: alt-target tests + screenshot showing Budget
+  Depth/2 in VsEngine mode.
 - Slint position-value chart also in human modes (owner
   request): the Evaluation chart now draws in VsEngine/Analysis
   too, fed by per-ply analysis completions (recorded by ply,

@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: replace the Difficulty selector with direct budget
+      selection (owner request) — VsEngine opponent uses chosen
+      Depth/Time budget like a tournament (best-move policy);
+      panel Difficulty combo and Slint Game-menu Difficulty
+      submenu removed, settings.level kept for the egui fallback
+      — done: Verified: `cargo test --release` (alt target dir)
+      173 passed; test-instance screenshot shows Budget
+      Depth/2 combos in the pinned header in VsEngine mode
+      (2026-12-12). Applies from the next launch
 - [x] `ui`: position-value chart in human modes too (owner
       request) — eval trace from analysis completions drawn in
       VsEngine/Analysis like the match eval chart, starting at

@@ -17,7 +17,7 @@ use shakmaty::{Color, Role};
 
 use crate::analysis::{self, HangingPiece};
 use crate::app::{
-    level_params, sanitize_game_name, GameSave, Mode, MATCH_DEPTH_PRESETS, MATCH_GAME_PRESETS,
+    sanitize_game_name, GameSave, Mode, MATCH_DEPTH_PRESETS, MATCH_GAME_PRESETS,
     MATCH_TIME_PRESETS_MS,
 };
 use crate::board::{Board as AppBoard, Color as PieceColor, Move, PieceKind, Square as AppSquare};
@@ -179,6 +179,10 @@ struct UiState {
     match_depth: u32,
     match_time_ms: u64,
     match_delay_ms: u64,
+    opp_budget_time: bool,
+    opp_depth: u32,
+    opp_time_ms: u64,
+    opp_budget_sig: RefCell<String>,
     match_budget_time: bool,
     match_records: Vec<GameRecord>,
     match_running: bool,
@@ -394,6 +398,10 @@ impl UiState {
             match_depth: 2,
             match_time_ms: 1000,
             match_delay_ms: 0,
+            opp_budget_time: false,
+            opp_depth: 2,
+            opp_time_ms: 1000,
+            opp_budget_sig: RefCell::new(String::new()),
             match_budget_time: false,
             match_records: Vec::new(),
             match_running: false,
@@ -658,22 +666,28 @@ impl UiState {
 
     fn start_opponent(&mut self, merged_analysis: bool) {
         let engine_id = static_id(&self.settings.opponent_engine.clone());
-        let level = self.settings.level;
+        // Direct budget like a tournament (Depth/Time chosen in the
+        // panel): best-move policy, depth/time from the budget.
+        let budget = if self.opp_budget_time {
+            MatchBudget::FixedTimeMs(self.opp_time_ms)
+        } else {
+            MatchBudget::FixedDepth(self.opp_depth)
+        };
+        let (depth, time_ms) = budget.search_params();
         if merged_analysis {
             self.start_search(
                 JobKind::Opponent,
                 engine_id,
-                SearchPurpose::Opponent { level },
+                SearchPurpose::Opponent { level: 5 },
                 3,
-                4,
-                1200,
+                depth,
+                time_ms,
             );
         } else {
-            let (depth, time_ms) = level_params(level);
             self.start_search(
                 JobKind::Opponent,
                 engine_id,
-                SearchPurpose::Opponent { level },
+                SearchPurpose::Opponent { level: 5 },
                 1,
                 depth,
                 time_ms,
@@ -1694,6 +1708,20 @@ impl UiState {
             &self.eval_trace
         } else {
             &self.human_eval
+        }
+    }
+
+    fn opp_budget_value_index(&self) -> i32 {
+        if self.opp_budget_time {
+            MATCH_TIME_PRESETS_MS
+                .iter()
+                .position(|v| *v == self.opp_time_ms)
+                .unwrap_or(0) as i32
+        } else {
+            MATCH_DEPTH_PRESETS
+                .iter()
+                .position(|d| *d == self.opp_depth)
+                .unwrap_or(0) as i32
         }
     }
 
@@ -2778,7 +2806,17 @@ fn refresh(ui: &AppWindow, state: &UiState) {
 
     ui.set_mode(mode_index(state.mode));
     ui.set_level(state.settings.level as i32);
-    ui.set_level_combo_index(state.settings.level as i32 - 1);
+    ui.set_opp_budget_kind_index(if state.opp_budget_time { 1 } else { 0 });
+    ui.set_opp_budget_value_index(state.opp_budget_value_index());
+    {
+        let sig = if state.opp_budget_time { "time" } else { "depth" }.to_string();
+        let mut cached = state.opp_budget_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            drop(cached);
+            refresh_opp_budget_values(ui, state);
+        }
+    }
     ui.set_player_color(if state.player_color == PieceColor::White { 0 } else { 1 });
     ui.set_opponent_index(engine_index(&state.settings.opponent_engine));
     ui.set_analysis_index(engine_index(&state.settings.analysis_engine));
@@ -3272,6 +3310,11 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
         slint::SharedString::from(state.tr("app.theme_light", &[])),
         slint::SharedString::from(state.tr("app.theme_dark", &[])),
     ])));
+    ui.set_opp_budget_kind_options(slint::ModelRc::new(slint::VecModel::from(vec![
+        slint::SharedString::from(state.tr("app.budget_depth", &[])),
+        slint::SharedString::from(state.tr("app.budget_time", &[])),
+    ])));
+    refresh_opp_budget_values(ui, state);
     ui.set_match_play_label(state.tr("app.play", &[]).into());
     ui.set_match_pause_label(state.tr("app.pause", &[]).into());
     ui.set_match_stop_label(state.tr("app.stop_match", &[]).into());
@@ -3312,6 +3355,21 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_standings_label(state.tr("app.standings", &[]).into());
     ui.set_engines_heading_label(state.tr("app.engines", &[]).into());
     refresh_budget_values(ui, state);
+}
+
+fn refresh_opp_budget_values(ui: &AppWindow, state: &UiState) {
+    let opts: Vec<slint::SharedString> = if state.opp_budget_time {
+        MATCH_TIME_PRESETS_MS
+            .iter()
+            .map(|v| slint::SharedString::from(format!("{v} ms")))
+            .collect()
+    } else {
+        MATCH_DEPTH_PRESETS
+            .iter()
+            .map(|v| slint::SharedString::from(v.to_string()))
+            .collect()
+    };
+    ui.set_opp_budget_value_options(slint::ModelRc::new(slint::VecModel::from(opts)));
 }
 
 fn refresh_budget_values(ui: &AppWindow, state: &UiState) {
@@ -3923,6 +3981,30 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         if let Some(ui) = ui_weak.upgrade() {
             st.borrow_mut().history_forward();
             refresh(&ui, &st.borrow());
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_opp_budget_kind_changed(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            {
+                let mut s = st.borrow_mut();
+                s.opp_budget_time = idx == 1;
+                s.opp_budget_sig.replace(String::new());
+            }
+            refresh_opp_budget_values(&ui, &st.borrow());
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    ui.on_opp_budget_value_changed(move |idx| {
+        let mut s = st.borrow_mut();
+        let i = idx.max(0) as usize;
+        if s.opp_budget_time {
+            s.opp_time_ms = MATCH_TIME_PRESETS_MS.get(i).copied().unwrap_or(1000);
+        } else {
+            s.opp_depth = MATCH_DEPTH_PRESETS.get(i).copied().unwrap_or(2);
         }
     });
 
