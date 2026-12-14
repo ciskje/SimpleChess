@@ -469,6 +469,21 @@ impl UiState {
         }
     }
 
+    /// Whether a move may be played from the currently displayed
+    /// position (live board, or the browsed-back view): in
+    /// VsEngine only on the player's turn at that position.
+    fn can_move_at_display(&self) -> bool {
+        let board = self.display_board();
+        if board.is_checkmate() || board.is_stalemate() || board.is_draw() {
+            return false;
+        }
+        match self.mode {
+            Mode::EngineMatch => false,
+            Mode::VsEngine => board.turn() == self.player_color,
+            _ => true,
+        }
+    }
+
     fn can_hint(&self) -> bool {
         !self.is_game_over()
             && self.mode != Mode::EngineMatch
@@ -824,6 +839,7 @@ impl UiState {
             return;
         }
         if let Some(m) = dest.into_iter().next() {
+            self.adopt_view_as_live();
             self.apply_user_move(m);
         }
     }
@@ -836,16 +852,24 @@ impl UiState {
             return;
         }
         let sq = self.display_square(idx as u8);
-        if self.pending_promotion.is_some() || !self.can_user_move() {
+        if self.pending_promotion.is_some() {
+            return;
+        }
+        if self.view_ply.is_some() {
+            if !self.can_move_at_display() {
+                return;
+            }
+        } else if !self.can_user_move() {
             return;
         }
         if self.selected == Some(sq) {
             return;
         }
-        if let Some((color, _)) = self.board.piece_at(sq) {
-            if color == self.board.turn() {
+        if let Some((color, _)) = self.display_board().piece_at(sq) {
+            if color == self.display_board().turn() {
+                let targets = self.display_board().legal_from(sq);
                 self.selected = Some(sq);
-                self.targets = self.board.legal_from(sq);
+                self.targets = targets;
             }
         }
     }
@@ -858,7 +882,14 @@ impl UiState {
             return;
         }
         let sq = self.display_square(idx as u8);
-        if self.pending_promotion.is_some() || !self.can_user_move() {
+        if self.pending_promotion.is_some() {
+            return;
+        }
+        if self.view_ply.is_some() {
+            if !self.can_move_at_display() {
+                return;
+            }
+        } else if !self.can_user_move() {
             return;
         }
         let Some(sel) = self.selected else {
@@ -898,6 +929,30 @@ impl UiState {
         self.view_ply = Some(n);
         self.selected = None;
         self.targets.clear();
+    }
+
+    /// Playing a move from a browsed-back position makes that
+    /// position live again: truncate the future, cancel pending
+    /// searches, and resume normal play from there.
+    fn adopt_view_as_live(&mut self) {
+        let Some(n) = self.view_ply else {
+            return;
+        };
+        self.cancel_searches();
+        if let Some(vb) = self.view_board.take() {
+            self.board = vb;
+        }
+        self.history.truncate(n);
+        self.san_history.truncate(n);
+        self.fen_stack.truncate(n);
+        self.last_move = self.view_last.take();
+        self.view_ply = None;
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+        self.pending_coach = None;
+        self.coach_message = None;
+        self.refresh_hanging();
     }
 
     fn history_back(&mut self) {
@@ -1646,6 +1701,7 @@ impl UiState {
             return;
         };
         if let Some(m) = moves.get(idx.max(0) as usize).cloned() {
+            self.adopt_view_as_live();
             self.apply_user_move(m);
         }
     }
@@ -3918,5 +3974,34 @@ mod tests {
                 .as_deref(),
             Some("White")
         );
+    }
+
+    #[test]
+    fn adopt_view_truncates_future() {
+        let mut st = UiState::new();
+        st.game_start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1".into();
+        st.history = ["e2e4", "e7e5", "g1f3"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        st.san_history = ["e4", "e5", "Nf3"].iter().map(|s| s.to_string()).collect();
+        st.fen_stack = vec![st.game_start_fen.clone(); 3];
+        st.board = AppBoard::from_fen(&st.game_start_fen).unwrap();
+        st.set_view_ply(1);
+        assert_eq!(st.view_ply, Some(1));
+        assert_eq!(
+            st.display_board().to_fen(),
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        );
+        st.adopt_view_as_live();
+        assert!(st.view_ply.is_none());
+        assert_eq!(st.history, ["e2e4"]);
+        assert_eq!(st.san_history.len(), 1);
+        assert_eq!(st.fen_stack.len(), 1);
+        assert_eq!(
+            st.board.to_fen(),
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        );
+        assert_eq!(st.last_move.unwrap().1.to_uci(), "e4");
     }
 }

@@ -7,6 +7,15 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint history browsing returns control to the user (owner
+  report): playing a move from a browsed-back position adopts
+  that position as live — future plies are truncated, pending
+  searches cancelled, and normal play resumes from there (the
+  engine replies as usual in VsEngine). Browsing remains
+  view-only until a move is actually played; promotion picks
+  adopt on selection. Verified: 172 tests incl. new
+  `adopt_view_truncates_future` (alt target dir); live startpos
+  screenshot unchanged with arrows disabled at game start.
 - Slint history navigation arrows (owner request): ◀ ▶ in the
   Moves header step the board display back/forward one ply
   through the played moves (view-only replay from the game-start

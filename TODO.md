@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: browsing back in history must return control to the
+      user (owner report) — playing a move from a viewed-back
+      position adopts it as live (truncate future, cancel pending
+      searches) instead of locking input while browsing — done:
+      Verified: `cargo test --release` (alt target dir) 172 passed
+      incl. new `adopt_view_truncates_future` unit test; live
+      startpos screenshot shows normal play unchanged with both
+      history arrows disabled (2026-12-12). Applies from the
+      next launch
 - [x] `ui`: Slint transport buttons missing symbols (owner
       report) — Play/Pause/Stop in the top row are text-only;
       draw egui-style colored glyphs (green triangle, amber pause
