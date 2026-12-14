@@ -452,29 +452,137 @@ export component AppWindow inherits Window {
             alignment: start;
             vertical-stretch: 0;
             height: 38px;
-            Button {
-                text: root.new-game-label;
-                primary: true;
-                clicked => {
-                    root.new-game();
+            Rectangle {
+                height: 38px;
+                background: #2e7d5b;
+                border-radius: 4px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    alignment: center;
+                    Text {
+                        text: "+";
+                        color: white;
+                        font-size: 17px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.new-game-label;
+                        color: white;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.new-game();
+                    }
                 }
             }
-            Button {
-                text: root.undo-label;
-                clicked => {
-                    root.undo();
+            Rectangle {
+                height: 38px;
+                background: Palette.control-background;
+                border-width: 1px;
+                border-color: Palette.border;
+                border-radius: 4px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    alignment: center;
+                    Path {
+                        width: 16px;
+                        height: 16px;
+                        cross-axis-self-alignment: center;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        stroke-width: 2px;
+                        stroke: #56b6f7;
+                        fill: transparent;
+                        commands: "M 6 3 L 2 7 L 6 11 M 2 7 L 12 7 C 14 7 14 12 11 13";
+                    }
+                    Text {
+                        text: root.undo-label;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.undo();
+                    }
                 }
             }
-            Button {
-                text: root.flip-label;
-                clicked => {
-                    root.flip();
+            Rectangle {
+                height: 38px;
+                background: Palette.control-background;
+                border-width: 1px;
+                border-color: Palette.border;
+                border-radius: 4px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    alignment: center;
+                    Text {
+                        text: "⇅";
+                        color: #b48ce6;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.flip-label;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.flip();
+                    }
                 }
             }
-            Button {
-                text: root.hint-label;
-                clicked => {
-                    root.hint();
+            Rectangle {
+                height: 38px;
+                background: Palette.control-background;
+                border-width: 1px;
+                border-color: Palette.border;
+                border-radius: 4px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    alignment: center;
+                    Text {
+                        text: "★";
+                        color: #f5aa2d;
+                        font-size: 15px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.hint-label;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.hint();
+                    }
                 }
             }
             Text {

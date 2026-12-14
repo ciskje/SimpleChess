@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: symbols and colors on the main command buttons (owner
+      request) — New/Undo/Flip/Hint get colored glyphs like the
+      transport buttons (custom buttons, glyph + label) — done:
+      Verified: alt-target test-instance screenshot shows + on
+      green accent (New), drawn blue undo arrow (the ↩ text glyph
+      is missing from the platform font, hence a Path), violet ⇅
+      (Flip), amber ★ (Hint), all beside their labels (2026-12-12).
+      Applies from the next launch
 - [x] `ui`: Slint hanging markers are a whole-square tint instead
       of egui's red corner dot (owner report: red dots for attacks
       do not appear with the human) — draw the egui dot

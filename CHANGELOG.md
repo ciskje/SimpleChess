@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint main command buttons gained symbols and colors (owner
+  request): New game keeps the egui accent-green fill with a
+  white + glyph, Undo draws a blue curved-arrow glyph (Path,
+  since ↩ is absent from the platform font), Flip board a violet
+  ⇅, Hint an amber ★ — all beside their labels in custom buttons
+  matching the transport row style. Verified: alt-target
+  test-instance screenshot shows all glyphs rendering.
 - Slint hanging markers now match egui (owner report): a red
   dot in the square's top-right corner (r=0.09 cell,
   rgb(220,40,40)) on hanging pieces under Visual hints, instead
