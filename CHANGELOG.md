@@ -7,6 +7,14 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint Play no longer starts a match outside Engine-vs-engine
+  mode (owner report): pressing Play in Analysis used to launch
+  the CPU-vs-CPU runner on the shared board. Play is now gated
+  to EngineMatch mode (disabled state + handler guard, mirroring
+  the egui match-only transport panel); in Analysis the user
+  always moves personally. Verified: new
+  `play_is_match_mode_only` unit test + alt-target screenshots
+  (Play greyed in Analysis, enabled in EngineMatch).
 - Slint buttons now carry tooltips (owner request): the Slint
   builtin `Tooltip` (styled-text `@markdown`) on the
   New/Undo/Flip/Hint buttons, the match transport (Play/Pause/

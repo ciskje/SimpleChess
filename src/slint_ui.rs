@@ -513,6 +513,14 @@ impl UiState {
         }
     }
 
+    /// Play (start/resume the match) is a match-only transport,
+    /// mirroring the egui match panel: in Analysis/VsEngine/Two
+    /// it must stay disabled so it can never start the
+    /// engine-vs-engine runner on the shared board.
+    fn play_enabled(&self) -> bool {
+        self.mode == Mode::EngineMatch && (!self.match_running || self.match_paused)
+    }
+
     fn can_hint(&self) -> bool {
         !self.match_background_frozen()
             && !self.is_game_over()
@@ -3281,7 +3289,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_speed_calm_label(
         mark(state.match_delay_ms == 1500, state.tr("app.speed_calm", &[])).into(),
     );
-    ui.set_play_enabled(!state.match_running || state.match_paused);
+    ui.set_play_enabled(state.play_enabled());
     ui.set_pause_enabled(state.match_running && !state.match_paused);
     ui.set_stop_enabled(state.match_running);
     let cur_ply = state.view_ply.unwrap_or(state.history.len());
@@ -3813,6 +3821,11 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     ui.on_match_play(move || {
         if let Some(ui) = ui_weak.upgrade() {
             let mut s = st.borrow_mut();
+            if !s.play_enabled() {
+                drop(s);
+                refresh(&ui, &st.borrow());
+                return;
+            }
             if s.match_running {
                 if s.match_paused {
                     if let Some(p) = &s.match_pause {
@@ -4329,5 +4342,25 @@ mod tests {
         );
         st.history = vec!["a2a3".into()];
         assert!(st.consistent_book_lines().is_empty());
+    }
+
+    #[test]
+    fn play_is_match_mode_only() {
+        let mut st = UiState::new();
+        st.match_running = false;
+        st.match_paused = false;
+        for mode in [Mode::VsEngine, Mode::Analysis, Mode::TwoPlayers] {
+            st.mode = mode;
+            assert!(
+                !st.play_enabled(),
+                "Play must stay disabled outside EngineMatch ({mode:?})"
+            );
+        }
+        st.mode = Mode::EngineMatch;
+        assert!(st.play_enabled(), "Play starts the match in EngineMatch");
+        st.match_running = true;
+        assert!(!st.play_enabled(), "disabled while running unpaused");
+        st.match_paused = true;
+        assert!(st.play_enabled(), "enabled to resume when paused");
     }
 }

@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Play must not start a match outside EngineMatch mode
+      (owner report 2026-12-14) — Slint Play was enabled in
+      Analysis and started the CPU-vs-CPU runner on the shared
+      board; gate Play (enabled state + handler) to EngineMatch
+      mode, mirroring the egui match-only transport panel — done:
+      Verified: new `play_is_match_mode_only` unit test + suite
+      green (176 passed, alt target dir); test-instance
+      screenshots show Play greyed in Analysis and green/enabled
+      in Engine-vs-engine (2026-12-14). Applies from next launch
 - [x] `ui`: tooltips for the buttons (owner request) — Slint
       builtin Tooltip on New/Undo/Flip/Hint, transport and
       history buttons with localized tip.* texts — done:
