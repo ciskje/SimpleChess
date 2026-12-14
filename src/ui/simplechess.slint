@@ -105,6 +105,7 @@ export component AppWindow inherits Window {
     in property <bool> stop-enabled;
     in property <bool> back-enabled;
     in property <bool> forward-enabled;
+    in property <bool> opening-end-enabled;
     in property <bool> board-flipped;
     in property <string> top-label;
     in property <string> bottom-label;
@@ -228,6 +229,7 @@ export component AppWindow inherits Window {
     callback opp-budget-value-changed(int);
     callback history-back();
     callback history-forward();
+    callback history-opening-end();
 
     MenuBar {
         Menu {
@@ -1109,6 +1111,13 @@ export component AppWindow inherits Window {
                             enabled: root.forward-enabled;
                             clicked => {
                                 root.history-forward();
+                            }
+                        }
+                        Button {
+                            text: "▶▶";
+                            enabled: root.opening-end-enabled;
+                            clicked => {
+                                root.history-opening-end();
                             }
                         }
                     }

@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint history navigation gains a jump-to-end-of-opening
+  button (owner request): ▶▶ in the Moves header moves the
+  viewed ply to the last book ply of the current game (longest
+  prefix matching the match opening book; startpos games only),
+  enabled only while browsing before that ply. Verified: new
+  `opening_end_ply_matches_book_prefix` unit test + alt-target
+  screenshot showing ◀ ▶ ▶▶ with correct enabled states.
 - Slint Analysis mode now runs continuous infinite analysis
   (owner request): searches there use an effectively unbounded
   budget (depth cap 64, 1-hour deadline) instead of depth 4 /

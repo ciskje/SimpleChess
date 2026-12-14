@@ -1010,6 +1010,22 @@ impl UiState {
         self.refresh_hanging();
     }
 
+    /// Ply count where this game's opening phase ends (startpos
+    /// games only; 0 for loaded positions).
+    fn opening_end(&self) -> usize {
+        if self.game_start_fen != AppBoard::startpos().to_fen() {
+            return 0;
+        }
+        match_mod::opening_end_ply(&self.history)
+    }
+
+    fn history_opening_end(&mut self) {
+        if self.view_ply.is_some() {
+            let end = self.opening_end();
+            self.set_view_ply(end);
+        }
+    }
+
     fn history_back(&mut self) {
         let len = self.history.len();
         if len == 0 {
@@ -3213,6 +3229,11 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     let cur_ply = state.view_ply.unwrap_or(state.history.len());
     ui.set_back_enabled(cur_ply > 0);
     ui.set_forward_enabled(state.view_ply.is_some());
+    ui.set_opening_end_enabled(
+        state
+            .view_ply
+            .map_or(false, |n| n < state.opening_end()),
+    );
     ui.set_board_flipped(state.settings.flipped);
     let engines_text = engines::all_engines()
         .iter()
@@ -4053,6 +4074,15 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             s.opp_time_ms = MATCH_TIME_PRESETS_MS.get(i).copied().unwrap_or(1000);
         } else {
             s.opp_depth = MATCH_DEPTH_PRESETS.get(i).copied().unwrap_or(2);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_history_opening_end(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().history_opening_end();
+            refresh(&ui, &st.borrow());
         }
     });
 

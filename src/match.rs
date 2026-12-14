@@ -146,6 +146,25 @@ fn opening_line(seed: u64, game_index: u32) -> &'static [&'static str] {
     OPENING_BOOK[order[idx]]
 }
 
+/// Ply count of the opening phase in `history`: the longest prefix
+/// that is also a prefix of some book line (0 when the first move
+/// already diverges, `history.len()` while still in the book).
+pub(crate) fn opening_end_ply(history: &[String]) -> usize {
+    let mut best = 0;
+    for line in OPENING_BOOK {
+        let mut n = 0;
+        for (h, b) in history.iter().zip(line.iter()) {
+            if h == b {
+                n += 1;
+            } else {
+                break;
+            }
+        }
+        best = best.max(n);
+    }
+    best
+}
+
 /// Adjudicate a position. `history_fens` includes the current FEN last;
 /// `ply` is the number of plies already played. Kept as the reference
 /// adjudicator (tests); the runner uses the counted variant.
@@ -796,6 +815,27 @@ mod tests {
         let s2 = score_series(&mirror).expect("same-engine series by role");
         assert_eq!(s2.points_a, vec![1.0, 1.0, 1.5]);
         assert_eq!(s2.points_b, vec![0.0, 1.0, 1.5]);
+    }
+
+    #[test]
+    fn opening_end_ply_matches_book_prefix() {
+        let hist = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(opening_end_ply(&[]), 0);
+        assert_eq!(opening_end_ply(&hist(&["e2e4"])), 1);
+        assert_eq!(opening_end_ply(&hist(&["e2e4", "e7e5"])), 2);
+        // Full Ruy Lopez book line (6 plies), then a non-book move.
+        assert_eq!(
+            opening_end_ply(&hist(&["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"])),
+            6
+        );
+        assert_eq!(
+            opening_end_ply(&hist(&["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4"])),
+            6
+        );
+        // Immediate divergence from every book line.
+        assert_eq!(opening_end_ply(&hist(&["a2a3"])), 0);
+        // Sicilian: diverges from the Ruy line at ply 2, stays in book.
+        assert_eq!(opening_end_ply(&hist(&["e2e4", "c7c5", "g1f3"])), 3);
     }
 
     #[test]

@@ -12,6 +12,13 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: jump-to-end-of-opening button in history navigation
+      (owner request) — ▶▶ in the Moves header sets the viewed
+      ply to the last book ply of the current game — done:
+      Verified: new `opening_end_ply_matches_book_prefix` unit
+      test + full suite green (alt target dir); test-instance
+      screenshot shows ◀ ▶ ▶▶ in the Moves header with correct
+      enabled states (2026-12-12). Applies from the next launch
 - [x] `ui`: infinite continuous analysis in Analysis mode (owner
       request) — analysis searches run unbounded (publish each
       completed depth live to score/chart/thinking) until the
