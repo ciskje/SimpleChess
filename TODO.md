@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: fixed bottom row for Score/Evaluation charts (owner
+      request 2026-12-14) — move both charts out of the right
+      scroll column into a pinned row under the board+panel
+      columns, side by side, always visible — done: Verified:
+      suite green (183 passed, alt target dir); test-instance
+      screenshot in EngineMatch shows Score by game +
+      Evaluation (centipawns) (-M1) side by side in the fixed
+      bottom row, right column scrolls without charts
+      (2026-12-14). Applies from the next launch
 - [x] `ui`: CPU spinner never rotates (owner report 2026-12-14)
       — the dot uses transform-rotation, but the software
       renderer ignores rotate() entirely (TODO #6068 in its

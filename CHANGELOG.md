@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint charts move to a fixed bottom row (owner request):
+  Score by game and Evaluation leave the right scroll column
+  and sit side by side in a pinned row under the board+panel
+  columns, always visible without scrolling (same 328px
+  geometry, no runner changes). Verified: alt-target
+  screenshot in EngineMatch showing both charts in the bottom
+  row, incl. the (-M1) mate heading.
 - Slint CPU spinner actually animates + eval in centipawns
   above the chart (owner report/request): the spinner dot
   used `transform-rotation`, which the software renderer
