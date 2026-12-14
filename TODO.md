@@ -12,6 +12,18 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `engines`: single-core Spark derivation (owner request
+      2026-12-14) — no mono-core spark ever existed in git
+      (born parallel in 933130c); derive `sparksc 0.1.0`
+      single-threaded from current spark, register alongside,
+      same playing behavior minus parallelism — done: Verified:
+      10 inherited unit tests + conformance loop cover
+      `sparksc` automatically; suite green (193 passed, alt
+      target dir); `--selfcheck` shows sparksc PASS;
+      test-instance screenshot shows "Spark ⚡ 0.1.0" and
+      "Spark SC 0.1.0" adjacent in the panel Engines list;
+      app bumped 0.10.0 → 0.11.0.0 (milestone-close).
+      Applies from the next launch
 - [x] `ui`: fixed bottom row for Score/Evaluation charts (owner
       request 2026-12-14) — move both charts out of the right
       scroll column into a pinned row under the board+panel

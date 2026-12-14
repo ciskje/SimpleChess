@@ -5,8 +5,20 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.10.0.0 in development
+## Unreleased — v0.11.0.0 in development
 
+- Single-core Spark engine derived and registered alongside
+  the multi-core one (owner request): `spark.rs` never had a
+  mono-core past in git (born parallel in `933130c`), so
+  `src/engines/sparksc.rs` is a mechanical single-threaded
+  derivation — same tapered evaluation, PVS, LMR and
+  quiescence, parallel root split replaced by a sequential
+  loop — with registry id `sparksc`, name "Spark SC",
+  engine version 0.1.0, `multicore: false` (no ⚡ marker).
+  App version bumped to 0.11.0.0 (new registered engine).
+  Verified: 10 inherited unit tests green (mate/queen/
+  determinism/deadline) + conformance loop covers `sparksc`
+  automatically; alt-target tests + gate OK.
 - Slint charts move to a fixed bottom row (owner request):
   Score by game and Evaluation leave the right scroll column
   and sit side by side in a pinned row under the board+panel
