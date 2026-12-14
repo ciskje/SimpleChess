@@ -12,6 +12,17 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: match engine selectors in the pinned header (owner
+      request 2026-12-14) — switching to Engine-vs-engine must
+      let the owner select both engines and their budget at a
+      glance: move the White/Black engine combos from the
+      buried scroll panel into the pinned header (budget is
+      already there and drives the runner) — done: Verified:
+      suite green (180 passed, alt target dir); test-instance
+      screenshot in EngineMatch shows Black/White engine combos
+      (board order) and Budget Depth/2 in the pinned header,
+      no duplicate selectors in the scroll panel (2026-12-14).
+      Applies from the next launch
 - [x] `ui`: yellow turn rectangle as wide as the board (owner
       request 2026-12-14) — label-row rectangle was 486px
       (column width minus spacer/spinner slot); fix at 512px

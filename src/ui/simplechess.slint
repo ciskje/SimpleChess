@@ -1011,6 +1011,70 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.mode == 1 && root.board-flipped: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.color-labels[0];
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        min-width: 70px;
+                        model: root.engines;
+                        current-index <=> root.match-white-index;
+                        selected => {
+                            root.match-white-changed(self.current-index);
+                        }
+                    }
+                }
+                if root.mode == 1 && root.board-flipped: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.color-labels[1];
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        min-width: 70px;
+                        model: root.engines;
+                        current-index <=> root.match-black-index;
+                        selected => {
+                            root.match-black-changed(self.current-index);
+                        }
+                    }
+                }
+                if root.mode == 1 && !root.board-flipped: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.color-labels[1];
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        min-width: 70px;
+                        model: root.engines;
+                        current-index <=> root.match-black-index;
+                        selected => {
+                            root.match-black-changed(self.current-index);
+                        }
+                    }
+                }
+                if root.mode == 1 && !root.board-flipped: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.color-labels[0];
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        min-width: 70px;
+                        model: root.engines;
+                        current-index <=> root.match-white-index;
+                        selected => {
+                            root.match-white-changed(self.current-index);
+                        }
+                    }
+                }
                 if root.mode != 3: HorizontalLayout {
                     spacing: 8px;
                     Text {
@@ -1269,70 +1333,6 @@ export component AppWindow inherits Window {
                             wrap: word-wrap;
                             font-weight: 600;
                             font-size: 16px;
-                        }
-                        if root.board-flipped: HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: root.color-labels[0];
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                min-width: 70px;
-                                model: root.engines;
-                                current-index <=> root.match-white-index;
-                                selected => {
-                                    root.match-white-changed(self.current-index);
-                                }
-                            }
-                        }
-                        if root.board-flipped: HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: root.color-labels[1];
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                min-width: 70px;
-                                model: root.engines;
-                                current-index <=> root.match-black-index;
-                                selected => {
-                                    root.match-black-changed(self.current-index);
-                                }
-                            }
-                        }
-                        if !root.board-flipped: HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: root.color-labels[1];
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                min-width: 70px;
-                                model: root.engines;
-                                current-index <=> root.match-black-index;
-                                selected => {
-                                    root.match-black-changed(self.current-index);
-                                }
-                            }
-                        }
-                        if !root.board-flipped: HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: root.color-labels[0];
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                min-width: 70px;
-                                model: root.engines;
-                                current-index <=> root.match-white-index;
-                                selected => {
-                                    root.match-white-changed(self.current-index);
-                                }
-                            }
                         }
                         HorizontalLayout {
                             spacing: 8px;

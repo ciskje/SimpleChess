@@ -7,6 +7,14 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint Engine-vs-engine selectors move to the pinned header
+  (owner request): switching to EngineMatch now shows the
+  Black/White engine combos (in board order, flip-aware) right
+  under the Analysis engine row, above the Budget Depth/Time
+  controls that drive the runner — the duplicated combos
+  buried in the scroll panel are removed. Verified: alt-target
+  screenshot in EngineMatch showing both selectors + Budget
+  in the pinned header.
 - Slint yellow turn rectangle is now exactly board-wide
   (owner request): the side-label rectangle is fixed at
   512px aligned over the board (the spinner slot sits outside
