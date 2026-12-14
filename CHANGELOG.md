@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint Difficulty selector visible in Against Engine (owner
+  report): a Difficulty combo in the pinned panel header under
+  the Analysis-engine selector (VsEngine only), synced with the
+  Game menu submenu through the shared level state — like the
+  tournament budget controls, selectable without opening menus.
+  Verified: alt-target test-instance screenshot shows `Medium`
+  (level 3 from settings) in VsEngine mode.
 - Same engine selectable on both sides in CPU vs CPU (owner
   request): the same-vs-same refusal, settings/game-load repair
   and console validation are gone in both UIs (the error-dialog

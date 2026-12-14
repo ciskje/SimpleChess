@@ -2726,6 +2726,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
 
     ui.set_mode(mode_index(state.mode));
     ui.set_level(state.settings.level as i32);
+    ui.set_level_combo_index(state.settings.level as i32 - 1);
     ui.set_player_color(if state.player_color == PieceColor::White { 0 } else { 1 });
     ui.set_opponent_index(engine_index(&state.settings.opponent_engine));
     ui.set_analysis_index(engine_index(&state.settings.analysis_engine));

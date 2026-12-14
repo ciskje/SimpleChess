@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: level not selectable in Against Engine like in a
+      tournament (owner report) — visible Difficulty combo in the
+      pinned panel header (VsEngine only), synced with the Game
+      menu submenu via the shared level state — done: Verified:
+      alt-target test-instance screenshot shows the Difficulty
+      combo under Analysis engine reading `Medium` (level 3 from
+      settings) in VsEngine mode (2026-12-12). Applies from the
+      next launch
 - [x] `ui`: allow the same engine on both sides in CPU vs CPU
       (owner request) — remove the same-engine refusal/repair in
       settings load, game load, Start and console validation in

@@ -130,6 +130,7 @@ export component AppWindow inherits Window {
     in property <[string]> themes;
     in-out property <int> mode: 0;
     in-out property <int> level: 3;
+    in-out property <int> level-combo-index: 2;
     in-out property <int> player-color: 0;
     in-out property <int> opponent-index: 0;
     in-out property <int> analysis-index: 0;
@@ -911,6 +912,22 @@ export component AppWindow inherits Window {
                         current-index <=> root.analysis-index;
                         selected => {
                             root.analysis-changed(self.current-index);
+                        }
+                    }
+                }
+                if root.mode == 0: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.difficulty-label;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        min-width: 70px;
+                        model: root.level-labels;
+                        current-index <=> root.level-combo-index;
+                        selected => {
+                            root.level-changed(self.current-index + 1);
                         }
                     }
                 }
