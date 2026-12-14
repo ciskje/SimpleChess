@@ -185,14 +185,14 @@ struct UiState {
     last_bounds_check: Option<Instant>,
     images: HashMap<(Color, Role), slint::Image>,
     match_games: u32,
-    match_depth: u32,
-    match_time_ms: u64,
     match_delay_ms: u64,
+    /// The one header budget (Depth/Time presets): shown in every
+    /// mode except TwoPlayers and used by the VsEngine opponent,
+    /// the match runner and the Hint.
     opp_budget_time: bool,
     opp_depth: u32,
     opp_time_ms: u64,
     opp_budget_sig: RefCell<String>,
-    match_budget_time: bool,
     match_records: Vec<GameRecord>,
     match_running: bool,
     match_paused: bool,
@@ -404,14 +404,11 @@ impl UiState {
             last_bounds_check: None,
             images: load_piece_images(),
             match_games: 2,
-            match_depth: 2,
-            match_time_ms: 1000,
             match_delay_ms: 0,
             opp_budget_time: false,
             opp_depth: 2,
             opp_time_ms: 1000,
             opp_budget_sig: RefCell::new(String::new()),
-            match_budget_time: false,
             match_records: Vec::new(),
             match_running: false,
             match_paused: false,
@@ -737,6 +734,27 @@ impl UiState {
         });
     }
 
+    /// The one header budget as a runner budget: single source
+    /// for the VsEngine opponent, the match runner and the Hint.
+    fn budget(&self) -> MatchBudget {
+        if self.opp_budget_time {
+            MatchBudget::FixedTimeMs(self.opp_time_ms)
+        } else {
+            MatchBudget::FixedDepth(self.opp_depth)
+        }
+    }
+
+    /// Hint search budget: the header budget everywhere the
+    /// budget is shown; TwoPlayers (no budget UI) keeps the
+    /// fixed depth-4 suggestion.
+    fn hint_params(&self) -> (u32, u64) {
+        if self.mode == Mode::TwoPlayers {
+            (4, 1500)
+        } else {
+            self.budget().search_params()
+        }
+    }
+
     fn start_analysis(&mut self, hint: bool) {
         let engine_id = static_id(&self.settings.analysis_engine.clone());
         if self.mode == Mode::Analysis && !hint {
@@ -751,9 +769,11 @@ impl UiState {
                 64,
                 3_600_000,
             );
+        } else if hint {
+            let (depth, time_ms) = self.hint_params();
+            self.start_search(JobKind::Analysis { hint }, engine_id, SearchPurpose::Analysis, 3, depth, time_ms);
         } else {
-            let time_ms = if hint { 1500 } else { 1200 };
-            self.start_search(JobKind::Analysis { hint }, engine_id, SearchPurpose::Analysis, 3, 4, time_ms);
+            self.start_search(JobKind::Analysis { hint }, engine_id, SearchPurpose::Analysis, 3, 4, 1200);
         }
     }
 
@@ -761,11 +781,7 @@ impl UiState {
         let engine_id = static_id(&self.settings.opponent_engine.clone());
         // Direct budget like a tournament (Depth/Time chosen in the
         // panel): best-move policy, depth/time from the budget.
-        let budget = if self.opp_budget_time {
-            MatchBudget::FixedTimeMs(self.opp_time_ms)
-        } else {
-            MatchBudget::FixedDepth(self.opp_depth)
-        };
+        let budget = self.budget();
         let (depth, time_ms) = budget.search_params();
         if merged_analysis {
             self.start_search(
@@ -1497,11 +1513,7 @@ impl UiState {
 
     fn current_pgn(&self) -> String {
         if self.mode == Mode::EngineMatch && !self.match_records.is_empty() {
-            let label = if self.match_budget_time {
-                MatchBudget::FixedTimeMs(self.match_time_ms).label()
-            } else {
-                MatchBudget::FixedDepth(self.match_depth).label()
-            };
+            let label = self.budget().label();
             return match_mod::match_pgn(&self.match_records, &label, self.match_seed);
         }
         let mut out = String::new();
@@ -2392,11 +2404,7 @@ impl UiState {
         self.engine_status.clear();
         self.eval_trace.clear();
         self.reset_board();
-        let budget = if self.match_budget_time {
-            MatchBudget::FixedTimeMs(self.match_time_ms)
-        } else {
-            MatchBudget::FixedDepth(self.match_depth)
-        };
+        let budget = self.budget();
         let seed = seed_now(77).max(1);
         self.match_seed = seed;
         self.match_white_id = static_id(&self.settings.match_white.clone());
@@ -2479,7 +2487,7 @@ impl UiState {
                 self.human_eval.clear();
                 self.match_candidates.clear();
                 self.book_active = false;
-                self.thinking_max_depth = if self.match_budget_time { 0 } else { self.match_depth };
+                self.thinking_max_depth = if self.opp_budget_time { 0 } else { self.opp_depth };
                 self.thinking_started = Some(Instant::now());
                 self.refresh_hanging();
             }
@@ -3134,8 +3142,6 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             .position(|g| *g == state.match_games)
             .unwrap_or(0) as i32,
     );
-    ui.set_match_budget_kind_index(if state.match_budget_time { 1 } else { 0 });
-    ui.set_match_budget_value_index(budget_value_index(state));
 
     // Side-panel sections (egui disposition): pinned score above,
     // scrollable opening/material/coach/thinking/history/match/
@@ -3465,20 +3471,6 @@ fn theme_index(setting: &str) -> i32 {
     }
 }
 
-fn budget_value_index(state: &UiState) -> i32 {
-    if state.match_budget_time {
-        MATCH_TIME_PRESETS_MS
-            .iter()
-            .position(|v| *v == state.match_time_ms)
-            .unwrap_or(0) as i32
-    } else {
-        MATCH_DEPTH_PRESETS
-            .iter()
-            .position(|v| *v == state.match_depth)
-            .unwrap_or(0) as i32
-    }
-}
-
 fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_new_game_label(state.tr("app.new_game", &[]).into());
     ui.set_undo_label(state.tr("app.undo", &[]).into());
@@ -3538,10 +3530,6 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
             .map(|g| slint::SharedString::from(g.to_string()))
             .collect::<Vec<_>>(),
     )));
-    ui.set_match_budget_kind_options(slint::ModelRc::new(slint::VecModel::from(vec![
-        slint::SharedString::from(state.tr("app.budget_depth", &[])),
-        slint::SharedString::from(state.tr("app.budget_time", &[])),
-    ])));
     ui.set_file_menu_label(state.tr("menu.file", &[]).into());
     ui.set_game_menu_label(state.tr("menu.game", &[]).into());
     ui.set_view_menu_label(state.tr("menu.view", &[]).into());
@@ -3579,7 +3567,6 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_tip_history_forward(state.tr("tip.history_forward", &[]).into());
     ui.set_tip_opening_end(state.tr("tip.opening_end", &[]).into());
     ui.set_tip_random_opening(state.tr("tip.random_opening", &[]).into());
-    refresh_budget_values(ui, state);
 }
 
 fn refresh_opp_budget_values(ui: &AppWindow, state: &UiState) {
@@ -3595,21 +3582,6 @@ fn refresh_opp_budget_values(ui: &AppWindow, state: &UiState) {
             .collect()
     };
     ui.set_opp_budget_value_options(slint::ModelRc::new(slint::VecModel::from(opts)));
-}
-
-fn refresh_budget_values(ui: &AppWindow, state: &UiState) {
-    let opts: Vec<slint::SharedString> = if state.match_budget_time {
-        MATCH_TIME_PRESETS_MS
-            .iter()
-            .map(|v| slint::SharedString::from(format!("{v} ms")))
-            .collect()
-    } else {
-        MATCH_DEPTH_PRESETS
-            .iter()
-            .map(|v| slint::SharedString::from(v.to_string()))
-            .collect()
-    };
-    ui.set_match_budget_value_options(slint::ModelRc::new(slint::VecModel::from(opts)));
 }
 
 fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
@@ -3968,27 +3940,6 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     ui.on_match_games_changed(move |idx| {
         let mut s = st.borrow_mut();
         s.match_games = MATCH_GAME_PRESETS.get(idx.max(0) as usize).copied().unwrap_or(2);
-    });
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    ui.on_match_budget_kind_changed(move |idx| {
-        if let Some(ui) = ui_weak.upgrade() {
-            let mut s = st.borrow_mut();
-            s.match_budget_time = idx == 1;
-            drop(s);
-            refresh_budget_values(&ui, &st.borrow());
-            refresh(&ui, &st.borrow());
-        }
-    });
-    let st = state.clone();
-    ui.on_match_budget_value_changed(move |idx| {
-        let mut s = st.borrow_mut();
-        let i = idx.max(0) as usize;
-        if s.match_budget_time {
-            s.match_time_ms = MATCH_TIME_PRESETS_MS.get(i).copied().unwrap_or(1000);
-        } else {
-            s.match_depth = MATCH_DEPTH_PRESETS.get(i).copied().unwrap_or(2);
-        }
     });
 
     // Menu actions (AGENTS.md §Menus parity with the egui bar).
@@ -4519,5 +4470,31 @@ mod tests {
         // Spinner angle always lands in [0, 360).
         let a = st.spinner_angle();
         assert!((0.0..360.0).contains(&a), "angle {a} in range");
+    }
+
+    #[test]
+    fn hint_uses_the_header_budget_except_in_two_players() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.player_color = PieceColor::White;
+        st.board = AppBoard::startpos();
+        // Depth budget: the Hint searches exactly that depth
+        // (10s ceiling from the runner mapping).
+        st.opp_budget_time = false;
+        st.opp_depth = 8;
+        for mode in [Mode::VsEngine, Mode::Analysis, Mode::EngineMatch] {
+            st.mode = mode;
+            assert_eq!(st.hint_params(), (8, 10_000), "budget depth in {mode:?}");
+            assert_eq!(st.budget(), MatchBudget::FixedDepth(8));
+        }
+        // Time budget: depth cap 64 with the chosen deadline.
+        st.opp_budget_time = true;
+        st.opp_time_ms = 2000;
+        st.mode = Mode::Analysis;
+        assert_eq!(st.hint_params(), (64, 2000));
+        // TwoPlayers has no budget UI: fixed suggestion budget.
+        st.mode = Mode::TwoPlayers;
+        assert_eq!(st.hint_params(), (4, 1500));
     }
 }

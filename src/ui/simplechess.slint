@@ -156,13 +156,9 @@ export component AppWindow inherits Window {
     in-out property <int> language-index: 0;
     in-out property <int> theme-index: 0;
     in property <[string]> match-games-options;
-    in property <[string]> match-budget-kind-options;
-    in property <[string]> match-budget-value-options;
     in-out property <int> match-white-index: 0;
     in-out property <int> match-black-index: 1;
     in-out property <int> match-games-index: 0;
-    in-out property <int> match-budget-kind-index: 0;
-    in-out property <int> match-budget-value-index: 0;
     in property <string> match-play-label;
     in property <string> match-pause-label;
     in property <string> match-stop-label;
@@ -224,8 +220,6 @@ export component AppWindow inherits Window {
     callback match-white-changed(int);
     callback match-black-changed(int);
     callback match-games-changed(int);
-    callback match-budget-kind-changed(int);
-    callback match-budget-value-changed(int);
     callback focus-fen();
     callback menu-new-game-as(int);
     callback menu-open-game-files();
@@ -1017,7 +1011,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.mode == 0: HorizontalLayout {
+                if root.mode != 3: HorizontalLayout {
                     spacing: 8px;
                     Text {
                         text: root.budget-label;
@@ -1353,31 +1347,6 @@ export component AppWindow inherits Window {
                                 current-index <=> root.match-games-index;
                                 selected => {
                                     root.match-games-changed(self.current-index);
-                                }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: root.budget-label;
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                min-width: 60px;
-                                model: root.match-budget-kind-options;
-                                current-index <=> root.match-budget-kind-index;
-                                selected => {
-                                    root.match-budget-kind-changed(self.current-index);
-                                }
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                min-width: 60px;
-                                model: root.match-budget-value-options;
-                                current-index <=> root.match-budget-value-index;
-                                selected => {
-                                    root.match-budget-value-changed(self.current-index);
                                 }
                             }
                         }

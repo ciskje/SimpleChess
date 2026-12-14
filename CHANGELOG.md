@@ -7,6 +7,18 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint has one budget everywhere except Two players (owner
+  request): the pinned-header Depth/Time budget now appears in
+  VsEngine, EngineMatch and Analysis, and a single `budget()`
+  source drives the VsEngine opponent, the match runner
+  (the separate match-panel budget controls are removed) and
+  the Hint (previously fixed depth 4 / 1.5 s; TwoPlayers keeps
+  that fixed hint since it shows no budget). The Analysis-mode
+  automatic analysis stays infinite as the owner decided.
+  Verified: new `hint_uses_the_header_budget_...` unit test +
+  alt-target screenshots (Budget in Analysis/EngineMatch
+  headers, absent in Two players; live Hint max_depth equals
+  the panel budget; automatic analysis still max_depth 64).
 - Slint board side labels show whose turn it is (owner
   request): a yellow rectangle frames the label of the side to
   move on the displayed board, and a small spinning yellow

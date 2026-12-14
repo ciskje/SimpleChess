@@ -12,6 +12,21 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: one budget shown and used in every mode except Two
+      players (owner request 2026-12-14) — pinned-header
+      Depth/Time budget appears in VsEngine, EngineMatch and
+      Analysis; drives the VsEngine opponent, the match runner
+      (replacing the separate match-panel budget) and the Hint
+      in VsEngine/Analysis; Analysis automatic analysis stays
+      infinite (owner decision), TwoPlayers keeps the fixed hint
+      — done: Verified: new
+      `hint_uses_the_header_budget_except_in_two_players` unit
+      test + suite green (180 passed, alt target dir);
+      test-instance screenshots show Budget Depth/2 in Analysis
+      and EngineMatch headers and none in Two players; live
+      Hint in VsEngine searched to max_depth 2 (the panel
+      budget, not the old fixed 4); automatic Analysis still
+      pending at max_depth 64 (2026-12-14). Applies next launch
 - [x] `ui`: yellow turn highlight + CPU spinner (owner request)
       — yellow rectangle around the board-side label of the
       side to move; spinning circle next to it while that side
