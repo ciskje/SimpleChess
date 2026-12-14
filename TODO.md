@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: yellow turn rectangle as wide as the board (owner
+      request 2026-12-14) — label-row rectangle was 486px
+      (column width minus spacer/spinner slot); fix at 512px
+      aligned over the board, spinner slot outside it — done:
+      Verified: suite green (180 passed, alt target dir);
+      test-instance screenshot + pixel measurement: the yellow
+      border spans exactly 512px (x 54-565), flush with both
+      board edges (2026-12-14). Applies from the next launch
 - [x] `ui`: one budget shown and used in every mode except Two
       players (owner request 2026-12-14) — pinned-header
       Depth/Time budget appears in VsEngine, EngineMatch and

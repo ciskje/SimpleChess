@@ -7,6 +7,12 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint yellow turn rectangle is now exactly board-wide
+  (owner request): the side-label rectangle is fixed at
+  512px aligned over the board (the spinner slot sits outside
+  it), instead of stretching to the label row minus the slot.
+  Verified: alt-target screenshot + pixel measurement of the
+  yellow border (512px, flush with both board edges).
 - Slint has one budget everywhere except Two players (owner
   request): the pinned-header Depth/Time budget now appears in
   VsEngine, EngineMatch and Analysis, and a single `budget()`
