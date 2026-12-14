@@ -7,6 +7,10 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint thinking panel now shows node counts measured in
+  K/M instead of the raw number (owner request), reusing egui's
+  shared `format_nodes` (999 → 12.3k → 2.5M). Verified: alt-
+  target tests + screenshot showing `Nodes: 1.6k`.
 - Slint main command buttons gained symbols and colors (owner
   request): New game keeps the egui accent-green fill with a
   white + glyph, Undo draws a blue curved-arrow glyph (Path,

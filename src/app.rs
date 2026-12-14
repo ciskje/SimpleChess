@@ -3266,7 +3266,7 @@ fn piece_l10n_key(kind: PieceKind) -> &'static str {
 }
 
 /// Compact node count for the thinking panel: 999, 12.3k, 2.5M.
-fn format_nodes(n: u64) -> String {
+pub(crate) fn format_nodes(n: u64) -> String {
     if n < 1_000 {
         n.to_string()
     } else if n < 1_000_000 {

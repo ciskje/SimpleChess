@@ -2998,7 +2998,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         thinking.push_str(&format!(
             "{}: {} · {}: {:.1}s\n",
             state.tr("app.nodes", &[]),
-            state.thinking_nodes,
+            crate::app::format_nodes(state.thinking_nodes),
             state.tr("app.elapsed", &[]),
             elapsed
         ));

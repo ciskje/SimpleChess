@@ -12,6 +12,12 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: node count shown measured in K/M, not raw (owner
+      request) — Slint thinking line uses the shared egui
+      `format_nodes` (999 → 12.3k → 2.5M) — done: Verified:
+      alt-target test-instance screenshot shows `Nodes: 1.6k` in
+      the thinking section (2026-12-12). Applies from the next
+      launch
 - [x] `ui`: symbols and colors on the main command buttons (owner
       request) — New/Undo/Flip/Hint get colored glyphs like the
       transport buttons (custom buttons, glyph + label) — done:
