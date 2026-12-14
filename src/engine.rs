@@ -271,10 +271,38 @@ pub fn validate_ranked(board: &Board, ranked: &[Candidate]) -> Result<(), (Strin
     Ok(())
 }
 
+/// Number of leading candidates tied at the best score (the rank-1
+/// score; scores are White-perspective, the ranking itself is already
+/// best-first for the side to move, so the tied set is a prefix).
+pub fn equal_best_count(ranked: &[Candidate]) -> usize {
+    match ranked.first() {
+        None => 0,
+        Some(best) => ranked
+            .iter()
+            .take_while(|c| c.score.white_value() == best.score.white_value())
+            .count(),
+    }
+}
+
 /// Shared move-selection policy (§5.7): returns an index into `ranked`.
+///
+/// Match play (PLAN §6.6) breaks exact score ties by the per-ply match
+/// seed instead of always taking rank 1: deterministic engines would
+/// otherwise replay the identical move whenever a position recurs and
+/// end most depth-budget games in repetition draws. The pick stays
+/// reproducible per seed (the match PGN records it). A unique best
+/// score always wins, and every other purpose is unchanged.
 pub fn choose_candidate(ranked: &[Candidate], purpose: &SearchPurpose, seed: u64) -> usize {
     let level = match purpose {
         SearchPurpose::Opponent { level } => *level,
+        SearchPurpose::Match => {
+            let pool = equal_best_count(ranked);
+            if pool <= 1 {
+                return 0;
+            }
+            let mut rng = XorShift64Star::new(seed);
+            return (rng.next_u64() % pool as u64) as usize;
+        }
         _ => return 0,
     };
     let n = ranked.len();
@@ -1036,6 +1064,44 @@ mod tests {
             .map(|s| choose_candidate(&ranked, &SearchPurpose::Opponent { level: 3 }, s))
             .collect();
         assert!(l3.iter().all(|i| *i < 3));
+    }
+
+    #[test]
+    fn choose_candidate_match_breaks_ties_by_seed() {
+        let ranked: Vec<Candidate> = (0..6i32)
+            .map(|i| Candidate {
+                rank: (i + 1) as u32,
+                score: Score::Cp(if i < 3 { 50 } else { 50 - 10 * (i - 2) }),
+                depth: 3,
+                move_uci: format!("m{i}"),
+                pv: vec![format!("m{i}")],
+            })
+            .collect();
+        assert_eq!(equal_best_count(&ranked), 3);
+        let picks: std::collections::HashSet<usize> = (0..40u64)
+            .map(|s| choose_candidate(&ranked, &SearchPurpose::Match, s))
+            .collect();
+        assert!(
+            picks.iter().all(|i| *i < 3),
+            "match pick must stay in the equal-best pool: {picks:?}"
+        );
+        assert!(picks.len() > 1, "match tie-break must vary by seed");
+        // Same seed, same pick (matches stay reproducible per seed).
+        assert_eq!(
+            choose_candidate(&ranked, &SearchPurpose::Match, 42),
+            choose_candidate(&ranked, &SearchPurpose::Match, 42)
+        );
+        // A unique best score cannot be moved by the seed.
+        let unique: Vec<Candidate> = (0..4i32)
+            .map(|i| Candidate {
+                rank: (i + 1) as u32,
+                score: Score::Cp(100 - 10 * i),
+                depth: 3,
+                move_uci: format!("m{i}"),
+                pv: vec![format!("m{i}")],
+            })
+            .collect();
+        assert!((0..40u64).all(|s| choose_candidate(&unique, &SearchPurpose::Match, s) == 0));
     }
 
     #[test]

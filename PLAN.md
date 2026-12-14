@@ -1155,7 +1155,19 @@ searching phase (mover or evaluator), and the thinking elapsed resets whenever t
 engine changes (mover search vs evaluation search within a ply, so each
 phase shows its own time against the per-move budget), and the White/Black pair selectors follow the board
 orientation like the color labels. The evaluation engine is selectable
-in the pinned panel selector (and the Analysis engine menus).
+in the pinned panel selector (and the Analysis engine menus). Move
+selection inside matches is a policy layered over the ranked
+candidates (no engine-trait change): the played move is rank 1,
+except that among candidates whose score exactly equals the best
+score the choice is made by the per-ply match seed (the seed is
+recorded in the PGN, so a match stays reproducible per seed), and
+the runner then prefers an equal-best move to a position not yet
+seen in the game — keeping a repetition-completing move only when
+the mover is losing and the move would be the third occurrence
+(the draw is the point). Without this, deterministic engines replay
+the identical move whenever a position recurs (the search request
+carries no game history) and most depth-budget games end in
+repetition draws.
 Types:
 
 ```rust

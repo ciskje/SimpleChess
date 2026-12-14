@@ -12,6 +12,26 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `match`: seeded equal-best tie-break + anti-repetition in
+      the match move policy (owner request 2026-12-14) — engines
+      are deterministic functions of the current FEN only (the
+      request carries no game history), match play always took
+      rank 1, and the runner counted repetitions only to end the
+      game, so recurring positions replayed the identical move
+      until the third occurrence drew. Fix at the policy layer
+      only (PLAN §6.6 intent updated first; no trait change):
+      `choose_candidate` picks among exact-equal-best candidates
+      by the per-ply match seed, and the runner prefers an
+      equal-best move to a not-yet-seen position (keeping a
+      threefold-completing move only for a losing mover) —
+      done: Verified: new `choose_candidate_match_breaks_ties_by_seed`
+      + `avoid_repetition_prefers_new_position_among_equal_best`
+      tests, suite green (195 passed, alt target, 0 warnings),
+      `--selfcheck` PASS, gate OK; repro `--match ember ember
+      --games 2 --depth 2` before → 2 repetition draws (84/59
+      plies), after → 1-0 checkmate (87 plies) + repetition draw
+      (134 plies, perpetual-check cycle), identical on rerun
+      (seed-reproducible) (2026-12-14). Applies from next launch
 - [x] `ui`: bottom-row charts share the window width equally and
       align, titles tight to the charts (owner request/report
       2026-12-14) — Score and Evaluation columns now take

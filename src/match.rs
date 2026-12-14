@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use crate::board::{Board, Color};
 use crate::engine::{
-    choose_candidate, Candidate, EngineId, Score, SearchContext, SearchPurpose, SearchRequest,
-    XorShift64Star,
+    choose_candidate, equal_best_count, Candidate, EngineId, Score, SearchContext,
+    SearchPurpose, SearchRequest, XorShift64Star,
 };
 use crate::engines;
 
@@ -229,6 +229,50 @@ fn ensure(map: &mut BTreeMap<EngineId, Standing>, id: EngineId) -> &mut Standing
 /// (the same position reached later always has larger counters).
 fn fen_key(fen: &str) -> String {
     fen.split_whitespace().take(4).collect::<Vec<_>>().join(" ")
+}
+
+/// Match move policy refinement (PLAN §6.6): if the seeded pick among
+/// the exact-equal-best candidates would revisit a position already
+/// seen in this game, prefer the first equal-best move to a new
+/// position. A move completing the threefold repetition is kept only
+/// for a losing mover, where the draw is the point. All other cases
+/// keep the seeded pick untouched.
+fn avoid_repetition(
+    board: &Board,
+    ranked: &[Candidate],
+    idx: usize,
+    counts: &HashMap<String, u32>,
+) -> usize {
+    let pool = equal_best_count(ranked);
+    if pool <= 1 || idx >= pool {
+        return idx;
+    }
+    let count_after = |uci: &str| -> u32 {
+        let mut probe = board.clone();
+        match probe.play_uci(uci) {
+            Ok(()) => counts.get(&fen_key(&probe.to_fen())).copied().unwrap_or(0) + 1,
+            Err(_) => u32::MAX,
+        }
+    };
+    let chosen = count_after(&ranked[idx].move_uci);
+    if chosen <= 1 {
+        return idx;
+    }
+    let best_white = ranked[0].score.white_value();
+    let mover_value = if board.turn() == Color::White {
+        best_white
+    } else {
+        -best_white
+    };
+    if chosen >= 3 && mover_value < 0 {
+        return idx;
+    }
+    for (i, cand) in ranked[..pool].iter().enumerate() {
+        if i != idx && count_after(&cand.move_uci) <= 1 {
+            return i;
+        }
+    }
+    idx
 }
 
 /// Standings sorted by points, then wins, then engine id.
@@ -583,6 +627,7 @@ where
                 break None;
             }
             let idx = choose_candidate(&out.ranked, &sreq.purpose, sreq.seed);
+            let idx = avoid_repetition(&board, &out.ranked, idx, &position_counts);
             let Some(chosen) = out.ranked.get(idx) else {
                 // No legal moves: adjudication at loop top will close it.
                 continue;
@@ -872,6 +917,38 @@ mod tests {
             adjudicate(&start, &[fen], 200, 200),
             Some(("1/2-1/2", EndReason::MaxPlies))
         );
+    }
+
+    #[test]
+    fn avoid_repetition_prefers_new_position_among_equal_best() {
+        let cand = |rank: u32, uci: &str, cp: i32| Candidate {
+            rank,
+            score: Score::Cp(cp),
+            depth: 2,
+            move_uci: uci.to_string(),
+            pv: vec![uci.to_string()],
+        };
+        let board = Board::startpos();
+        let ranked = vec![cand(1, "e2e4", 20), cand(2, "d2d4", 20), cand(3, "g1f3", 0)];
+        let mut after_e4 = board.clone();
+        after_e4.play_uci("e2e4").expect("legal");
+        let e4_key = fen_key(&after_e4.to_fen());
+        // The seeded pick revisits a seen position: the equal-best move
+        // to a new position wins instead.
+        let mut counts = HashMap::new();
+        counts.insert(e4_key.clone(), 1u32);
+        assert_eq!(avoid_repetition(&board, &ranked, 0, &counts), 1);
+        // Completing the threefold keeps the draw only when losing.
+        counts.insert(e4_key.clone(), 2u32);
+        let losing = vec![cand(1, "e2e4", -80), cand(2, "d2d4", -80)];
+        assert_eq!(avoid_repetition(&board, &losing, 0, &counts), 0);
+        let winning = vec![cand(1, "e2e4", 80), cand(2, "d2d4", 80)];
+        assert_eq!(avoid_repetition(&board, &winning, 0, &counts), 1);
+        // No repetition involved: the seeded pick is untouched.
+        assert_eq!(avoid_repetition(&board, &ranked, 0, &HashMap::new()), 0);
+        // A unique best score is never overridden.
+        let unique = vec![cand(1, "e2e4", 20), cand(2, "d2d4", 0)];
+        assert_eq!(avoid_repetition(&board, &unique, 0, &counts), 0);
     }
 
     #[test]

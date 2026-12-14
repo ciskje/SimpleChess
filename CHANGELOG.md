@@ -7,6 +7,23 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.11.0.0 in development
 
+- Match move policy breaks score ties by seed and avoids
+  repetitions (owner request): engines are deterministic per
+  position (searches carry no game history) and matches always
+  played rank 1, so any recurring position replayed the
+  identical move until the third occurrence drew the game — in
+  the repro match both games ended that way. Now (policy layer
+  only, PLAN §6.6): among exact-equal-best candidates the move
+  is picked by the per-ply match seed (recorded in the PGN, so
+  matches stay reproducible per seed), and the runner prefers
+  an equal-best move to a position not yet seen in the game,
+  keeping a threefold-completing move only for a losing mover.
+  Verified: new tie-break + anti-repetition unit tests, suite
+  green (195 passed, alt target, 0 warnings), `--selfcheck`
+  PASS, gate OK; `--match ember ember --games 2 --depth 2`
+  before → two repetition draws (84/59 plies), after → a
+  checkmate win (87 plies) and a 134-ply perpetual-check
+  repetition, identical on rerun.
 - Slint bottom-row charts split the window width equally
   (owner request), aligned and tight to their titles (owner
   report): Score and Evaluation now take one half of the row
