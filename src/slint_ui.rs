@@ -1019,6 +1019,64 @@ impl UiState {
         match_mod::opening_end_ply(&self.history)
     }
 
+    /// Book lines consistent with the current history that still
+    /// have moves to play (startpos games only).
+    fn consistent_book_lines(&self) -> Vec<&'static [&'static str]> {
+        if self.game_start_fen != AppBoard::startpos().to_fen() {
+            return Vec::new();
+        }
+        match_mod::OPENING_BOOK
+            .iter()
+            .copied()
+            .filter(|line| {
+                line.len() > self.history.len()
+                    && line
+                        .iter()
+                        .zip(self.history.iter())
+                        .all(|(b, h)| b == h)
+            })
+            .collect()
+    }
+
+    /// Advance the live game along a randomly chosen book line
+    /// consistent with the current history, to the end of the
+    /// opening; normal play (opponent/analysis) resumes after.
+    fn play_random_opening(&mut self) {
+        if self.view_ply.is_some() || self.mode == Mode::EngineMatch || self.is_game_over() {
+            return;
+        }
+        let candidates = self.consistent_book_lines();
+        if candidates.is_empty() {
+            return;
+        }
+        let line = candidates[(seed_now(0xA17) as usize) % candidates.len()];
+        let start = self.history.len();
+        self.cancel_searches();
+        self.candidates.clear();
+        self.search_depth = 0;
+        self.hint_move = None;
+        self.coach_message = None;
+        for uci in &line[start..] {
+            let Some(m) = self
+                .board
+                .legal_moves()
+                .into_iter()
+                .find(|m| m.uci == *uci)
+            else {
+                break;
+            };
+            if !self.play_recorded(m, true) {
+                break;
+            }
+        }
+        log::add(&format!(
+            "random opening advanced to ply {} ({})",
+            self.history.len(),
+            self.history.join(" ")
+        ));
+        self.after_position_change();
+    }
+
     fn history_opening_end(&mut self) {
         if self.view_ply.is_some() {
             let end = self.opening_end();
@@ -3234,6 +3292,12 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             .view_ply
             .map_or(false, |n| n < state.opening_end()),
     );
+    ui.set_random_opening_enabled(
+        state.view_ply.is_none()
+            && state.mode != Mode::EngineMatch
+            && !state.is_game_over()
+            && !state.consistent_book_lines().is_empty(),
+    );
     ui.set_board_flipped(state.settings.flipped);
     let engines_text = engines::all_engines()
         .iter()
@@ -4086,6 +4150,15 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         }
     });
 
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_random_opening(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().play_random_opening();
+            refresh(&ui, &st.borrow());
+        }
+    });
+
     let timer = slint::Timer::default();
     let ui_weak_poll = ui.as_weak();
     let st_poll = state.clone();
@@ -4223,5 +4296,27 @@ mod tests {
         st.set_mode(Mode::EngineMatch);
         assert!(st.match_paused, "switching back keeps the pause");
         assert!(!st.match_background_frozen());
+    }
+
+    #[test]
+    fn consistent_book_lines_follow_history_prefix() {
+        let mut st = UiState::new();
+        st.game_start_fen = AppBoard::startpos().to_fen();
+        st.history = vec!["e2e4".into()];
+        assert_eq!(st.consistent_book_lines().len(), 4);
+        st.history = vec![
+            "e2e4".into(),
+            "e7e5".into(),
+            "g1f3".into(),
+            "b8c6".into(),
+            "f1b5".into(),
+            "a7a6".into(),
+        ];
+        assert!(
+            st.consistent_book_lines().is_empty(),
+            "full line played: nothing remaining"
+        );
+        st.history = vec!["a2a3".into()];
+        assert!(st.consistent_book_lines().is_empty());
     }
 }

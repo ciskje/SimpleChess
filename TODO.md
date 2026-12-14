@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: random opening played by button (owner request) —
+      🎲 in the Moves header advances the live game along a
+      randomly chosen book line consistent with the current
+      history, through the end of the opening — done: Verified:
+      new `consistent_book_lines_follow_history_prefix` unit
+      test + full suite green (alt target dir); test-instance
+      screenshot shows the 🎲 button in the Moves header at
+      startpos (2026-12-12). Applies from the next launch
 - [x] `ui`: jump-to-end-of-opening button in history navigation
       (owner request) — ▶▶ in the Moves header sets the viewed
       ply to the last book ply of the current game — done:

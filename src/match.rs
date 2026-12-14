@@ -117,7 +117,7 @@ pub fn pair_colors(game_index: u32, a: EngineId, b: EngineId) -> (EngineId, Engi
 /// would otherwise replay the identical game every other game, because
 /// match play always takes the genuine best move and searches are
 /// seed-independent. Each game starts from a seeded book line instead.
-const OPENING_BOOK: &[&[&str]] = &[
+pub(crate) const OPENING_BOOK: &[&[&str]] = &[
     &["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"],
     &["e2e4", "c7c5", "g1f3", "d7d6", "d2d4", "c5d4", "f3d4", "g8f6"],
     &["d2d4", "g8f6", "c2c4", "e7e6", "b1c3", "d7d5"],

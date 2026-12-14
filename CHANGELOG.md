@@ -7,6 +7,12 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint random-opening button (owner request): 🎲 in the Moves
+  header advances the live game along a randomly chosen book
+  line consistent with the current history, through the end of
+  the opening (both sides, undoable ply by ply), then normal
+  play resumes. Verified: unit test for consistent-line
+  filtering + alt-target screenshot showing the 🎲 button.
 - Slint history navigation gains a jump-to-end-of-opening
   button (owner request): ▶▶ in the Moves header moves the
   viewed ply to the last book ply of the current game (longest

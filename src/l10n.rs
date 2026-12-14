@@ -322,6 +322,7 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "El motor no pudo continuar con esta posición. Restablece la posición inicial o abre el registro.",
         ],
         "app.history" => ["Moves", "Coups joués", "Mosse giocate", "Züge", "Jugadas"],
+        "app.random_opening" => ["Random opening", "Ouverture aléatoire", "Apertura casuale", "Zufällige Eröffnung", "Apertura aleatoria"],
         "app.thinking" => [
             "Engine thinking",
             "Réflexion du moteur",
@@ -743,6 +744,7 @@ pub const KEYS: &[&str] = &[
     "error.engine_failed",
     "error.engine_hint",
     "app.history",
+    "app.random_opening",
     "app.thinking",
     "app.nodes",
     "app.elapsed",
