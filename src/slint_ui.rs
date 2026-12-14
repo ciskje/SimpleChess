@@ -147,6 +147,9 @@ struct UiState {
     pending_promotion: Option<Vec<Move>>,
     last_move: Option<(AppSquare, AppSquare)>,
     hint_move: Option<String>,
+    view_ply: Option<usize>,
+    view_board: Option<AppBoard>,
+    view_last: Option<(AppSquare, AppSquare)>,
     candidates: Vec<Candidate>,
     match_candidates: Vec<Candidate>,
     match_eval: Option<Score>,
@@ -207,6 +210,24 @@ struct UiState {
 
 /// Display-order square index from board-overlay pixel coords
 /// (64 px cells on a 512 px board), `None` outside the board.
+/// Replay `history[..plies]` from `start_fen`: board + last move.
+fn board_after_ply(
+    start_fen: &str,
+    history: &[String],
+    plies: usize,
+) -> (AppBoard, Option<(AppSquare, AppSquare)>) {
+    let mut board = AppBoard::from_fen(start_fen).unwrap_or_else(|_| AppBoard::startpos());
+    let mut last = None;
+    for uci in history.iter().take(plies) {
+        let Some(m) = board.legal_moves().into_iter().find(|m| &m.uci == uci) else {
+            break;
+        };
+        last = Some((m.from, m.to));
+        let _ = board.play(&m);
+    }
+    (board, last)
+}
+
 fn square_idx_at(x: f32, y: f32) -> Option<i32> {
     if x < 0.0 || y < 0.0 || x >= 512.0 || y >= 512.0 {
         return None;
@@ -339,6 +360,9 @@ impl UiState {
             pending_promotion: None,
             last_move: None,
             hint_move: None,
+            view_ply: None,
+            view_board: None,
+            view_last: None,
             candidates: Vec::new(),
             match_candidates: Vec::new(),
             match_eval: None,
@@ -434,7 +458,7 @@ impl UiState {
     }
 
     fn can_user_move(&self) -> bool {
-        if self.is_game_over() || self.mode == Mode::EngineMatch {
+        if self.view_ply.is_some() || self.is_game_over() || self.mode == Mode::EngineMatch {
             return false;
         }
         match self.mode {
@@ -845,8 +869,57 @@ impl UiState {
         }
     }
 
+    fn display_board(&self) -> &AppBoard {
+        self.view_board.as_ref().unwrap_or(&self.board)
+    }
+
+    fn display_last_move(&self) -> Option<(AppSquare, AppSquare)> {
+        if self.view_ply.is_some() {
+            self.view_last
+        } else {
+            self.last_move
+        }
+    }
+
+    fn clear_view(&mut self) {
+        self.view_ply = None;
+        self.view_board = None;
+        self.view_last = None;
+    }
+
+    fn set_view_ply(&mut self, n: usize) {
+        if n >= self.history.len() {
+            self.clear_view();
+            return;
+        }
+        let (board, last) = board_after_ply(&self.game_start_fen, &self.history, n);
+        self.view_board = Some(board);
+        self.view_last = last;
+        self.view_ply = Some(n);
+        self.selected = None;
+        self.targets.clear();
+    }
+
+    fn history_back(&mut self) {
+        let len = self.history.len();
+        if len == 0 {
+            return;
+        }
+        let cur = self.view_ply.unwrap_or(len);
+        if cur > 0 {
+            self.set_view_ply(cur - 1);
+        }
+    }
+
+    fn history_forward(&mut self) {
+        if let Some(n) = self.view_ply {
+            self.set_view_ply(n + 1);
+        }
+    }
+
     fn reset_board(&mut self) {
         self.forfeited = None;
+        self.clear_view();
         self.coach_message = None;
         self.pending_coach = None;
         self.game_start_fen = AppBoard::startpos().to_fen();
@@ -902,6 +975,7 @@ impl UiState {
             return;
         }
         self.cancel_searches();
+        self.clear_view();
         let max_pops = if self.mode == Mode::VsEngine { 2 } else { 1 };
         for _ in 0..max_pops {
             let Some(fen) = self.fen_stack.pop() else { break };
@@ -967,6 +1041,7 @@ impl UiState {
                 self.hint_move = None;
                 self.pending_promotion = None;
                 self.engine_status.clear();
+                self.clear_view();
                 self.coach_message = None;
                 self.refresh_hanging();
                 log::add("loaded position from FEN");
@@ -1443,6 +1518,7 @@ impl UiState {
         self.pending_promotion = None;
         self.engine_status.clear();
         self.forfeited = None;
+        self.clear_view();
 
         let ids = engines::engine_ids();
         let valid_engine = |id: &str, fallback: &str| -> String {
@@ -1513,6 +1589,9 @@ impl UiState {
     /// played move. Gated by the Visual hints toggle.
     fn arrow_move(&self) -> Option<(AppSquare, AppSquare)> {
         if !self.settings.show_hints {
+            return None;
+        }
+        if self.view_ply.is_some() {
             return None;
         }
         if let Some(uci) = &self.hint_move {
@@ -2105,6 +2184,7 @@ impl UiState {
                 self.search_depth = 0;
                 self.match_eval = None;
                 self.eval_trace.clear();
+                self.clear_view();
                 self.match_candidates.clear();
                 self.book_active = false;
                 self.thinking_max_depth = if self.match_budget_time { 0 } else { self.match_depth };
@@ -2448,12 +2528,15 @@ fn square_bg(state: &UiState, sq: AppSquare) -> slint::Color {
     } else {
         slint::Color::from_rgb_u8(232, 216, 176)
     };
-    if let Some((f, t)) = state.last_move {
+    if let Some((f, t)) = state.display_last_move() {
         if sq == f || sq == t {
             c = blend(c, slint::Color::from_argb_u8(90, 255, 220, 80));
         }
     }
-    if state.settings.show_hints && state.hanging.iter().any(|h| h.square == sq) {
+    if state.view_ply.is_none()
+        && state.settings.show_hints
+        && state.hanging.iter().any(|h| h.square == sq)
+    {
         c = blend(c, slint::Color::from_argb_u8(120, 200, 40, 40));
     }
     let is_target = state
@@ -2529,14 +2612,14 @@ fn eval_commands(trace: &[i32], width: f32, height: f32) -> String {
 
 fn refresh(ui: &AppWindow, state: &UiState) {
     // Squares in display order (row 0 = top of the window).
+    let disp_board = state.display_board();
     let mut squares = Vec::with_capacity(64);
     for row in 0..8u8 {
         for col in 0..8u8 {
             let file = if state.settings.flipped { 7 - col } else { col };
             let rank = if state.settings.flipped { row } else { 7 - row };
             let sq = AppSquare::from_coords(file, rank);
-            let img = state
-                .board
+            let img = disp_board
                 .piece_at(sq)
                 .and_then(|(color, kind)| {
                     let scolor = match color {
@@ -2565,8 +2648,8 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     // changed: rebuilding it on every 50 ms poll would recreate the
     // square elements under the mouse and cancel TouchArea clicks.
     let sig = format!(
-        "{}|{}|{}|{}|{}",
-        state.board.to_fen(),
+        "{}|{}|{}|{}|{}|{}",
+        state.display_board().to_fen(),
         state.selected.map(|s| s.to_uci()).unwrap_or_default(),
         state
             .targets
@@ -2575,10 +2658,11 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             .collect::<Vec<_>>()
             .join(","),
         state
-            .last_move
+            .display_last_move()
             .map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci()))
             .unwrap_or_default(),
         state.settings.flipped,
+        state.view_ply.unwrap_or(usize::MAX),
     );
     {
         let mut cached = state.squares_sig.borrow_mut();
@@ -2588,7 +2672,14 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         }
     }
 
-    let status = if !state.engine_status.is_empty() && state.forfeited.is_none() {
+    let status = if let Some(n) = state.view_ply {
+        format!(
+            "{}: {}/{}",
+            state.tr("app.history", &[]),
+            n,
+            state.history.len()
+        )
+    } else if !state.engine_status.is_empty() && state.forfeited.is_none() {
         format!("{}  ({})", state.status_text(), state.engine_status)
     } else {
         state.status_text()
@@ -2970,6 +3061,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_play_enabled(!state.match_running || state.match_paused);
     ui.set_pause_enabled(state.match_running && !state.match_paused);
     ui.set_stop_enabled(state.match_running);
+    let cur_ply = state.view_ply.unwrap_or(state.history.len());
+    ui.set_back_enabled(cur_ply > 0);
+    ui.set_forward_enabled(state.view_ply.is_some());
     ui.set_board_flipped(state.settings.flipped);
     let engines_text = engines::all_engines()
         .iter()
@@ -3713,6 +3807,23 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         };
     });
 
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_history_back(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().history_back();
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_history_forward(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().history_forward();
+            refresh(&ui, &st.borrow());
+        }
+    });
+
     let timer = slint::Timer::default();
     let ui_weak_poll = ui.as_weak();
     let st_poll = state.clone();
@@ -3782,5 +3893,30 @@ mod tests {
         assert_eq!(square_idx_at(511.0, 511.0), Some(63));
         assert_eq!(square_idx_at(512.0, 0.0), None);
         assert_eq!(square_idx_at(-1.0, 5.0), None);
+    }
+
+    #[test]
+    fn board_after_ply_replays_history() {
+        let hist: Vec<String> = ["e2e4", "e7e5", "g1f3"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let (b0, l0) = board_after_ply(start, &hist, 0);
+        assert_eq!(b0.to_fen(), start);
+        assert!(l0.is_none());
+        let (b2, l2) = board_after_ply(start, &hist, 2);
+        assert_eq!(
+            b2.to_fen(),
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        );
+        assert_eq!(l2.unwrap().1.to_uci(), "e5");
+        let (b3, _) = board_after_ply(start, &hist, 3);
+        assert_eq!(
+            b3.piece_at(AppSquare::from_coords(5, 2))
+                .map(|(c, _)| format!("{c:?}"))
+                .as_deref(),
+            Some("White")
+        );
     }
 }

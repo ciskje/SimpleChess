@@ -53,6 +53,15 @@ version + `Verified:` evidence and are deleted at each release
       test-instance screenshot shows the trace starting on the
       zero line at the plot's left edge (2026-12-12). Applies from
       the next launch
+- [x] `ui`: Slint history back/forward arrows (owner request) —
+      ◀ ▶ in the Moves header step the board display through the
+      played moves (view-only; live input resumes at the latest
+      position), forward returns to live — done: Verified:
+      `cargo test --release` (alt target dir) 171 passed incl. new
+      `board_after_ply_replays_history` unit test; test-instance
+      screenshot shows ◀ ▶ in the Moves header with correct
+      enabled states while browsing (2026-12-12). Applies from
+      the next launch
 - [x] `ui`: budget type names simplified (owner request) — the
       Slint kind combo used missing l10n keys
       (`app.budget_depth`/`app.budget_time` showed raw key text);

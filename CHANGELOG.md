@@ -7,6 +7,14 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint history navigation arrows (owner request): ◀ ▶ in the
+  Moves header step the board display back/forward one ply
+  through the played moves (view-only replay from the game-start
+  FEN; input is locked while browsing, Undo/new game/load/match
+  start return to live, forward at the latest ply returns to
+  live). Verified: 171 tests incl. `board_after_ply_replays_history`
+  (alt target dir); test-instance screenshot shows the arrows
+  with correct enabled states while browsing.
 - Slint transport buttons gained their symbols (owner report):
   Play/Pause/Stop in the top row now draw egui-style colored
   glyphs (green triangle, amber pause bars, red stop square)

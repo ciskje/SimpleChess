@@ -63,6 +63,8 @@ export component AppWindow inherits Window {
     in property <bool> play-enabled;
     in property <bool> pause-enabled;
     in property <bool> stop-enabled;
+    in property <bool> back-enabled;
+    in property <bool> forward-enabled;
     in property <bool> board-flipped;
     in property <string> top-label;
     in property <string> bottom-label;
@@ -181,6 +183,8 @@ export component AppWindow inherits Window {
     callback promotion-picked(int);
     callback promotion-cancelled();
     callback speed-changed(int);
+    callback history-back();
+    callback history-forward();
     focus-fen => {
         fen-edit.focus();
     }
@@ -913,10 +917,29 @@ export component AppWindow inherits Window {
                             font-size: 14px;
                         }
                     }
-                    Text {
-                        text: root.history-label;
-                        font-weight: 600;
-                        font-size: 15px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.history-label;
+                            font-weight: 600;
+                            font-size: 15px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            text: "◀";
+                            enabled: root.back-enabled;
+                            clicked => {
+                                root.history-back();
+                            }
+                        }
+                        Button {
+                            text: "▶";
+                            enabled: root.forward-enabled;
+                            clicked => {
+                                root.history-forward();
+                            }
+                        }
                     }
                     Text {
                         text: root.history-text;
