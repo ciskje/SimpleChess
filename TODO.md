@@ -12,6 +12,18 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Pause/Stop stay active for a paused background match
+      (owner report 2026-12-14) — after the Play gate, a match
+      paused by a mode change left Pause disabled (only Stop
+      worked) in human modes; Pause must toggle in any mode
+      while a match runs (resuming switches back to EngineMatch
+      first), Stop already any-mode; Play stays EngineMatch-only
+      — done: Verified: new `pause_stop_stay_active_for_background_match`
+      + `toggle_pause_resumes_background_match_into_match_mode`
+      unit tests, suite green (178 passed, alt target dir);
+      test-instance screenshot in Analysis with a paused match
+      shows Play off but Pause (amber) and Stop (red) active
+      (2026-12-14). Applies from the next launch
 - [x] `ui`: Play must not start a match outside EngineMatch mode
       (owner report 2026-12-14) — Slint Play was enabled in
       Analysis and started the CPU-vs-CPU runner on the shared

@@ -7,6 +7,15 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint Pause/Stop stay active for a background match (owner
+  report): a match paused by a mode change can now be resumed
+  or stopped from any mode — Pause toggles while a match runs
+  (resuming first switches back to the Engine-vs-engine view,
+  new `tip.resume` tooltip while paused) and Stop was already
+  any-mode; only Play remains EngineMatch-only. Verified: new
+  unit tests for the transport predicates and the resume toggle
+  + alt-target screenshot (Play off, Pause/Stop on in Analysis
+  with a paused match).
 - Slint Play no longer starts a match outside Engine-vs-engine
   mode (owner report): pressing Play in Analysis used to launch
   the CPU-vs-CPU runner on the shared board. Play is now gated

@@ -521,6 +521,18 @@ impl UiState {
         self.mode == Mode::EngineMatch && (!self.match_running || self.match_paused)
     }
 
+    /// Pause/Stop control a match that exists, in any mode: a
+    /// match paused in the background by a mode change must stay
+    /// pausable/resumable and stoppable from Analysis/VsEngine
+    /// too (owner report) — only starting one is match-only.
+    fn pause_enabled(&self) -> bool {
+        self.match_running
+    }
+
+    fn stop_enabled(&self) -> bool {
+        self.match_running
+    }
+
     fn can_hint(&self) -> bool {
         !self.match_background_frozen()
             && !self.is_game_over()
@@ -1129,6 +1141,28 @@ impl UiState {
         self.hint_move = None;
         self.human_eval.clear();
         self.refresh_hanging();
+    }
+
+    /// Pause/Resume toggle (the Pause transport button): works
+    /// in any mode while a match runs; resuming from a human mode
+    /// returns to the match view first (`set_mode` keeps the
+    /// pause), so the runner never plays unseen behind Analysis.
+    fn toggle_match_pause(&mut self) {
+        if !self.match_running {
+            return;
+        }
+        if self.match_paused && self.mode != Mode::EngineMatch {
+            self.set_mode(Mode::EngineMatch);
+        }
+        self.match_paused = !self.match_paused;
+        if let Some(p) = &self.match_pause {
+            p.store(self.match_paused, Ordering::Relaxed);
+        }
+        log::add(if self.match_paused {
+            "match paused by user"
+        } else {
+            "match resumed by user"
+        });
     }
 
     fn stop_match_internal(&mut self) {
@@ -3290,8 +3324,13 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         mark(state.match_delay_ms == 1500, state.tr("app.speed_calm", &[])).into(),
     );
     ui.set_play_enabled(state.play_enabled());
-    ui.set_pause_enabled(state.match_running && !state.match_paused);
-    ui.set_stop_enabled(state.match_running);
+    ui.set_pause_enabled(state.pause_enabled());
+    ui.set_stop_enabled(state.stop_enabled());
+    ui.set_tip_pause(
+        state
+            .tr(if state.match_paused { "tip.resume" } else { "tip.pause" }, &[])
+            .into(),
+    );
     let cur_ply = state.view_ply.unwrap_or(state.history.len());
     ui.set_back_enabled(cur_ply > 0);
     ui.set_forward_enabled(state.view_ply.is_some());
@@ -3846,17 +3885,7 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     ui.on_match_pause(move || {
         if let Some(ui) = ui_weak.upgrade() {
             let mut s = st.borrow_mut();
-            if s.match_running {
-                s.match_paused = !s.match_paused;
-                if let Some(p) = &s.match_pause {
-                    p.store(s.match_paused, Ordering::Relaxed);
-                }
-                log::add(if s.match_paused {
-                    "match paused by user"
-                } else {
-                    "match resumed by user"
-                });
-            }
+            s.toggle_match_pause();
             drop(s);
             refresh(&ui, &st.borrow());
         }
@@ -4362,5 +4391,49 @@ mod tests {
         assert!(!st.play_enabled(), "disabled while running unpaused");
         st.match_paused = true;
         assert!(st.play_enabled(), "enabled to resume when paused");
+    }
+
+    #[test]
+    fn pause_stop_stay_active_for_background_match() {
+        let mut st = UiState::new();
+        // Idle human mode: the whole transport is off.
+        st.mode = Mode::Analysis;
+        st.match_running = false;
+        assert!(!st.pause_enabled());
+        assert!(!st.stop_enabled());
+        // Paused background match (mode switched away): Pause
+        // (toggle) and Stop stay active, Play stays match-only.
+        st.match_running = true;
+        st.match_paused = true;
+        assert!(st.pause_enabled(), "Pause toggles a paused match");
+        assert!(st.stop_enabled());
+        assert!(!st.play_enabled(), "Play cannot resume from Analysis");
+        st.match_paused = false;
+        assert!(st.pause_enabled());
+        assert!(st.stop_enabled());
+    }
+
+    #[test]
+    fn toggle_pause_resumes_background_match_into_match_mode() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.player_color = PieceColor::White;
+        st.board = AppBoard::startpos();
+        let pause = Arc::new(AtomicBool::new(true));
+        st.match_pause = Some(pause.clone());
+        st.match_running = true;
+        st.match_paused = true;
+        st.mode = Mode::Analysis;
+        st.toggle_match_pause();
+        assert_eq!(st.mode, Mode::EngineMatch, "resume returns to the match view");
+        assert!(!st.match_paused, "toggle resumes");
+        assert!(!pause.load(Ordering::Relaxed));
+        st.toggle_match_pause();
+        assert!(st.match_paused, "second toggle pauses again");
+        assert!(pause.load(Ordering::Relaxed));
+        st.match_running = false;
+        st.toggle_match_pause();
+        assert!(st.match_paused, "no-op without a running match");
     }
 }
