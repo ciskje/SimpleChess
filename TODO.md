@@ -12,6 +12,17 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: yellow turn highlight + CPU spinner (owner request)
+      — yellow rectangle around the board-side label of the
+      side to move; spinning circle next to it while that side
+      is a thinking CPU (VsEngine opponent / running match)
+      — done: Verified: new
+      `turn_highlight_and_cpu_spinner_predicates` unit test +
+      suite green (179 passed, alt target dir); test-instance
+      screenshots show the yellow rectangle on "White: Human"
+      (no spinner, human turn) and on "White: Ember" with the
+      spinning yellow circle during a running match
+      (2026-12-14). Applies from the next launch
 - [x] `ui`: Pause/Stop stay active for a paused background match
       (owner report 2026-12-14) — after the Play gate, a match
       paused by a mode change left Pause disabled (only Stop

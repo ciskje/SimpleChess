@@ -121,6 +121,11 @@ export component AppWindow inherits Window {
     in property <bool> board-flipped;
     in property <string> top-label;
     in property <string> bottom-label;
+    in property <bool> top-turn;
+    in property <bool> bottom-turn;
+    in property <bool> top-spinner;
+    in property <bool> bottom-spinner;
+    in property <float> spinner-angle;
     in property <length> eval-white-h;
     in property <length> eval-black-h;
     in property <string> new-game-label;
@@ -761,11 +766,48 @@ export component AppWindow inherits Window {
                         width: 34px;
                         height: 0px;
                     }
-                    Text {
-                        text: root.top-label;
-                        horizontal-alignment: center;
+                    Rectangle {
                         horizontal-stretch: 1;
-                        font-size: 16px;
+                        height: 26px;
+                        border-width: root.top-turn ? 2px : 0px;
+                        border-color: #ffcc00;
+                        border-radius: 4px;
+                        background: root.top-turn ? #ffcc0022 : transparent;
+                        Text {
+                            text: root.top-label;
+                            width: 100%;
+                            height: 100%;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-size: 16px;
+                        }
+                    }
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        if root.top-spinner: Rectangle {
+                            width: 18px;
+                            height: 18px;
+                            x: 4px;
+                            y: 4px;
+                            border-radius: 9px;
+                            border-width: 2px;
+                            border-color: #ffcc00;
+                            background: transparent;
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                transform-rotation: root.spinner-angle * 1deg;
+                                Rectangle {
+                                    x: 6px;
+                                    y: -1px;
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: #ffcc00;
+                                }
+                            }
+                        }
                     }
                 }
                 HorizontalLayout {
@@ -863,11 +905,48 @@ export component AppWindow inherits Window {
                         width: 34px;
                         height: 0px;
                     }
-                    Text {
-                        text: root.bottom-label;
-                        horizontal-alignment: center;
+                    Rectangle {
                         horizontal-stretch: 1;
-                        font-size: 16px;
+                        height: 26px;
+                        border-width: root.bottom-turn ? 2px : 0px;
+                        border-color: #ffcc00;
+                        border-radius: 4px;
+                        background: root.bottom-turn ? #ffcc0022 : transparent;
+                        Text {
+                            text: root.bottom-label;
+                            width: 100%;
+                            height: 100%;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-size: 16px;
+                        }
+                    }
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        if root.bottom-spinner: Rectangle {
+                            width: 18px;
+                            height: 18px;
+                            x: 4px;
+                            y: 4px;
+                            border-radius: 9px;
+                            border-width: 2px;
+                            border-color: #ffcc00;
+                            background: transparent;
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                transform-rotation: root.spinner-angle * 1deg;
+                                Rectangle {
+                                    x: 6px;
+                                    y: -1px;
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: #ffcc00;
+                                }
+                            }
+                        }
                     }
                 }
                 if root.show-promotion: HorizontalLayout {

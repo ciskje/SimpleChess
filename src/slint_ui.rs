@@ -605,6 +605,52 @@ impl UiState {
         [(top, name_for(top)), (bottom, name_for(bottom))]
     }
 
+    /// Whether `color` is to move on the displayed board (the
+    /// yellow turn rectangle around its side label).
+    fn turn_highlight(&self, color: PieceColor) -> bool {
+        let board = self.display_board();
+        board.turn() == color
+            && !board.is_checkmate()
+            && !board.is_stalemate()
+            && !board.is_draw()
+    }
+
+    /// Whether `color` is played by a CPU in the current mode.
+    fn side_is_cpu(&self, color: PieceColor) -> bool {
+        match self.mode {
+            Mode::EngineMatch => true,
+            Mode::VsEngine => color != self.player_color,
+            Mode::Analysis | Mode::TwoPlayers => false,
+        }
+    }
+
+    /// Whether a CPU is currently thinking for `color` on the
+    /// live position (its turn spinner): the VsEngine opponent
+    /// search pending, or a running unpaused match. Paused or
+    /// finished games never spin.
+    fn cpu_thinking(&self, color: PieceColor) -> bool {
+        if self.view_ply.is_some()
+            || !self.side_is_cpu(color)
+            || !self.turn_highlight(color)
+        {
+            return false;
+        }
+        match self.mode {
+            Mode::VsEngine => self.opponent_pending.is_some(),
+            Mode::EngineMatch => self.match_running && !self.match_paused,
+            Mode::Analysis | Mode::TwoPlayers => false,
+        }
+    }
+
+    /// Spinner rotation (degrees) from the wall clock: one
+    /// revolution per 600 ms, stepped by the poll tick.
+    fn spinner_angle(&self) -> f32 {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        (ms % 600) as f32 * 0.6
+    }
+
     fn status_text(&self) -> String {
         if let Some(f) = &self.forfeited {
             return f.clone();
@@ -2943,6 +2989,11 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_bottom_label(
         format!("{}: {}", state.color_name(labels[1].0), labels[1].1).into(),
     );
+    ui.set_top_turn(state.turn_highlight(labels[0].0));
+    ui.set_bottom_turn(state.turn_highlight(labels[1].0));
+    ui.set_top_spinner(state.cpu_thinking(labels[0].0));
+    ui.set_bottom_spinner(state.cpu_thinking(labels[1].0));
+    ui.set_spinner_angle(state.spinner_angle());
 
     let share = state.eval_white_share().clamp(0.01, 0.99);
     let white_px = (share * 512.0) as f32;
@@ -4435,5 +4486,38 @@ mod tests {
         st.match_running = false;
         st.toggle_match_pause();
         assert!(st.match_paused, "no-op without a running match");
+    }
+
+    #[test]
+    fn turn_highlight_and_cpu_spinner_predicates() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.player_color = PieceColor::White;
+        st.board = AppBoard::startpos();
+        // Startpos, White to move: only White is highlighted.
+        st.mode = Mode::VsEngine;
+        assert!(st.turn_highlight(PieceColor::White));
+        assert!(!st.turn_highlight(PieceColor::Black));
+        // VsEngine: Black is the CPU but not thinking on White's turn.
+        assert!(st.side_is_cpu(PieceColor::Black));
+        assert!(!st.side_is_cpu(PieceColor::White));
+        assert!(!st.cpu_thinking(PieceColor::Black));
+        // EngineMatch running unpaused: side to move spins.
+        st.mode = Mode::EngineMatch;
+        st.match_running = true;
+        st.match_paused = false;
+        assert!(st.cpu_thinking(PieceColor::White));
+        assert!(!st.cpu_thinking(PieceColor::Black));
+        st.match_paused = true;
+        assert!(!st.cpu_thinking(PieceColor::White), "paused match never spins");
+        // Human modes: no CPU side at all.
+        st.mode = Mode::Analysis;
+        st.match_paused = false;
+        assert!(!st.side_is_cpu(PieceColor::White));
+        assert!(!st.cpu_thinking(PieceColor::White));
+        // Spinner angle always lands in [0, 360).
+        let a = st.spinner_angle();
+        assert!((0.0..360.0).contains(&a), "angle {a} in range");
     }
 }

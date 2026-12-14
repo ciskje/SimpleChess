@@ -7,6 +7,16 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint board side labels show whose turn it is (owner
+  request): a yellow rectangle frames the label of the side to
+  move on the displayed board, and a small spinning yellow
+  circle appears beside it while that side is a thinking CPU
+  (VsEngine opponent search pending, or a running unpaused
+  match; never while paused/finished/browsing history). The
+  spinner rotation is clock-driven (one revolution per 600 ms)
+  via Slint `transform-rotation`. Verified: new predicate unit
+  test + alt-target screenshots (human turn: rectangle only;
+  running match: rectangle + spinner).
 - Slint Pause/Stop stay active for a background match (owner
   report): a match paused by a mode change can now be resumed
   or stopped from any mode — Pause toggles while a match runs
