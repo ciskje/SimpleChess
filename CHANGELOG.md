@@ -7,6 +7,15 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint mode changes pause the game instead of cancelling the
+  match (owner request): switching mode at any time sets the
+  runner's pause flag (match stays alive and resumable with the
+  top-row Play button) and freezes the shared board while a
+  background match is paused (no input/undo/hint divergence);
+  New game/FEN load still stop it outright. Verified: new
+  `mode_change_pauses_running_match` unit test + full suite
+  (alt target dir); live feedback run showed mode switches
+  leaving play intact.
 - Slint thinking panel now shows node counts measured in
   K/M instead of the raw number (owner request), reusing egui's
   shared `format_nodes` (999 → 12.3k → 2.5M). Verified: alt-

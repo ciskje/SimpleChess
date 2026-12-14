@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: mode change at any time pauses the game instead of
+      cancelling the match (owner request) — `set_mode` pauses the
+      runner (resumable with Play) and freezes the shared board
+      while a background match is paused — done: Verified: new
+      `mode_change_pauses_running_match` unit test (runner stays
+      alive+paused, board frozen while switched away, pause kept
+      on return) + full suite green (alt target dir); live
+      feedback run confirmed mode switches mid-session leave
+      play intact (2026-12-12). Applies from the next launch
 - [x] `ui`: node count shown measured in K/M, not raw (owner
       request) — Slint thinking line uses the shared egui
       `format_nodes` (999 → 12.3k → 2.5M) — done: Verified:

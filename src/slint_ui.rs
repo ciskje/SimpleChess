@@ -457,8 +457,18 @@ impl UiState {
         self.hanging = analysis::hanging_pieces(&self.board);
     }
 
+    /// A match paused in the background (mode switched away)
+    /// freezes the shared board until it is resumed or stopped.
+    fn match_background_frozen(&self) -> bool {
+        self.match_running && self.mode != Mode::EngineMatch
+    }
+
     fn can_user_move(&self) -> bool {
-        if self.view_ply.is_some() || self.is_game_over() || self.mode == Mode::EngineMatch {
+        if self.match_background_frozen()
+            || self.view_ply.is_some()
+            || self.is_game_over()
+            || self.mode == Mode::EngineMatch
+        {
             return false;
         }
         match self.mode {
@@ -473,6 +483,9 @@ impl UiState {
     /// position (live board, or the browsed-back view): in
     /// VsEngine only on the player's turn at that position.
     fn can_move_at_display(&self) -> bool {
+        if self.match_background_frozen() {
+            return false;
+        }
         let board = self.display_board();
         if board.is_checkmate() || board.is_stalemate() || board.is_draw() {
             return false;
@@ -485,7 +498,8 @@ impl UiState {
     }
 
     fn can_hint(&self) -> bool {
-        !self.is_game_over()
+        !self.match_background_frozen()
+            && !self.is_game_over()
             && self.mode != Mode::EngineMatch
             && self.opponent_pending.is_none()
             && (self.mode != Mode::VsEngine || self.board.turn() == self.player_color)
@@ -669,7 +683,7 @@ impl UiState {
     }
 
     fn after_position_change(&mut self) {
-        if self.is_game_over() || self.mode == Mode::EngineMatch {
+        if self.match_background_frozen() || self.is_game_over() || self.mode == Mode::EngineMatch {
             return;
         }
         match self.mode {
@@ -1026,7 +1040,7 @@ impl UiState {
     }
 
     fn undo(&mut self) {
-        if self.mode == Mode::EngineMatch {
+        if self.mode == Mode::EngineMatch || self.match_background_frozen() {
             return;
         }
         self.cancel_searches();
@@ -1059,7 +1073,16 @@ impl UiState {
             return;
         }
         self.cancel_searches();
-        self.stop_match_internal();
+        // Mode changes pause a running match instead of cancelling
+        // it: the runner stays alive (paused) and Play resumes it.
+        if self.match_running && !self.match_paused {
+            self.match_paused = true;
+            if let Some(p) = &self.match_pause {
+                p.store(true, Ordering::Relaxed);
+            }
+            self.thinking_started = None;
+            log::add("match paused by mode change");
+        }
         self.forfeited = None;
         self.mode = mode;
         self.settings.mode = match mode {
@@ -4000,5 +4023,27 @@ mod tests {
             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
         );
         assert_eq!(st.last_move.unwrap().1.to_uci(), "e4");
+    }
+
+    #[test]
+    fn mode_change_pauses_running_match() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.player_color = PieceColor::White;
+        st.board = AppBoard::startpos();
+        let pause = Arc::new(AtomicBool::new(false));
+        st.match_pause = Some(pause.clone());
+        st.match_running = true;
+        st.match_paused = false;
+        st.mode = Mode::EngineMatch;
+        st.set_mode(Mode::VsEngine);
+        assert!(st.match_running, "runner must stay alive (paused, not cancelled)");
+        assert!(st.match_paused);
+        assert!(pause.load(Ordering::Relaxed));
+        assert!(st.match_background_frozen());
+        st.set_mode(Mode::EngineMatch);
+        assert!(st.match_paused, "switching back keeps the pause");
+        assert!(!st.match_background_frozen());
     }
 }
