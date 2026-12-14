@@ -12,6 +12,16 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint mode radio desync (owner report: Against engine
+      shown selected but app stays in Analysis, Black never moves)
+      — overriding `checked` on RadioButtons breaks group sync so
+      clicks never reach Rust; replace mode/color RadioGroups with
+      custom drawn radio options bound directly to state — done:
+      Verified: test-instance screenshots show the filled dot
+      following actual state both ways (Analysis at launch from
+      persisted settings, Against engine + White after a mode
+      switch); clicks now go through plain TouchArea handlers
+      (2026-12-12). Applies from the next launch
 - [x] `ui`: browsing back in history must return control to the
       user (owner report) — playing a move from a viewed-back
       position adopts it as live (truncate future, cancel pending

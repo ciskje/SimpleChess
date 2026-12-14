@@ -3,7 +3,6 @@ import {
     ComboBox,
     LineEdit,
     Palette,
-    RadioGroup,
     ScrollView,
 } from "std-widgets.slint";
 
@@ -16,6 +15,47 @@ export struct SquareData {
 export struct PromotionOption {
     img: image,
     label: string,
+}
+
+component RadioOption inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback clicked();
+    height: 28px;
+    HorizontalLayout {
+        spacing: 7px;
+        alignment: start;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Palette.foreground;
+            background: transparent;
+            cross-axis-self-alignment: center;
+            if root.checked: Rectangle {
+                x: 4px;
+                y: 4px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Palette.accent-background;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Palette.foreground;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
 }
 
 export component AppWindow inherits Window {
@@ -556,26 +596,23 @@ export component AppWindow inherits Window {
             }
         }
         HorizontalLayout {
-            spacing: 8px;
+            spacing: 14px;
             alignment: start;
             vertical-stretch: 0;
             height: 36px;
-            RadioGroup {
-                orientation: Orientation.horizontal;
-                for label[idx] in root.mode-labels: RadioButton {
-                    text: label;
-                    checked: root.mode == idx;
-                    toggled => {
-                        root.mode-changed(idx);
-                    }
+            for label[idx] in root.mode-labels: RadioOption {
+                text: label;
+                checked: root.mode == idx;
+                clicked => {
+                    root.mode-changed(idx);
                 }
             }
-            if root.mode == 0: RadioGroup {
-                orientation: Orientation.horizontal;
-                for label[c] in root.color-labels: RadioButton {
+            if root.mode == 0: HorizontalLayout {
+                spacing: 14px;
+                for label[c] in root.color-labels: RadioOption {
                     text: label;
                     checked: root.player-color == c;
-                    toggled => {
+                    clicked => {
                         root.color-changed(c);
                     }
                 }

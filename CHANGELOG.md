@@ -7,6 +7,18 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint mode/color radios replaced with custom drawn options
+  (owner report: "Against engine" appeared selected while the
+  app stayed in Analysis mode and Black never moved). Root
+  cause: overriding `checked` on RadioButtons inside a
+  RadioGroup breaks the group's selection sync, so clicks moved
+  only the visual and never reached Rust (`settings.json` still
+  said `analysis`). The mode and player-color selectors are now
+  custom circle+dot options bound directly to state, with plain
+  click handlers. Verified: test-instance screenshots show the
+  filled dot tracking actual state in both directions (Analysis
+  at launch from persisted settings; Against engine + White
+  after a mode switch). Applies from the next launch.
 - Slint history browsing returns control to the user (owner
   report): playing a move from a browsed-back position adopts
   that position as live — future plies are truncated, pending
