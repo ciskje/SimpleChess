@@ -149,6 +149,7 @@ struct UiState {
     match_candidates: Vec<Candidate>,
     match_eval: Option<Score>,
     eval_trace: Vec<i32>,
+    human_eval: Vec<i32>,
     book_active: bool,
     analysis_pending: Option<PendingSearch>,
     opponent_pending: Option<PendingSearch>,
@@ -363,6 +364,7 @@ impl UiState {
             match_candidates: Vec::new(),
             match_eval: None,
             eval_trace: Vec::new(),
+            human_eval: Vec::new(),
             book_active: false,
             analysis_pending: None,
             opponent_pending: None,
@@ -956,6 +958,7 @@ impl UiState {
         self.history.truncate(n);
         self.san_history.truncate(n);
         self.fen_stack.truncate(n);
+        self.human_eval.truncate(n);
         self.last_move = self.view_last.take();
         self.view_ply = None;
         self.candidates.clear();
@@ -1001,6 +1004,7 @@ impl UiState {
         self.candidates.clear();
         self.search_depth = 0;
         self.hint_move = None;
+        self.human_eval.clear();
         self.refresh_hanging();
     }
 
@@ -1055,6 +1059,7 @@ impl UiState {
                 break;
             }
         }
+        self.human_eval.truncate(self.history.len());
         self.selected = None;
         self.targets.clear();
         self.candidates.clear();
@@ -1117,6 +1122,7 @@ impl UiState {
                 self.pending_promotion = None;
                 self.engine_status.clear();
                 self.clear_view();
+                self.human_eval.clear();
                 self.coach_message = None;
                 self.refresh_hanging();
                 log::add("loaded position from FEN");
@@ -1580,6 +1586,7 @@ impl UiState {
         self.engine_status.clear();
         self.forfeited = None;
         self.clear_view();
+        self.human_eval.clear();
 
         let ids = engines::engine_ids();
         let valid_engine = |id: &str, fallback: &str| -> String {
@@ -1662,6 +1669,34 @@ impl UiState {
         }
     }
 
+    /// Record the analyzed evaluation for the current ply (human
+    /// modes): pads with the last value when analysis was off for
+    /// some positions, replaces on re-analysis of the same ply.
+    fn record_human_eval(&mut self, score: Score) {
+        if self.mode == Mode::EngineMatch {
+            return;
+        }
+        let ply = self.history.len();
+        let v = score.white_value().clamp(-1500, 1500);
+        if self.human_eval.len() < ply {
+            let fill = self.human_eval.last().copied().unwrap_or(0);
+            self.human_eval.resize(ply, fill);
+        }
+        if self.human_eval.len() == ply {
+            self.human_eval.push(v);
+        } else {
+            self.human_eval[ply] = v;
+        }
+    }
+
+    fn current_eval_trace(&self) -> &[i32] {
+        if self.mode == Mode::EngineMatch {
+            &self.eval_trace
+        } else {
+            &self.human_eval
+        }
+    }
+
     fn pinned_score_series(&self) -> Option<match_mod::ScoreSeries> {
         if self.mode != Mode::EngineMatch || self.match_total == 0 {
             return None;
@@ -1694,7 +1729,7 @@ impl UiState {
     }
 
     fn eval_chart_commands(&self) -> String {
-        eval_commands(&self.eval_trace, 328.0, 90.0)
+        eval_commands(self.current_eval_trace(), 328.0, 90.0)
     }
 
     fn pick_promotion(&mut self, idx: i32) {
@@ -2224,6 +2259,7 @@ impl UiState {
                 self.match_eval = None;
                 self.eval_trace.clear();
                 self.clear_view();
+                self.human_eval.clear();
                 self.match_candidates.clear();
                 self.book_active = false;
                 self.thinking_max_depth = if self.match_budget_time { 0 } else { self.match_depth };
@@ -2395,6 +2431,9 @@ impl UiState {
                 let after_cands = data.top.clone();
                 if self.is_eval_engine(&engine_id) {
                     self.candidates = data.top.clone();
+                }
+                if let Some(best) = data.top.first() {
+                    self.record_human_eval(best.score);
                 }
                 if hint {
                     self.hint_move = data.top.first().map(|c| c.move_uci.clone());
@@ -2752,15 +2791,17 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_can_hint(state.can_hint());
     // Match charts (pinned block above the panel scroll area,
     // egui parity): score series + per-ply eval trace.
+    // Charts: score-by-game in match mode; the eval trace shows in
+    // every mode (match trace in EngineMatch, per-ply analysis
+    // values in human modes).
     let show_charts = state.mode == Mode::EngineMatch && state.match_total > 0;
-    ui.set_show_charts(show_charts);
+    let eval_trace = state.current_eval_trace();
+    ui.set_show_eval_chart(!eval_trace.is_empty());
     if show_charts {
         ui.set_score_chart_label(state.tr("app.score_chart", &[]).into());
-        ui.set_eval_chart_label(state.tr("app.eval_chart", &[]).into());
         let (a_cmd, b_cmd) = state.score_chart_commands();
         ui.set_score_chart_a(a_cmd.into());
         ui.set_score_chart_b(b_cmd.into());
-        ui.set_eval_chart_commands(state.eval_chart_commands().into());
         if let Some(series) = state.pinned_score_series() {
             let fin = |v: &[f64]| v.last().copied().unwrap_or(0.0);
             ui.set_score_chart_legend_a(
@@ -2793,10 +2834,12 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                     .collect::<Vec<_>>(),
             )));
         }
-        let max_abs = eval_chart_max(&state.eval_trace);
-        ui.set_eval_chart_top_label(format!("+{max_abs}").into());
-        ui.set_eval_chart_bottom_label(format!("-{max_abs}").into());
     }
+    ui.set_eval_chart_label(state.tr("app.eval_chart", &[]).into());
+    ui.set_eval_chart_commands(state.eval_chart_commands().into());
+    let max_abs = eval_chart_max(eval_trace);
+    ui.set_eval_chart_top_label(format!("+{max_abs}").into());
+    ui.set_eval_chart_bottom_label(format!("-{max_abs}").into());
     // Promotion picker options, rebuilt only when the pending
     // promotion changes (same mid-press rebuild hazard as squares).
     let promo_sig = match &state.pending_promotion {

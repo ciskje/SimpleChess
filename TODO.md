@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: position-value chart in human modes too (owner
+      request) — eval trace from analysis completions drawn in
+      VsEngine/Analysis like the match eval chart, starting at
+      the zero origin — done: Verified: alt-target test-instance
+      screenshot in VsEngine shows the Evaluation chart with the
+      trace starting at the zero origin after a loaded position
+      analyzed (requires Automatic analysis on, the chart's data
+      source) (2026-12-12). Applies from the next launch
 - [x] `ui`: move FEN entry from the right column into a menu
       dialog (owner request) — File ▸ Load position… opens a
       FEN dialog (field + Load/Close); panel FEN section removed;

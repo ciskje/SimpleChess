@@ -7,6 +7,16 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint position-value chart also in human modes (owner
+  request): the Evaluation chart now draws in VsEngine/Analysis
+  too, fed by per-ply analysis completions (recorded by ply,
+  padded across analysis-off gaps, truncated on undo/load,
+  cleared on new game/match games), starting at the zero origin
+  like the match trace. The score-by-game chart stays
+  match-only. Verified: alt-target test-instance screenshot in
+  VsEngine shows the chart with the trace leaving the origin
+  after a loaded position is analyzed (requires Automatic
+  analysis on, the chart's data source).
 - Slint FEN entry moved from the right column into a menu
   dialog (owner request): File ▸ Load position… opens a
   dedicated FEN dialog (field prefilled from the last input,

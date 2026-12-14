@@ -167,7 +167,7 @@ export component AppWindow inherits Window {
     in property <bool> coach-on;
     in property <bool> show-hints;
     in property <bool> can-hint;
-    in property <bool> show-charts;
+    in property <bool> show-eval-chart;
     in property <string> score-chart-label;
     in property <string> eval-chart-label;
     in property <string> score-chart-a;
@@ -931,8 +931,10 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 6px;
                     spacing: 8px;
-                    if root.show-charts: VerticalLayout {
+                    if root.mode == 1 || root.show-eval-chart: VerticalLayout {
                         spacing: 4px;
+                        if root.mode == 1: VerticalLayout {
+                            spacing: 4px;
                         Text {
                             text: root.score-chart-label;
                             font-weight: 600;
@@ -996,6 +998,9 @@ export component AppWindow inherits Window {
                                 commands: root.score-chart-b;
                             }
                         }
+                        }
+                        if root.show-eval-chart: VerticalLayout {
+                            spacing: 4px;
                         Text {
                             text: root.eval-chart-label;
                             font-weight: 600;
@@ -1043,6 +1048,7 @@ export component AppWindow inherits Window {
                                 stroke: #2e9e6b;
                                 commands: root.eval-chart-commands;
                             }
+                        }
                         }
                     }
                     if root.opening-text != "": Text {
