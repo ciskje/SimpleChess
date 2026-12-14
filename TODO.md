@@ -12,6 +12,26 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: board coordinates missing in Slint (owner report
+      2026-12-14) — no file letters/rank numbers on the board;
+      add corner labels inside edge squares (rank digit on the
+      first displayed column, file letter on the last row,
+      both on the corner), flip-aware — done: Verified: new
+      `square_coord_labels_edges_only` unit test + suite green
+      (182 passed, alt target dir); test-instance screenshot
+      shows 8..2 down the left column, a..h across the bottom
+      row and combined a1 on the corner (2026-12-14). Applies
+      from the next launch
+- [x] `ui`: readable stable PV line (owner request 2026-12-14)
+      — at depth 5 show the whole 5-move line being thought,
+      in SAN with move numbers (not raw UCI), and refresh it
+      at time intervals / depth steps instead of rewriting the
+      thinking text on every 50ms poll — done: Verified: new
+      `pv_san_line_numbers_the_variation` unit test + suite
+      green (182 passed); test-instance screenshot shows
+      `pv: 1. e4 e5` in the Thinking panel at Depth 2/2 with
+      the +0.00 score (2026-12-14). Applies from the next
+      launch
 - [x] `ui`: match engine selectors in the pinned header (owner
       request 2026-12-14) — switching to Engine-vs-engine must
       let the owner select both engines and their budget at a

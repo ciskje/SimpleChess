@@ -180,6 +180,9 @@ struct UiState {
     snapshot_sig_stored: String,
     last_snapshot_check: Option<Instant>,
     squares_sig: RefCell<String>,
+    thinking_sig: RefCell<String>,
+    thinking_at: RefCell<Option<Instant>>,
+    thinking_depth: RefCell<u32>,
     promo_sig: RefCell<String>,
     about_open: std::cell::Cell<bool>,
     last_bounds_check: Option<Instant>,
@@ -399,6 +402,9 @@ impl UiState {
             snapshot_sig_stored: String::new(),
             last_snapshot_check: None,
             squares_sig: RefCell::new(String::new()),
+            thinking_sig: RefCell::new(String::new()),
+            thinking_at: RefCell::new(None),
+            thinking_depth: RefCell::new(0),
             promo_sig: RefCell::new(String::new()),
             about_open: std::cell::Cell::new(false),
             last_bounds_check: None,
@@ -2911,6 +2917,52 @@ fn eval_commands(trace: &[i32], width: f32, height: f32) -> String {
     out
 }
 
+/// Board coordinate label for a displayed square: the rank
+/// digit on the first displayed column, the file letter on
+/// the last displayed row, both on the corner square.
+fn square_coord(file: u8, rank: u8, left_edge: bool, bottom_edge: bool) -> String {
+    let mut s = String::new();
+    if left_edge && bottom_edge {
+        s.push((b'a' + file) as char);
+    }
+    if left_edge {
+        s.push((b'1' + rank) as char);
+    }
+    if bottom_edge && !left_edge {
+        s.push((b'a' + file) as char);
+    }
+    s
+}
+
+/// A UCI principal variation as numbered SAN from `root`
+/// (e.g. "1. e4 e5 2. Nf3"), stopping at the first illegal ply.
+fn pv_san_line(root: &AppBoard, pv: &[String]) -> String {
+    let mut board = root.clone();
+    let start_black = board.turn() == PieceColor::Black;
+    let start_no = board.fullmove_number();
+    let mut out = String::new();
+    for (i, uci) in pv.iter().enumerate() {
+        let move_no = start_no + ((i + start_black as usize) / 2) as u32;
+        if board.turn() == PieceColor::White {
+            out.push_str(&format!("{move_no}. "));
+        } else if i == 0 {
+            out.push_str(&format!("{move_no}... "));
+        }
+        let san = board
+            .legal_moves()
+            .into_iter()
+            .find(|m| &m.uci == uci)
+            .map(|m| board.san_of(&m))
+            .unwrap_or_else(|| uci.clone());
+        out.push_str(&san);
+        out.push(' ');
+        if board.play_uci(uci).is_err() {
+            break;
+        }
+    }
+    out.trim_end().to_string()
+}
+
 fn refresh(ui: &AppWindow, state: &UiState) {
     // Squares in display order (row 0 = top of the window).
     let disp_board = state.display_board();
@@ -2945,6 +2997,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                 hangdot: state.view_ply.is_none()
                     && state.settings.show_hints
                     && state.hanging.iter().any(|h| h.square == sq),
+                coord: square_coord(file, rank, col == 0, row == 7).into(),
+                // a1 is a dark square: (file+rank) even == dark.
+                coord_dark: (file + rank) % 2 == 0,
             });
         }
     }
@@ -3285,11 +3340,33 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                 san,
                 best.score.format()
             ));
-            thinking.push_str(&format!("pv: {}\n", best.pv.join(" ")));
+            thinking.push_str(&format!("pv: {}\n", pv_san_line(&state.board, &best.pv)));
         }
     }
     ui.set_show_thinking(state.thinking_engine.is_some());
-    ui.set_thinking_text(thinking.into());
+    // Publish the thinking text at intervals (owner request):
+    // at most every 400ms, but immediately on a depth change or
+    // when the search ends, so the PV line stays readable
+    // instead of being rewritten on every 50ms poll.
+    let mut sig = state.thinking_sig.borrow_mut();
+    let mut at = state.thinking_at.borrow_mut();
+    let mut last_depth = state.thinking_depth.borrow_mut();
+    let due = state.thinking_engine.is_none()
+        || sig.is_empty()
+        || *last_depth != state.search_depth
+        || at.map_or(true, |t| {
+            t.elapsed() >= std::time::Duration::from_millis(400)
+        });
+    if due {
+        *sig = thinking;
+        *at = Some(Instant::now());
+        *last_depth = state.search_depth;
+    }
+    let published = sig.clone();
+    drop(sig);
+    drop(at);
+    drop(last_depth);
+    ui.set_thinking_text(published.into());
     let history_text = if state.san_history.is_empty() {
         state.tr("app.none", &[])
     } else {
@@ -4496,5 +4573,35 @@ mod tests {
         // TwoPlayers has no budget UI: fixed suggestion budget.
         st.mode = Mode::TwoPlayers;
         assert_eq!(st.hint_params(), (4, 1500));
+    }
+
+    #[test]
+    fn square_coord_labels_edges_only() {
+        assert_eq!(square_coord(0, 7, true, false), "8");
+        assert_eq!(square_coord(3, 0, false, true), "d");
+        assert_eq!(square_coord(0, 0, true, true), "a1");
+        assert_eq!(square_coord(7, 7, true, true), "h8");
+        assert_eq!(square_coord(4, 4, false, false), "");
+    }
+
+    #[test]
+    fn pv_san_line_numbers_the_variation() {
+        let pv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let start = AppBoard::startpos();
+        assert_eq!(
+            pv_san_line(&start, &pv(&["e2e4", "e7e5", "g1f3", "b8c6", "f1b5"])),
+            "1. e4 e5 2. Nf3 Nc6 3. Bb5"
+        );
+        // Black to move first: numbered with ellipsis.
+        let after_e4 = AppBoard::from_fen(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        )
+        .unwrap();
+        assert_eq!(
+            pv_san_line(&after_e4, &pv(&["e7e5", "g1f3"])),
+            "1... e5 2. Nf3"
+        );
+        // Stops at the first illegal ply instead of panicking.
+        assert_eq!(pv_san_line(&start, &pv(&["e2e4", "a2a3"])), "1. e4 a2a3");
     }
 }

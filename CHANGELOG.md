@@ -7,6 +7,23 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint board coordinates restored + readable stable PV line
+  (owner report/request): the board had no file letters or
+  rank numbers — each square now carries a small corner label
+  (`SquareData.coord`, rank digit on the first displayed
+  column, file letter on the last row, both on the corner
+  square), flip-aware with contrasting colors on light/dark
+  squares. The Thinking panel PV is now the whole line at the
+  reached depth in numbered SAN (`pv: 1. e4 e5`) instead of
+  raw UCI, built by stepping the UCI PV from the live board
+  (`pv_san_line`, stops at the first illegal ply); the
+  thinking text publishes at most every 400 ms but
+  immediately on depth change or search end, so the line
+  stays readable instead of flickering on every 50 ms poll.
+  Verified: two new unit tests (`square_coord_...`,
+  `pv_san_line_...`) + 182 green + alt-target screenshot
+  (8..2 left column, a..h bottom row, corner a1; PV
+  `1. e4 e5` at Depth 2/2).
 - Slint Engine-vs-engine selectors move to the pinned header
   (owner request): switching to EngineMatch now shows the
   Black/White engine combos (in board order, flip-aware) right

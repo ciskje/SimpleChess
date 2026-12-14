@@ -11,6 +11,8 @@ export struct SquareData {
     img: image,
     sel: bool,
     hangdot: bool,
+    coord: string,
+    coord-dark: bool,
 }
 
 export struct PromotionOption {
@@ -859,6 +861,14 @@ export component AppWindow inherits Window {
                                 height: 12px;
                                 border-radius: 6px;
                                 background: #dc2828;
+                            }
+                            if data.coord != "": Text {
+                                text: data.coord;
+                                x: 3px;
+                                y: 2px;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: data.coord-dark ? #ffffffb3 : #5a3a1acc;
                             }
                         }
                     }
