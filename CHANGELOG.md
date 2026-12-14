@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint buttons now carry tooltips (owner request): the Slint
+  builtin `Tooltip` (styled-text `@markdown`) on the
+  New/Undo/Flip/Hint buttons, the match transport (Play/Pause/
+  Stop) and the Moves-header navigation (back/forward/opening-
+  end/random opening), with 11 new localized `tip.*` keys in
+  EFIGS. Verified: alt-target tests + release gate (l10n parity)
+  + test-instance screenshot with layout intact.
 - Slint random-opening button (owner request): 🎲 in the Moves
   header advances the live game along a randomly chosen book
   line consistent with the current history, through the end of

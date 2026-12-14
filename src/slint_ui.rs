@@ -3470,6 +3470,17 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_budget_label(state.tr("app.budget", &[]).into());
     ui.set_standings_label(state.tr("app.standings", &[]).into());
     ui.set_engines_heading_label(state.tr("app.engines", &[]).into());
+    ui.set_tip_new_game(state.tr("tip.new_game", &[]).into());
+    ui.set_tip_undo(state.tr("tip.undo", &[]).into());
+    ui.set_tip_flip(state.tr("tip.flip", &[]).into());
+    ui.set_tip_hint(state.tr("tip.hint", &[]).into());
+    ui.set_tip_play(state.tr("tip.play", &[]).into());
+    ui.set_tip_pause(state.tr("tip.pause", &[]).into());
+    ui.set_tip_stop(state.tr("tip.stop", &[]).into());
+    ui.set_tip_history_back(state.tr("tip.history_back", &[]).into());
+    ui.set_tip_history_forward(state.tr("tip.history_forward", &[]).into());
+    ui.set_tip_opening_end(state.tr("tip.opening_end", &[]).into());
+    ui.set_tip_random_opening(state.tr("tip.random_opening", &[]).into());
     refresh_budget_values(ui, state);
 }
 

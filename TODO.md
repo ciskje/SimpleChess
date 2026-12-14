@@ -12,6 +12,14 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: tooltips for the buttons (owner request) — Slint
+      builtin Tooltip on New/Undo/Flip/Hint, transport and
+      history buttons with localized tip.* texts — done:
+      Verified: `cargo test --release` (alt target dir) 175
+      passed 0 warnings; `tools/check_release.py` OK (l10n
+      parity for the 11 new tip.* keys, EFIGS); test-instance
+      screenshot shows the toolbar/Moves-header layout intact
+      (2026-12-14). Applies from the next launch
 - [x] `ui`: random opening played by button (owner request) —
       🎲 in the Moves header advances the live game along a
       randomly chosen book line consistent with the current

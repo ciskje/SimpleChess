@@ -107,6 +107,17 @@ export component AppWindow inherits Window {
     in property <bool> forward-enabled;
     in property <bool> opening-end-enabled;
     in property <bool> random-opening-enabled;
+    in property <string> tip-new-game;
+    in property <string> tip-undo;
+    in property <string> tip-flip;
+    in property <string> tip-hint;
+    in property <string> tip-play;
+    in property <string> tip-pause;
+    in property <string> tip-stop;
+    in property <string> tip-history-back;
+    in property <string> tip-history-forward;
+    in property <string> tip-opening-end;
+    in property <string> tip-random-opening;
     in property <bool> board-flipped;
     in property <string> top-label;
     in property <string> bottom-label;
@@ -474,6 +485,9 @@ export component AppWindow inherits Window {
                         root.new-game();
                     }
                 }
+                Tooltip {
+                    text: @markdown("\{root.tip-new-game}");
+                }
             }
             Rectangle {
                 height: 38px;
@@ -511,6 +525,9 @@ export component AppWindow inherits Window {
                         root.undo();
                     }
                 }
+                Tooltip {
+                    text: @markdown("\{root.tip-undo}");
+                }
             }
             Rectangle {
                 height: 38px;
@@ -544,6 +561,9 @@ export component AppWindow inherits Window {
                         root.flip();
                     }
                 }
+                Tooltip {
+                    text: @markdown("\{root.tip-flip}");
+                }
             }
             Rectangle {
                 height: 38px;
@@ -575,6 +595,9 @@ export component AppWindow inherits Window {
                     clicked => {
                         root.hint();
                     }
+                }
+                Tooltip {
+                    text: @markdown("\{root.tip-hint}");
                 }
             }
             Text {
@@ -620,6 +643,9 @@ export component AppWindow inherits Window {
                         root.match-play();
                     }
                 }
+                Tooltip {
+                    text: @markdown("\{root.tip-play}");
+                }
             }
             Rectangle {
                 height: 38px;
@@ -657,6 +683,9 @@ export component AppWindow inherits Window {
                         root.match-pause();
                     }
                 }
+                Tooltip {
+                    text: @markdown("\{root.tip-pause}");
+                }
             }
             Rectangle {
                 height: 38px;
@@ -693,6 +722,9 @@ export component AppWindow inherits Window {
                     clicked => {
                         root.match-stop();
                     }
+                }
+                Tooltip {
+                    text: @markdown("\{root.tip-stop}");
                 }
             }
         }
@@ -1107,12 +1139,18 @@ export component AppWindow inherits Window {
                             clicked => {
                                 root.history-back();
                             }
+                            Tooltip {
+                                text: @markdown("\{root.tip-history-back}");
+                            }
                         }
                         Button {
                             text: "▶";
                             enabled: root.forward-enabled;
                             clicked => {
                                 root.history-forward();
+                            }
+                            Tooltip {
+                                text: @markdown("\{root.tip-history-forward}");
                             }
                         }
                         Button {
@@ -1121,12 +1159,18 @@ export component AppWindow inherits Window {
                             clicked => {
                                 root.history-opening-end();
                             }
+                            Tooltip {
+                                text: @markdown("\{root.tip-opening-end}");
+                            }
                         }
                         Button {
                             text: "🎲";
                             enabled: root.random-opening-enabled;
                             clicked => {
                                 root.random-opening();
+                            }
+                            Tooltip {
+                                text: @markdown("\{root.tip-random-opening}");
                             }
                         }
                     }
