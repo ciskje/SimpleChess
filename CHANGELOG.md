@@ -7,6 +7,15 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint FEN entry moved from the right column into a menu
+  dialog (owner request): File ▸ Load position… opens a
+  dedicated FEN dialog (field prefilled from the last input,
+  Load/Close, Enter loads, theme + window icon like the other
+  dialogs); the panel FEN section is gone, and the error
+  dialog's Edit FEN action opens the same dialog. Verified:
+  alt-target test-instance screenshot shows the panel without
+  the FEN section and the invalid-FEN error dialog still
+  opening via the feedback load path.
 - Slint Difficulty selector visible in Against Engine (owner
   report): a Difficulty combo in the pinned panel header under
   the Analysis-engine selector (VsEngine only), synced with the

@@ -98,7 +98,6 @@ export component AppWindow inherits Window {
     in property <string> speed-calm-label;
     in property <string> standings-label;
     in property <string> standings-text;
-    in property <string> fen-label;
     in property <string> engines-heading-label;
     in property <string> engines-text;
     in property <bool> play-enabled;
@@ -111,7 +110,6 @@ export component AppWindow inherits Window {
     in property <string> bottom-label;
     in property <length> eval-white-h;
     in property <length> eval-black-h;
-    in-out property <string> fen-text;
     in property <string> new-game-label;
     in property <string> undo-label;
     in property <string> flip-label;
@@ -199,8 +197,6 @@ export component AppWindow inherits Window {
     callback analysis-changed(int);
     callback language-changed(int);
     callback theme-changed(int);
-    callback fen-edited(string);
-    callback fen-submit();
     callback match-play();
     callback match-pause();
     callback match-stop();
@@ -227,9 +223,6 @@ export component AppWindow inherits Window {
     callback speed-changed(int);
     callback history-back();
     callback history-forward();
-    focus-fen => {
-        fen-edit.focus();
-    }
 
     MenuBar {
         Menu {
@@ -1273,30 +1266,6 @@ export component AppWindow inherits Window {
                         }
                     }
                     Text {
-                        text: root.fen-label;
-                        font-weight: 600;
-                        font-size: 15px;
-                    }
-                    fen-edit := LineEdit {
-                        text <=> root.fen-text;
-                        edited => {
-                            root.fen-edited(self.text);
-                        }
-                        accepted => {
-                            root.fen-submit();
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Button {
-                            text: root.load-label;
-                            clicked => {
-                                root.fen-submit();
-                            }
-                        }
-                    }
-                    Text {
                         text: root.engines-heading-label;
                         font-weight: 600;
                         font-size: 15px;
@@ -1317,6 +1286,56 @@ export component AppWindow inherits Window {
 export struct GameFileRow {
     stem: string,
     label: string,
+}
+
+export component FenDialogWindow inherits Window {
+    in property <string> win-theme: "system";
+    changed win-theme => {
+        Palette.color-scheme = root.win-theme == "dark" ? ColorScheme.dark : root.win-theme == "light" ? ColorScheme.light : ColorScheme.unknown;
+    }
+    background: Palette.background;
+    icon: root.win-icon;
+    in property <image> win-icon;
+    in property <string> win-title: "Load position…";
+    in property <string> load-label;
+    in property <string> close-label;
+    in-out property <string> fen-text;
+    callback fen-edited(string);
+    callback fen-load();
+    callback close-window();
+    title: root.win-title;
+    width: 560px;
+    height: 170px;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        LineEdit {
+            text <=> root.fen-text;
+            edited => {
+                root.fen-edited(self.text);
+            }
+            accepted => {
+                root.fen-load();
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Button {
+                text: root.load-label;
+                primary: true;
+                clicked => {
+                    root.fen-load();
+                }
+            }
+            Button {
+                text: root.close-label;
+                clicked => {
+                    root.close-window();
+                }
+            }
+        }
+    }
 }
 
 export component ErrorWindow inherits Window {

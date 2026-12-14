@@ -12,6 +12,15 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: move FEN entry from the right column into a menu
+      dialog (owner request) — File ▸ Load position… opens a
+      FEN dialog (field + Load/Close); panel FEN section removed;
+      error-dialog Edit FEN action opens the same dialog — done:
+      Verified: alt-target test-instance screenshot shows the
+      panel without the FEN section (Moves → Engines directly)
+      and the invalid-FEN error dialog still opening via the
+      feedback load path (2026-12-12). Applies from the next
+      launch
 - [x] `ui`: level not selectable in Against Engine like in a
       tournament (owner report) — visible Difficulty combo in the
       pinned panel header (VsEngine only), synced with the Game

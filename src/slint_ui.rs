@@ -201,6 +201,7 @@ struct UiState {
     log_win: slint::Weak<TextWindow>,
     export_win: slint::Weak<TextWindow>,
     gamefiles_win: slint::Weak<GameFilesWindow>,
+    fen_win: slint::Weak<FenDialogWindow>,
 }
 
 /// Display-order square index from board-overlay pixel coords
@@ -414,6 +415,7 @@ impl UiState {
             log_win: slint::Weak::default(),
             export_win: slint::Weak::default(),
             gamefiles_win: slint::Weak::default(),
+            fen_win: slint::Weak::default(),
         };
         state.refresh_hanging();
         state
@@ -1235,6 +1237,17 @@ impl UiState {
             }
         }
         s
+    }
+
+    fn open_fen_dialog(&self) {
+        if let Some(win) = self.fen_win.upgrade() {
+            win.set_win_title(self.tr("file.load_fen", &[]).into());
+            win.set_win_theme(self.settings.theme.as_str().into());
+            win.set_load_label(self.tr("app.load_position", &[]).into());
+            win.set_close_label(self.tr("dialog.close", &[]).into());
+            win.set_fen_text(self.fen_input.as_str().into());
+            let _ = win.show();
+        }
     }
 
     fn open_about(&self) {
@@ -3254,7 +3267,6 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_games_label(state.tr("app.games", &[]).into());
     ui.set_budget_label(state.tr("app.budget", &[]).into());
     ui.set_standings_label(state.tr("app.standings", &[]).into());
-    ui.set_fen_label(state.tr("app.fen_label", &[]).into());
     ui.set_engines_heading_label(state.tr("app.engines", &[]).into());
     refresh_budget_values(ui, state);
 }
@@ -3355,12 +3367,14 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let log_win = TextWindow::new()?;
     let export_win = TextWindow::new()?;
     let gamefiles_win = GameFilesWindow::new()?;
+    let fen_win = FenDialogWindow::new()?;
     let win_icon = load_window_icon();
     ui.set_win_icon(win_icon.clone());
     error_win.set_win_icon(win_icon.clone());
     about_win.set_win_icon(win_icon.clone());
     log_win.set_win_icon(win_icon.clone());
     export_win.set_win_icon(win_icon.clone());
+    fen_win.set_win_icon(win_icon.clone());
     gamefiles_win.set_win_icon(win_icon);
     let mut state = UiState::new();
     state.main_win = ui.as_weak();
@@ -3369,6 +3383,7 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     state.log_win = log_win.as_weak();
     state.export_win = export_win.as_weak();
     state.gamefiles_win = gamefiles_win.as_weak();
+    state.fen_win = fen_win.as_weak();
     state.setup_feedback(console, port);
     apply_labels(&ui, &state);
     refresh(&ui, &state);
@@ -3516,16 +3531,36 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         s.save_settings();
     });
     let st = state.clone();
-    ui.on_fen_edited(move |s| {
+    ui.on_focus_fen(move || {
+        st.borrow().open_fen_dialog();
+    });
+    let st = state.clone();
+    fen_win.on_fen_edited(move |s| {
         st.borrow_mut().fen_input = s.to_string();
     });
+    let fw_load = fen_win.as_weak();
     let ui_weak = ui.as_weak();
     let st = state.clone();
-    ui.on_fen_submit(move || {
+    fen_win.on_fen_load(move || {
+        let ok = {
+            let mut s = st.borrow_mut();
+            let fen = s.fen_input.clone();
+            s.load_fen(&fen);
+            s.engine_status.is_empty()
+        };
+        if ok {
+            if let Some(w) = fw_load.upgrade() {
+                let _ = w.hide();
+            }
+        }
         if let Some(ui) = ui_weak.upgrade() {
-            let fen = st.borrow().fen_input.clone();
-            st.borrow_mut().load_fen(&fen);
             refresh(&ui, &st.borrow());
+        }
+    });
+    let fw_close = fen_win.as_weak();
+    fen_win.on_close_window(move || {
+        if let Some(w) = fw_close.upgrade() {
+            let _ = w.hide();
         }
     });
     let ui_weak = ui.as_weak();
