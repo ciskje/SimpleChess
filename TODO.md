@@ -12,6 +12,16 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: allow the same engine on both sides in CPU vs CPU
+      (owner request) — remove the same-engine refusal/repair in
+      settings load, game load, Start and console validation in
+      both UIs; error-dialog fix action becomes obsolete — done:
+      Verified: `cargo test --release` (alt target dir) 173 passed
+      incl. rewritten same-engine dialog test, console test and a
+      new mirror `score_series` role-attribution test; live
+      test-instance match Ember vs Ember shows both pair
+      selectors, chart legend `Ember 1.5 / Ember 0.5` and lines
+      by role (2026-12-12). Applies from the next launch
 - [x] `ui`: mode change at any time pauses the game instead of
       cancelling the match (owner request) — `set_mode` pauses the
       runner (resumable with Play) and freezes the shared board

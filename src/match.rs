@@ -259,14 +259,13 @@ pub struct ScoreSeries {
 }
 
 /// Cumulative score per game for the two engines (`engine_a` = White of
-/// game 1; `points_*[i]` is the total after game `i`). `None` when there
-/// are no games or fewer than two distinct engines.
+/// game 1; `points_*[i]` is the total after game `i`). `None` only when
+/// there are no games. A same-engine pair (`a == b`) is attributed by
+/// role instead of id: colors alternate every game, so the White of an
+/// even-indexed game is instance A and of an odd-indexed game instance B.
 pub fn score_series(games: &[GameRecord]) -> Option<ScoreSeries> {
     let first = games.first()?;
     let (a, b) = (first.white, first.black);
-    if a == b {
-        return None;
-    }
     let mut series = ScoreSeries {
         engine_a: a,
         points_a: Vec::with_capacity(games.len()),
@@ -275,16 +274,21 @@ pub fn score_series(games: &[GameRecord]) -> Option<ScoreSeries> {
     };
     let (mut pa, mut pb) = (0.0f64, 0.0f64);
     for g in games {
+        let white_is_a = if a == b {
+            g.game_index % 2 == 0
+        } else {
+            g.white == a
+        };
         match g.result {
             "1-0" => {
-                if g.white == a {
+                if white_is_a {
                     pa += 1.0;
                 } else {
                     pb += 1.0;
                 }
             }
             "0-1" => {
-                if g.white == a {
+                if white_is_a {
                     pb += 1.0;
                 } else {
                     pa += 1.0;
@@ -781,7 +785,17 @@ mod tests {
         assert_eq!(s.engine_b, "random");
         assert_eq!(s.points_a, vec![1.0, 1.5, 1.5]);
         assert_eq!(s.points_b, vec![0.0, 0.5, 1.5]);
-        assert!(score_series(&[record(0, "ember", "ember", "1-0")]).is_none());
+        // Same engine on both sides: attributed by role (colors
+        // alternate), G1 white instance A wins, G2 white instance
+        // B wins, G3 drawn.
+        let mirror = vec![
+            record(0, "ember", "ember", "1-0"),
+            record(1, "ember", "ember", "1-0"),
+            record(2, "ember", "ember", "1/2-1/2"),
+        ];
+        let s2 = score_series(&mirror).expect("same-engine series by role");
+        assert_eq!(s2.points_a, vec![1.0, 1.0, 1.5]);
+        assert_eq!(s2.points_b, vec![0.0, 1.0, 1.5]);
     }
 
     #[test]

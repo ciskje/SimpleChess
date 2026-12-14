@@ -39,7 +39,6 @@ pub enum Mode {
 /// What the error dialog's primary button does (reason + solution).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ErrorAction {
-    FixMatchEngines,
     ResetPosition,
     FocusFen,
     Dismiss,
@@ -837,11 +836,6 @@ impl App {
             _ => Mode::VsEngine,
         };
         self.settings.mode = save.mode.clone();
-        if self.settings.match_white == self.settings.match_black {
-            if let Some(other) = ids.iter().find(|id| *id != &self.settings.match_white) {
-                self.settings.match_black = other.to_string();
-            }
-        }
         self.save_settings();
         crate::log::add(&format!(
             "loaded game {name} ({} plies) fen={}",
@@ -1334,49 +1328,7 @@ impl App {
         self.error_dialog = Some(AppError { title, message, hint, action });
     }
 
-    /// Repair a same-vs-same match pair: Black becomes the first
-    /// registered engine different from White.
-    fn fix_same_engine_match(&mut self) {
-        if let Some(other) = engines::all_engines()
-            .into_iter()
-            .find(|i| i.id != self.settings.match_white)
-        {
-            self.settings.match_black = other.id.to_string();
-        }
-        if self
-            .error_dialog
-            .as_ref()
-            .map(|e| e.action == ErrorAction::FixMatchEngines)
-            .unwrap_or(false)
-        {
-            self.error_dialog = None;
-        }
-        self.engine_status.clear();
-        self.save_settings();
-        crate::log::add(&format!(
-            "match engines repaired: white={} black={}",
-            self.settings.match_white, self.settings.match_black
-        ));
-    }
-
     fn start_match(&mut self) {
-        if self.settings.match_white == self.settings.match_black {
-            let msg = self.tr("app.error_same_engine", &[]);
-            self.engine_status = msg.clone();
-            let detail = format!(
-                "{msg}: {} vs {}",
-                engine_name(&self.settings.match_white),
-                engine_name(&self.settings.match_black)
-            );
-            self.show_error(
-                self.tr("app.error_same_engine", &[]),
-                detail,
-                self.tr("error.match_hint", &[]),
-                ErrorAction::FixMatchEngines,
-            );
-            crate::log::add("match refused: same engine on both sides");
-            return;
-        }
         self.cancel_searches();
         self.match_counter += 1;
         let match_id = self.match_counter;
@@ -2902,7 +2854,6 @@ impl App {
                 if parts.len() == 2
                     && ids.contains(&parts[0])
                     && ids.contains(&parts[1])
-                    && parts[0] != parts[1]
                 {
                     self.settings.match_white = parts[0].to_string();
                     self.settings.match_black = parts[1].to_string();
@@ -2912,25 +2863,16 @@ impl App {
                         self.settings.match_white, self.settings.match_black
                     ));
                 } else {
-                    out.push_str("error: usage: matchengines <white-id> <black-id> (two different registered engines)\n");
+                    out.push_str("error: usage: matchengines <white-id> <black-id> (two registered engines)\n");
                 }
             }
             "startmatch" => {
                 self.set_mode(Mode::EngineMatch);
                 self.start_match();
-                if self
-                    .error_dialog
-                    .as_ref()
-                    .map(|e| e.action == ErrorAction::FixMatchEngines)
-                    .unwrap_or(false)
-                {
-                    out.push_str(&format!("error: {}\n", self.engine_status.clone()));
-                } else {
-                    out.push_str(&format!(
-                        "match started: {} vs {} games={}\n",
-                        self.settings.match_white, self.settings.match_black, self.match_games
-                    ));
-                }
+                out.push_str(&format!(
+                    "match started: {} vs {} games={}\n",
+                    self.settings.match_white, self.settings.match_black, self.match_games
+                ));
             }
             "stopmatch" => {
                 self.stop_match();
@@ -3062,10 +3004,6 @@ impl App {
             let mut clicked_log = false;
             let mut close_clicked = false;
             let action_label = match err.action {
-                ErrorAction::FixMatchEngines => engines::all_engines()
-                    .into_iter()
-                    .find(|i| i.id != self.settings.match_white)
-                    .map(|o| self.tr("app.fix_black_engine", &[o.name])),
                 ErrorAction::ResetPosition => Some(self.tr("app.new_game", &[])),
                 ErrorAction::FocusFen => Some(self.tr("dialog.focus_fen", &[])),
                 ErrorAction::Dismiss => None,
@@ -3100,7 +3038,6 @@ impl App {
                 });
             if clicked_action {
                 match err.action {
-                    ErrorAction::FixMatchEngines => self.fix_same_engine_match(),
                     ErrorAction::ResetPosition => {
                         self.error_dialog = None;
                         self.new_game();
@@ -4634,7 +4571,7 @@ mod tests {
         assert!(app.engine_status.is_empty());
         assert!(app.board.to_fen().contains("rnbqkbnr/pppp1ppp"));
         app.execute_console("matchengines ember ember", &ctx);
-        assert_eq!(app.settings.match_black, "random", "same pair must be rejected");
+        assert_eq!(app.settings.match_black, "ember", "same pair is allowed");
         app.execute_console("matchengines random ember", &ctx);
         assert_eq!(
             (app.settings.match_white.as_str(), app.settings.match_black.as_str()),
@@ -4647,7 +4584,7 @@ mod tests {
     }
 
     #[test]
-    fn same_engine_match_refused_then_repaired() {
+    fn same_engine_match_starts() {
         let mut app = App::new_headless();
         app.settings.match_white = "ember".into();
         app.settings.match_black = "ember".into();
@@ -4655,17 +4592,8 @@ mod tests {
         app.match_depth = 1;
         app.match_max_plies = 12;
         app.start_match();
-        assert!(app.error_dialog.is_some(), "same-vs-same must open the error dialog");
-        assert_eq!(
-            app.error_dialog.as_ref().unwrap().action,
-            ErrorAction::FixMatchEngines
-        );
-        assert!(!app.match_running);
-        app.fix_same_engine_match();
-        assert_eq!(app.settings.match_black, "qwen4");
-        assert!(app.error_dialog.is_none());
-        app.start_match();
-        assert!(app.match_running, "repaired pair must start");
+        assert!(app.error_dialog.is_none(), "same-vs-same must not open the error dialog");
+        assert!(app.match_running, "same-engine pair must start");
         app.stop_match();
     }
 

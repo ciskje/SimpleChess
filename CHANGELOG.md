@@ -7,6 +7,16 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Same engine selectable on both sides in CPU vs CPU (owner
+  request): the same-vs-same refusal, settings/game-load repair
+  and console validation are gone in both UIs (the error-dialog
+  fix action is removed with them); `score_series` now attributes
+  points by role (game-1 White instance vs Black instance, via
+  colors/game index) so mirror matches still chart correctly.
+  Verified: 173 tests (alt target dir) incl. rewritten dialog/
+  console/settings tests and a mirror-series unit test; live
+  Ember-vs-Ember match screenshot (legend Ember 1.5/0.5, lines
+  by role). Applies from the next launch.
 - Slint mode changes pause the game instead of cancelling the
   match (owner request): switching mode at any time sets the
   runner's pause flag (match stays alive and resumable with the

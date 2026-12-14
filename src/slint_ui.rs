@@ -79,7 +79,6 @@ struct PendingSearch {
 /// `ErrorAction`): reason + solution hint with a primary fix action.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SlintErrorAction {
-    FixMatchEngines,
     ResetPosition,
     FocusFen,
     Dismiss,
@@ -90,13 +89,9 @@ enum SlintErrorAction {
 fn error_action_label(
     lang: &str,
     action: &SlintErrorAction,
-    match_white: &str,
+    _match_white: &str,
 ) -> Option<String> {
     match action {
-        SlintErrorAction::FixMatchEngines => engines::all_engines()
-            .into_iter()
-            .find(|i| i.id != match_white)
-            .map(|o| l10n::tr(lang, "app.fix_black_engine", &[o.name])),
         SlintErrorAction::ResetPosition => Some(l10n::tr(lang, "app.new_game", &[])),
         SlintErrorAction::FocusFen => Some(l10n::tr(lang, "dialog.focus_fen", &[])),
         SlintErrorAction::Dismiss => None,
@@ -1180,36 +1175,11 @@ impl UiState {
         }
     }
 
-    /// Repair a same-vs-same match pair: Black becomes the first
-    /// registered engine different from White (egui parity).
-    fn fix_same_engine_match(&mut self) {
-        if let Some(other) = engines::all_engines()
-            .into_iter()
-            .find(|i| i.id != self.settings.match_white)
-        {
-            self.settings.match_black = other.id.to_string();
-        }
-        let was_fix = matches!(self.error_dialog, Some(SlintErrorAction::FixMatchEngines));
-        if was_fix {
-            self.error_dialog = None;
-            if let Some(win) = self.error_win.upgrade() {
-                let _ = win.hide();
-            }
-        }
-        self.engine_status.clear();
-        self.save_settings();
-        log::add(&format!(
-            "match engines repaired: white={} black={}",
-            self.settings.match_white, self.settings.match_black
-        ));
-    }
-
     fn apply_error_action(&mut self) {
         let Some(action) = self.error_dialog else {
             return;
         };
         match action {
-            SlintErrorAction::FixMatchEngines => self.fix_same_engine_match(),
             SlintErrorAction::ResetPosition => {
                 self.dismiss_error();
                 self.new_game();
@@ -1636,11 +1606,6 @@ impl UiState {
             _ => Mode::VsEngine,
         };
         self.settings.mode = save.mode.clone();
-        if self.settings.match_white == self.settings.match_black {
-            if let Some(other) = ids.iter().find(|id| *id != &self.settings.match_white) {
-                self.settings.match_black = other.to_string();
-            }
-        }
         self.save_settings();
         log::add(&format!(
             "loaded game {name} ({} plies) fen={}",
@@ -2112,7 +2077,6 @@ impl UiState {
                 if parts.len() == 2
                     && ids.contains(&parts[0])
                     && ids.contains(&parts[1])
-                    && parts[0] != parts[1]
                 {
                     self.settings.match_white = parts[0].to_string();
                     self.settings.match_black = parts[1].to_string();
@@ -2122,7 +2086,7 @@ impl UiState {
                         self.settings.match_white, self.settings.match_black
                     ));
                 } else {
-                    out.push_str("error: usage: matchengines <white-id> <black-id> (two different registered engines)\n");
+                    out.push_str("error: usage: matchengines <white-id> <black-id> (two registered engines)\n");
                 }
             }
             "startmatch" => {
@@ -2152,23 +2116,6 @@ impl UiState {
     }
 
     fn start_match(&mut self) {
-        if self.settings.match_white == self.settings.match_black {
-            let msg = self.tr("app.error_same_engine", &[]);
-            self.engine_status = msg.clone();
-            let detail = format!(
-                "{msg}: {} vs {}",
-                engine_name_of(&self.settings.match_white),
-                engine_name_of(&self.settings.match_black)
-            );
-            self.show_error(
-                self.tr("app.error_same_engine", &[]),
-                detail,
-                self.tr("error.match_hint", &[]),
-                SlintErrorAction::FixMatchEngines,
-            );
-            log::add("match refused: same engine on both sides");
-            return;
-        }
         self.cancel_searches();
         self.match_counter += 1;
         let match_id = self.match_counter;
@@ -3937,14 +3884,6 @@ mod tests {
         assert_eq!(
             error_action_label("en", &SlintErrorAction::FocusFen, "ember"),
             Some(l10n::tr("en", "dialog.focus_fen", &[]))
-        );
-        let other = engines::all_engines()
-            .into_iter()
-            .find(|i| i.id != "ember")
-            .unwrap();
-        assert_eq!(
-            error_action_label("en", &SlintErrorAction::FixMatchEngines, "ember"),
-            Some(l10n::tr("en", "app.fix_black_engine", &[other.name]))
         );
     }
 

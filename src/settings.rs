@@ -141,13 +141,6 @@ impl Settings {
         if let Some(v) = get_int(text, "WindowY") {
             s.window_y = v.clamp(-10000, 10000) as i32;
         }
-        // A persisted same-vs-same pair would make Start refuse forever;
-        // repair it to the first different registered engine.
-        if s.match_white == s.match_black {
-            if let Some(other) = ids.iter().find(|id| **id != s.match_white) {
-                s.match_black = other.to_string();
-            }
-        }
         s
     }
 
@@ -301,7 +294,7 @@ mod tests {
         assert_eq!(unknown_engine.opponent_engine, "ember");
         let same_pair =
             Settings::from_json("{\"MatchWhite\": \"ember\", \"MatchBlack\": \"ember\"}");
-        assert_ne!(same_pair.match_white, same_pair.match_black);
-        assert_eq!(same_pair.match_black, "qwen4");
+        assert_eq!(same_pair.match_white, "ember");
+        assert_eq!(same_pair.match_black, "ember", "same-engine pair is preserved");
     }
 }
