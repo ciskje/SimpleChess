@@ -12,6 +12,13 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: Slint hanging markers are a whole-square tint instead
+      of egui's red corner dot (owner report: red dots for attacks
+      do not appear with the human) — draw the egui dot
+      (top-right, r=0.09 cell, rgb(220,40,40)) and drop the tint —
+      done: Verified: alt-target test-instance screenshot in
+      VsEngine with a hanging pawn shows the red corner dot and
+      no square tint (2026-12-12). Applies from the next launch
 - [x] `ui`: Slint mode radio desync (owner report: Against engine
       shown selected but app stays in Analysis, Black never moves)
       — overriding `checked` on RadioButtons breaks group sync so

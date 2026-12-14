@@ -7,6 +7,12 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.10.0.0 in development
 
+- Slint hanging markers now match egui (owner report): a red
+  dot in the square's top-right corner (r=0.09 cell,
+  rgb(220,40,40)) on hanging pieces under Visual hints, instead
+  of the previous whole-square red tint that read as a generic
+  highlight. Verified: alt-target test-instance screenshot in
+  VsEngine with a hanging pawn (dot visible, no tint).
 - Slint mode/color radios replaced with custom drawn options
   (owner report: "Against engine" appeared selected while the
   app stayed in Analysis mode and Black never moved). Root

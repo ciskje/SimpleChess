@@ -10,6 +10,7 @@ export struct SquareData {
     bg: color,
     img: image,
     sel: bool,
+    hangdot: bool,
 }
 
 export struct PromotionOption {
@@ -682,6 +683,14 @@ export component AppWindow inherits Window {
                                 height: 52px;
                                 x: 6px;
                                 y: 6px;
+                            }
+                            if data.hangdot: Rectangle {
+                                x: 48px;
+                                y: 4px;
+                                width: 12px;
+                                height: 12px;
+                                border-radius: 6px;
+                                background: #dc2828;
                             }
                         }
                     }

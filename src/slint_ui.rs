@@ -2589,12 +2589,6 @@ fn square_bg(state: &UiState, sq: AppSquare) -> slint::Color {
             c = blend(c, slint::Color::from_argb_u8(90, 255, 220, 80));
         }
     }
-    if state.view_ply.is_none()
-        && state.settings.show_hints
-        && state.hanging.iter().any(|h| h.square == sq)
-    {
-        c = blend(c, slint::Color::from_argb_u8(120, 200, 40, 40));
-    }
     let is_target = state
         .targets
         .iter()
@@ -2697,6 +2691,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                 bg: square_bg(state, sq),
                 img,
                 sel: state.selected == Some(sq),
+                hangdot: state.view_ply.is_none()
+                    && state.settings.show_hints
+                    && state.hanging.iter().any(|h| h.square == sq),
             });
         }
     }
