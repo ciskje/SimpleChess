@@ -254,7 +254,7 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.12.0.0`** (in development, unreleased). Update this line
+- **Current: `0.12.0.0`** (released 2026-12-22). Update this line
   in the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's

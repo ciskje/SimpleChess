@@ -5,7 +5,7 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.12.0.0 in development
+## v0.12.0.0 — 2026-12-22
 
 - Legacy egui/eframe fallback removed (owner request 2026-12-22):
   slint is the only window; removed `--egui`/`run_gui`, the eframe/egui

@@ -185,6 +185,16 @@ Default engine (opponent/analysis): `qwen4`. Default match pair:
 blind-spec path described above; the conformance loop picks them up
 automatically once registered.
 
+## Download
+
+Windows installers (`SimpleChess-<version>-Setup.exe`) are published in
+the [GitHub Releases](https://github.com/ciskje/SimpleChess/releases)
+section; the latest two versions are kept. The installer places the
+app under Program Files with Start Menu/desktop shortcuts and an
+uninstall entry. Inside the installer just download the asset and run
+it (unsigned local build: SmartScreen may ask for "More info" → "Run
+anyway").
+
 ## Build and run
 
 **Prerequisites:** [Rust](https://rustup.rs) (stable). On Windows the
