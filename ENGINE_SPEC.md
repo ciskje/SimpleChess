@@ -2,18 +2,30 @@
 
 > **Assignment**: write a new chess engine for SimpleChess from
 > scratch, as an original implementation by its author. The
-> deliverable is one file: `src/engines/multicore/<engine-id>.rs`.
+> deliverable is **two files**: the multi-core engine
+> `src/engines/multicore/<engine-id>.rs` and its single-core twin
+> `src/engines/singlecore/<engine-id>sc.rs` (both mandatory — see
+> §1 and §3.11).
 >
 > **Template — the integrator fills in three values before handing
-> this out** (replace every placeholder token in this file):
+> this out** (replace every placeholder token in this file). All three
+> are **derived from the name of the AI model that is writing the
+> engine** (its author identity), never from arbitrary codenames:
 >
-> | Token | Meaning | Example |
+> | Token | Meaning | Derivation |
 > |---|---|---|
-> | `<engine-id>` | lowercase id, stable forever | `falcon` |
-> | `<Author>` | author display name (metadata + UI) | `Falcon` |
-> | `<Name>` | PascalCase prefix for the engine struct | `Falcon` |
+> | `<engine-id>` | lowercase id, stable forever | the writing AI's model name, lowercased with spaces/punctuation removed (short version/qualifier only if needed for uniqueness) |
+> | `<Author>` | author display name (metadata + UI) | the writing AI's model name as displayed |
+> | `<Name>` | PascalCase prefix for the engine struct | PascalCase form of the same name |
 >
-> The integrator also adds the `engine.<engine-id>.desc` row to
+> Example: the model `Mistral 5 Nano` writes with `<engine-id>` =
+> `mistral5nano`, `<Author>` = `Mistral 5 Nano`, `<Name>` =
+> `Mistral5Nano` (single-core twin: id `mistral5nanosc`, same name).
+> `info().id`, `info().name`, `info().author`, the struct name, both
+> file names and both `description_key`s must all follow this naming.
+>
+> The integrator also adds the two description rows
+> `engine.<engine-id>.desc` and `engine.<engine-id>sc.desc` to
 > `src/l10n.rs` before delivery (see §6 step 1).
 
 ## 0. Isolation rules — FUNDAMENTAL
@@ -47,8 +59,9 @@ the assignment (see §5).
 If anything here is ambiguous, choose the simplest legal behavior
 satisfying the contract and note the assumption in a code comment and
 in your final report. Do not edit any file other than
-`src/engines/multicore/<engine-id>.rs` (registration is done by the integrator
-after delivery — see §6).
+`src/engines/multicore/<engine-id>.rs` and
+`src/engines/singlecore/<engine-id>sc.rs` (registration is done by the
+integrator after delivery — see §6).
 
 ## 1. What you are building
 
@@ -70,16 +83,21 @@ Hard constraints (from the project rules):
 - All source text in English (identifiers, comments, test names).
 - The engine is created fresh per game and must keep no mutable state
   across `search()` calls (immutable configuration fields are fine).
-- **Multi-core by default**: when the machine reports more than one
-  available CPU core, the search MUST exploit the cores (std threads,
-  §3.11). A single-threaded search is acceptable only where there is
-  nothing to parallelize (no legal moves, one legal move, depth 0), or
-  when the assignment explicitly requests a single-core variant
-  (`<engine-id>` ending in `sc`, `EngineInfo.multicore: false`, §3.11).
+- **Two variants, always**: every engine is delivered in **two
+  versions** — a multi-core engine (`<engine-id>`, `multicore: true`)
+  and a single-core twin (`<engine-id>sc`, `multicore: false`), in the
+  two files named above. The multi-core variant MUST exploit the
+  machine's available CPU cores (std threads, §3.11); the single-core
+  twin runs the same search and evaluation sequentially on the calling
+  thread. Both are mandatory deliverables, not alternatives: a
+  submission with only one of the two files is incomplete. Both must
+  pass §4 and meet §5.
 
 ## 2. Allowed API (verbatim)
 
 ### 2.1 Module skeleton
+
+Multi-core file — `src/engines/multicore/<engine-id>.rs`:
 
 ```rust
 use crate::board::{Board, Color, PieceKind};
@@ -95,7 +113,7 @@ pub fn info() -> EngineInfo {
         author: "<Author>",
         version: "0.1.0",
         description_key: "engine.<engine-id>.desc",
-        multicore: true, // false only for an assigned single-core variant (§3.11)
+        multicore: true,
     }
 }
 
@@ -124,6 +142,36 @@ impl ChessEngine for <Name>Engine {
     }
 }
 ```
+
+Single-core twin — `src/engines/singlecore/<engine-id>sc.rs`:
+
+```rust
+pub fn info() -> EngineInfo {
+    EngineInfo {
+        id: "<engine-id>sc",
+        name: "<Author>",
+        author: "<Author>",
+        version: "0.1.0",
+        description_key: "engine.<engine-id>sc.desc",
+        multicore: false,
+    }
+}
+
+pub struct <Name>ScEngine {
+    // same immutable configuration as the multi-core engine
+}
+
+pub fn create() -> <Name>ScEngine {
+    <Name>ScEngine { /* ... */ }
+}
+```
+
+Both files expose the same `info()` / `create()` / `ChessEngine` shape;
+`id`, `description_key` and `multicore` differ exactly as shown (`name`
+and `author` are identical and both equal the name of the AI model
+that wrote the engine — `id` and `<Name>` derive from that same name
+as described in the header; the UI shows the same base name with the
+⚡ marker only on the multi-core variant).
 
 ### 2.2 Types from `crate::engine`
 
@@ -307,17 +355,21 @@ impl Board {
    from a custom FEN skip the book. (If you test your engine directly
    from the start position, expect the same game every time — the
    variation happens in the runner, before your search.)
-11. **Multi-core by default; single-core variants only when
-    assigned**: parallelize the search across the machine's CPU cores.
-    A single-core engine is allowed only when the assignment explicitly
-    asks for the single-core variant of an engine (`<engine-id>` ends
-    in `sc`, `EngineInfo.multicore: false`, single-threaded search
-    polling `ctx.tick()` throughout). It is otherwise held to the same
-    contract as a multi-core engine: identical ranking for any worker
-    count is trivial, and the deadline, cancellation, reporting and
-    fairness rules below apply unchanged (node total is its own counter
-    written to `ctx.nodes` / `SearchOutput.nodes`, progress callback
-    from the search thread once per completed depth).
+11. **Both variants are mandatory**: every engine ships as a
+    multi-core version (id `<engine-id>`, `multicore: true`) **and** a
+    single-core twin (id `<engine-id>sc`, `multicore: false`). The
+    multi-core variant parallelizes the search across the machine's
+    CPU cores (unless there is nothing to parallelize: no legal moves,
+    one legal move, depth 0). The single-core twin performs the same
+    search and evaluation sequentially on the calling thread, polling
+    `ctx.tick()` throughout; it is otherwise held to the same contract:
+    deadline, cancellation, reporting and fairness rules below apply
+    unchanged (node total is its own counter written to `ctx.nodes` /
+    `SearchOutput.nodes`, progress callback from the search thread once
+    per completed depth). For the same board, `max_depth` and `seed`
+    the two variants must return the same top move, scores and PVs at
+    every completed depth — only the worker parallelism (and therefore
+    speed and node totals) differs.
     - Worker count: `std::thread::available_parallelism()`, capped by
       the number of root moves (and by a sane hard cap of your choice);
       with one available core the search must still work — and return
@@ -351,7 +403,8 @@ impl Board {
 
 ## 4. Conformance positions (must pass)
 
-Your module must include `#[cfg(test)]` tests covering at least:
+Both delivered modules must include `#[cfg(test)]` tests covering at
+least (the twin's tests may duplicate the same conformance table):
 
 | Position (FEN) | Requirement |
 |---|---|
@@ -377,16 +430,17 @@ must find, never *how*.)
   intentionally lists no techniques or terms — researching which
   modern positional evaluation methods exist, judging which ones fit
   this engine and implementing them correctly is the core of the
-  work. The same standard applies to every assignment (`multicore`
+  work. The same standard applies to both variants (`multicore`
   and `sc`). Material-only play, ignoring developed positional
   knowledge, is a rejection reason.
-- **Multi-core**: per §3.11 the search must use the machine's
-  available cores (deterministic parallel root split or equivalent);
-  only an explicitly assigned single-core variant (`sc`,
-  `multicore: false`) may run single-threaded. Expect `--diag` to
-  compare you against the other engines on the same hardware — a
-  single-threaded submission that was not assigned as a single-core
-  variant does not conform, even if every §4 position passes.
+- **Two versions (single-core + multi-core)**: per §3.11 every engine
+  is delivered as both variants. The multi-core search must use the
+  machine's available cores (deterministic parallel root split or
+  equivalent); its single-core twin (`sc`, `multicore: false`) runs the
+  same search sequentially. Expect `--diag` to compare both against
+  the other engines on the same hardware — a multi-core engine that
+  runs single-threaded, or a missing single-core twin, does not
+  conform even if every §4 position passes.
 - Depth 3 from the start position should complete in well under 2 s
   on a modern laptop core; budget-capped searches must still return
   their last completed depth (see §3.5).
@@ -397,16 +451,20 @@ must find, never *how*.)
 
 ## 6. Delivery & registration (integrator steps, not yours)
 
-After you deliver `src/engines/multicore/<engine-id>.rs` and report, the
+After you deliver both files (`src/engines/multicore/<engine-id>.rs`
+and `src/engines/singlecore/<engine-id>sc.rs`) and report, the
 integrator:
 
-1. Adds the `engine.<engine-id>.desc` row to `src/l10n.rs` (all five
-   languages) and `"<engine-id>"` to the registry in
-   `src/engines/mod.rs` (`all_engines()` + `create_engine()` arm).
+1. Checks that `<engine-id>`, `<Author>`, `<Name>` and the file names
+   are derived from the writing AI's model name (header rule), then
+   adds the `engine.<engine-id>.desc` and `engine.<engine-id>sc.desc`
+   rows to `src/l10n.rs` (all five languages each) and both ids
+   (`"<engine-id>"`, `"<engine-id>sc"`) to the registry in
+   `src/engines/mod.rs` (`all_engines()` + `create_engine()` arms).
 2. Runs the project conformance loop (it automatically covers every
-   registered engine: mate-in-1, free queen, legality, deadline abort),
-   `--selfcheck`, and `--diag` (per-engine depth-3 bench showing your
-   engine next to the others).
+   registered engine, both variants included: mate-in-1, free queen,
+   legality, deadline abort), `--selfcheck`, and `--diag` (per-engine
+   depth-3 bench showing both your variants next to the others).
 3. Records the delivery in `TODO.md`/`CHANGELOG.md` with your engine
    version from `info()`.
 
@@ -418,15 +476,17 @@ of opening it.
 ## 7. Suggested session prompt (after filling in the three values)
 
 ```text
-Read ENGINE_SPEC.md in this repository and implement ONLY
-src/engines/multicore/<engine-id>.rs from it, from scratch. Hard isolation
+Read ENGINE_SPEC.md in this repository and implement ONLY the two
+deliverable files, src/engines/multicore/<engine-id>.rs (multi-core)
+and src/engines/singlecore/<engine-id>sc.rs (single-core twin), from
+scratch — every engine has both versions. Hard isolation
 rule: do not open any other engine module in src/engines/, do not
 read the search / evaluation implementation in src/engine.rs
 (AlphaBetaEngine, negamax, quiescence, evaluate, PST tables,
 EngineConfig) or PLAN.md sections 5.3-5.5/5.9, and do not use git
 history to recover any of that code. Allowed: ENGINE_SPEC.md itself
 and the public API of src/board.rs (§2.3 of the spec). Include the
-§4 conformance tests inside <engine-id>.rs. Edit no other file.
+§4 conformance tests inside both files. Edit no other file.
 Before designing the evaluation, research modern chess-engine
 evaluation techniques on the web (the spec deliberately lists none):
 this is required, §5. When done, run `cargo test --release` filtered

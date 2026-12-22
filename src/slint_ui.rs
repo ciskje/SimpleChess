@@ -1,10 +1,8 @@
-//! Slint UI (PLAN.md section 12): the default window since the
-//! 0.9.0 flip (increments 1–3 reached egui parity); the egui window
-//! remains available behind `--egui`.
+//! Slint UI (PLAN.md section 12): the only window (the legacy egui
+//! fallback was removed 2026-12-22).
 //! Searches and the match runner run on the shared engine thread
-//! (`crate::engine::run_engine_thread`, same as egui); a Slint
-//! `Timer` drains its event channel, the feedback console channel
-//! and refreshes the view (mirrors egui's poll pattern).
+//! (`crate::engine::run_engine_thread`); a Slint `Timer` drains its
+//! event channel, the feedback console channel and refreshes the view.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -199,6 +197,7 @@ struct UiState {
     opp_depth: u32,
     opp_time_ms: u64,
     opp_budget_sig: RefCell<String>,
+    engine_pool_sig: RefCell<String>,
     match_records: Vec<GameRecord>,
     match_running: bool,
     match_paused: bool,
@@ -361,7 +360,8 @@ impl Drop for UiState {
 
 impl UiState {
     fn new() -> Self {
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        settings.enforce_multicore_engines();
         let lang = l10n::resolve(&settings.language, l10n::system_locale().as_deref()).to_string();
         let mode = initial_mode(&settings.mode);
         let player_color = if settings.player_color == "black" {
@@ -454,6 +454,7 @@ impl UiState {
             opp_depth: 2,
             opp_time_ms: 1000,
             opp_budget_sig: RefCell::new(String::new()),
+            engine_pool_sig: RefCell::new(String::new()),
             match_records: Vec::new(),
             match_running: false,
             match_paused: false,
@@ -461,8 +462,8 @@ impl UiState {
             match_total: 0,
             match_seed: 1,
             match_counter: 0,
-            match_white_id: "ember",
-            match_black_id: "random",
+            match_white_id: "qwen4",
+            match_black_id: "glimmer",
             match_cancel: None,
             match_pause: None,
             error_dialog: None,
@@ -488,6 +489,21 @@ impl UiState {
 
     fn save_settings(&self) {
         self.settings.save();
+    }
+
+    /// Toggle the engine-pool filter (multi-core vs single-core) and keep
+    /// every selection inside the newly active pool.
+    fn set_multicore(&mut self, multicore: bool) {
+        self.settings.multicore = multicore;
+        self.settings.enforce_multicore_engines();
+        self.save_settings();
+        if self.mode == Mode::EngineMatch {
+            self.match_eval = None;
+            self.eval_trace.clear();
+            self.material_trace.clear();
+        } else {
+            self.after_position_change();
+        }
     }
 
     fn set_language(&mut self, setting: &str) {
@@ -2905,9 +2921,11 @@ fn eval_x_frac(idx: usize, n: usize) -> f32 {
     (40.0 + idx as f32 / (n - 1) as f32 * (328.0 - 46.0)) / 328.0
 }
 
-/// SVG line + head commands for a board arrow (egui geometry:
-/// 64px cells on the 512px board, tail/tip inset 0.18 cell,
-/// head 0.22 x 0.13 cell), shared by the green and yellow arrows.
+/// SVG line + head commands for a board arrow (64px cells on the
+/// 512px viewbox, shared by the green and yellow arrows). Tail and
+/// head tip sit exactly on the two square centers; the shaft ends at
+/// the base of a sharper arrowhead (0.36 x 0.28 cell) so the thick
+/// stroke never blunts the point.
 fn arrow_commands(from: AppSquare, to: AppSquare, flipped: bool) -> (String, String) {
     let center = |sq: AppSquare| {
         let col = if flipped { 7 - sq.file() } else { sq.file() };
@@ -2920,19 +2938,22 @@ fn arrow_commands(from: AppSquare, to: AppSquare, flipped: bool) -> (String, Str
     let dy = by - ay;
     let len = (dx * dx + dy * dy).sqrt().max(1.0);
     let (ux, uy) = (dx / len, dy / len);
-    let tip = (bx - ux * 64.0 * 0.18, by - uy * 64.0 * 0.18);
-    let tail = (ax + ux * 64.0 * 0.18, ay + uy * 64.0 * 0.18);
+    let tip = (bx, by);
+    let tail = (ax, ay);
+    let head_len = 64.0 * 0.36;
+    let head_half = 64.0 * 0.14;
+    let base = (tip.0 - ux * head_len, tip.1 - uy * head_len);
     let perp = (-uy, ux);
     let h1 = (
-        tip.0 - ux * 64.0 * 0.22 + perp.0 * 64.0 * 0.13,
-        tip.1 - uy * 64.0 * 0.22 + perp.1 * 64.0 * 0.13,
+        base.0 + perp.0 * head_half,
+        base.1 + perp.1 * head_half,
     );
     let h2 = (
-        tip.0 - ux * 64.0 * 0.22 - perp.0 * 64.0 * 0.13,
-        tip.1 - uy * 64.0 * 0.22 - perp.1 * 64.0 * 0.13,
+        base.0 - perp.0 * head_half,
+        base.1 - perp.1 * head_half,
     );
     (
-        format!("M {:.1} {:.1} L {:.1} {:.1}", tail.0, tail.1, tip.0, tip.1),
+        format!("M {:.1} {:.1} L {:.1} {:.1}", tail.0, tail.1, base.0, base.1),
         format!(
             "M {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} Z",
             tip.0, tip.1, h1.0, h1.1, h2.0, h2.1
@@ -3116,8 +3137,24 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         }
     }
     ui.set_player_color(if state.player_color == PieceColor::White { 0 } else { 1 });
-    ui.set_opponent_index(engine_index(&state.settings.opponent_engine));
-    ui.set_analysis_index(engine_index(&state.settings.analysis_engine));
+    ui.set_multicore(state.settings.multicore);
+    let multicore = state.settings.multicore;
+    let pool_sig = if multicore { "multicore" } else { "singlecore" };
+    {
+        let mut cached = state.engine_pool_sig.borrow_mut();
+        if *cached != pool_sig {
+            *cached = pool_sig.to_string();
+            drop(cached);
+            ui.set_engines(slint::ModelRc::new(slint::VecModel::from(
+                engines::engines_for_mode(multicore)
+                    .into_iter()
+                    .map(|i| slint::SharedString::from(engines::display_name(&i)))
+                    .collect::<Vec<_>>(),
+            )));
+        }
+    }
+    ui.set_opponent_index(engine_index(&state.settings.opponent_engine, multicore));
+    ui.set_analysis_index(engine_index(&state.settings.analysis_engine, multicore));
     ui.set_language_index(language_index(&state.settings.language));
     ui.set_theme_index(theme_index(&state.settings.theme));
     ui.set_win_theme(state.settings.theme.as_str().into());
@@ -3251,8 +3288,8 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             ui.set_promotion_options(slint::ModelRc::new(slint::VecModel::from(rows)));
         }
     }
-    ui.set_match_white_index(engine_index(&state.settings.match_white));
-    ui.set_match_black_index(engine_index(&state.settings.match_black));
+    ui.set_match_white_index(engine_index(&state.settings.match_white, multicore));
+    ui.set_match_black_index(engine_index(&state.settings.match_black, multicore));
     ui.set_match_games_index(
         MATCH_GAME_PRESETS
             .iter()
@@ -3284,9 +3321,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         });
     ui.set_show_score(score_text.is_some());
     ui.set_score_text(score_text.unwrap_or_default().into());
-    // Board arrows (egui geometry: 64px cells, tail/tip inset
-    // 0.18 cell, head 0.22 x 0.13 cell): solid green for the Hint
-    // or last match move; dashed yellow (drawn under it in the
+    // Board arrows (64px cells on the 512 viewbox, square-center
+    // anchored, 0.36 x 0.28 cell sharp head): solid green for the
+    // Hint or last match move; dashed yellow (drawn under it in the
     // .slint) for the thinking engine's first move.
     let (arrow_line, arrow_head) = match state.arrow_move() {
         Some((from, to)) => arrow_commands(from, to, state.settings.flipped),
@@ -3512,19 +3549,6 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             && !state.consistent_book_lines().is_empty(),
     );
     ui.set_board_flipped(state.settings.flipped);
-    let engines_text = engines::all_engines()
-        .iter()
-        .map(|info| {
-            format!(
-                "{} {} — {}",
-                engines::display_name(&info),
-                info.version,
-                state.tr(info.description_key, &[])
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    ui.set_engines_text(engines_text.into());
 }
 
 fn mode_index(m: Mode) -> i32 {
@@ -3545,16 +3569,16 @@ fn mode_from_index(i: i32) -> Mode {
     }
 }
 
-fn engine_index(id: &str) -> i32 {
-    engines::all_engines()
+fn engine_index(id: &str, multicore: bool) -> i32 {
+    engines::engines_for_mode(multicore)
         .iter()
         .position(|i| i.id == id)
         .map(|i| i as i32)
         .unwrap_or(0)
 }
 
-fn engine_name_at(idx: i32) -> EngineId {
-    engines::all_engines()
+fn engine_name_at(idx: i32, multicore: bool) -> EngineId {
+    engines::engines_for_mode(multicore)
         .get(idx.max(0) as usize)
         .map(|i| i.id)
         .unwrap_or(engines::DEFAULT_ENGINE)
@@ -3606,12 +3630,6 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
         slint::SharedString::from(state.tr("app.white", &[])),
         slint::SharedString::from(state.tr("app.black", &[])),
     ])));
-    ui.set_engines(slint::ModelRc::new(slint::VecModel::from(
-        engines::all_engines()
-            .into_iter()
-            .map(|i| slint::SharedString::from(engines::display_name(&i)))
-            .collect::<Vec<_>>(),
-    )));
     ui.set_languages(slint::ModelRc::new(slint::VecModel::from(
         std::iter::once(state.tr("app.system_default", &[]))
             .chain(l10n::AUTONYMS.iter().map(|s| s.to_string()))
@@ -3664,7 +3682,8 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_games_label(state.tr("app.games", &[]).into());
     ui.set_budget_label(state.tr("app.budget", &[]).into());
     ui.set_standings_label(state.tr("app.standings", &[]).into());
-    ui.set_engines_heading_label(state.tr("app.engines", &[]).into());
+    ui.set_multicore_label(state.tr("app.multicore", &[]).into());
+    ui.set_tip_multicore(state.tr("tip.multicore", &[]).into());
     ui.set_tip_new_game(state.tr("tip.new_game", &[]).into());
     ui.set_tip_undo(state.tr("tip.undo", &[]).into());
     ui.set_tip_flip(state.tr("tip.flip", &[]).into());
@@ -4003,7 +4022,8 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let st = state.clone();
     ui.on_opponent_changed(move |idx| {
         let mut s = st.borrow_mut();
-        s.settings.opponent_engine = engine_name_at(idx).to_string();
+        let multicore = s.settings.multicore;
+        s.settings.opponent_engine = engine_name_at(idx, multicore).to_string();
         s.save_settings();
     });
     let ui_weak = ui.as_weak();
@@ -4011,10 +4031,19 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     ui.on_analysis_changed(move |idx| {
         if let Some(ui) = ui_weak.upgrade() {
             let mut s = st.borrow_mut();
-            s.settings.analysis_engine = engine_name_at(idx).to_string();
+            let multicore = s.settings.multicore;
+            s.settings.analysis_engine = engine_name_at(idx, multicore).to_string();
             s.save_settings();
             s.after_position_change();
             drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_multicore_changed(move |checked| {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().set_multicore(checked);
             refresh(&ui, &st.borrow());
         }
     });
@@ -4126,13 +4155,15 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let st = state.clone();
     ui.on_match_white_changed(move |idx| {
         let mut s = st.borrow_mut();
-        s.settings.match_white = engine_name_at(idx).to_string();
+        let multicore = s.settings.multicore;
+        s.settings.match_white = engine_name_at(idx, multicore).to_string();
         s.save_settings();
     });
     let st = state.clone();
     ui.on_match_black_changed(move |idx| {
         let mut s = st.borrow_mut();
-        s.settings.match_black = engine_name_at(idx).to_string();
+        let multicore = s.settings.multicore;
+        s.settings.match_black = engine_name_at(idx, multicore).to_string();
         s.save_settings();
     });
     let st = state.clone();
@@ -4444,17 +4475,33 @@ mod tests {
     #[test]
     fn error_action_labels_match_egui_sites() {
         assert_eq!(
-            error_action_label("en", &SlintErrorAction::Dismiss, "ember"),
+            error_action_label("en", &SlintErrorAction::Dismiss, "qwen4"),
             None
         );
         assert_eq!(
-            error_action_label("en", &SlintErrorAction::ResetPosition, "ember"),
+            error_action_label("en", &SlintErrorAction::ResetPosition, "qwen4"),
             Some(l10n::tr("en", "app.new_game", &[]))
         );
         assert_eq!(
-            error_action_label("en", &SlintErrorAction::FocusFen, "ember"),
+            error_action_label("en", &SlintErrorAction::FocusFen, "qwen4"),
             Some(l10n::tr("en", "dialog.focus_fen", &[]))
         );
+    }
+
+    #[test]
+    fn arrows_anchor_square_centers_and_end_shaft_at_head_base() {
+        let a4 = AppSquare::from_coords(0, 3);
+        let b2 = AppSquare::from_coords(1, 1);
+        let (line, head) = arrow_commands(a4, b2, false);
+        assert!(line.starts_with("M 32.0 288.0 "), "tail at a4 centre: {line}");
+        assert!(head.starts_with("M 96.0 416.0 "), "tip at b2 centre: {head}");
+        assert!(
+            !line.ends_with("96.0 416.0"),
+            "shaft must stop at the arrowhead base, not cover its tip: {line}"
+        );
+        let (flipped_line, flipped_head) = arrow_commands(a4, b2, true);
+        assert!(flipped_line.starts_with("M 480.0 224.0 "), "{flipped_line}");
+        assert!(flipped_head.starts_with("M 416.0 96.0 "), "{flipped_head}");
     }
 
     #[test]
@@ -4579,7 +4626,7 @@ mod tests {
         st.board = AppBoard::startpos();
         assert_eq!(st.thinking_arrow_move(), None, "idle: no search, no arrow");
         // Opponent thinking: its live progress top drives the arrow.
-        st.opponent_pending = pending("ember");
+        st.opponent_pending = pending("qwen4");
         st.opp_live_top = vec![cand("e2e4")];
         assert_eq!(
             st.thinking_arrow_move(),
@@ -4589,7 +4636,7 @@ mod tests {
         assert_eq!(st.thinking_arrow_move(), None, "illegal candidate never drawn");
         // Analysis thinking (opponent done): the analysis best shows.
         st.opponent_pending = None;
-        st.analysis_pending = pending("ember");
+        st.analysis_pending = pending("qwen4");
         st.candidates = vec![cand("d2d4")];
         assert_eq!(
             st.thinking_arrow_move(),
@@ -4671,7 +4718,7 @@ mod tests {
             game_index: 0,
             ply: 0,
             uci: uci.to_string(),
-            engine_id: "ember",
+            engine_id: "qwen4",
             nodes: 0,
             score,
             book,

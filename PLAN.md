@@ -9,8 +9,8 @@
 > architectures, no out-of-scope features.
 >
 > **Central purpose**: the program hosts **interchangeable chess
-> engines written by different AIs** (e.g. an "Ember" engine and a
-> "Qwen4" engine), all behind the same interface (§4.2bis/§5), so the
+> engines written by different AIs** (e.g. a "Qwen4" engine and a
+> "Glimmer" engine), all behind the same interface (§4.2bis/§5), so the
 > user can play against the chosen opponent and, above all, **pit
 > them against each other** (Engine vs Engine mode and the `--match`
 > CLI, §6.6) under equal, reproducible conditions.
@@ -50,7 +50,7 @@ needs nothing else:
 - you can pit **two registered engines** against each other in
   automatic games (colors alternate every game, identical move budget
   for both, standings and exportable PGN; §6.6) — also from the
-  command line (`--match ember <engine-id>`, §5.9), without opening the window;
+  command line (`--match qwen4 <engine-id>`, §5.9), without opening the window;
 - a comfortable board, legal moves highlighted on click;
 - while you play, the app helps you: suggested best move, position
   evaluation, hanging pieces, comments on your moves ("good",
@@ -67,8 +67,8 @@ needs nothing else:
   never an outbound connection — binding it is on by default at GUI
   launch (`127.0.0.1:8765`; LAN bind is explicit opt-in), disable with
   `--port off` / env.
-- At **build** time: `eframe` and `shakmaty` come from crates.io the
-  first time (`cargo build`); afterwards the executable is autonomous.
+- At **build** time: `slint`, `shakmaty` and `image` come from crates.io
+  the first time (`cargo build`); afterwards the executable is autonomous.
 - No networking/engine crates: the only dependencies are those in §2.
 
 ### Out of scope for v1 — do NOT implement
@@ -93,7 +93,7 @@ needs nothing else:
 | Engines | **Common `ChessEngine` trait in `src/engine.rs` + compile-time registry in `src/engines/`** (§5.9): shared alpha-beta baseline, one module per authoring AI | Total offline, no external binary; every AI writes its file behind the same contract and they get played against each other |
 | Match | Pure runner in `src/match.rs` (rules, standings, PGN), used by UI and `--match` CLI | The same fair game in-window and headless; testable without a GUI |
 | Evaluation | Material + piece-square tables + mobility (§5.5) | Classic, simple, surprisingly effective at depth 3–4 |
-| GUI | **Slint** (default window since 0.9.0.0; legacy **`eframe`/`egui`** behind `--egui`, §12) | Standard widgets with platform styling (native-feel menus/dialogs); egui retained as fallback |
+| GUI | **Slint** (the only window since 0.9.0.0; legacy egui/eframe fallback removed 2026-12-22) | Standard widgets with platform styling (native-feel menus/dialogs) |
 | Engine thread | 1 dedicated thread + `std::sync::mpsc`, `AtomicBool` cancellation flag | No tokio/async: smaller error surface |
 | Randomness for easy levels | Tiny xorshift64* PRNG written in `engine.rs` | No extra crate |
 | Interface | EFIGS l10n keys via `src/l10n.rs` (see AGENTS.md §Languages; "Italian" elsewhere in this plan = the `it` row, never hardcoded) | House habit from MandelF |
@@ -120,9 +120,11 @@ SimpleChess/
 ├── assets/pieces/            ← embedded piece PNGs (tools/make_pieces.py)
 ├── run.sh / run.bat          ← launchers (release build on SSD scratch)
 └── src/
-    ├── main.rs               ← entry point: eframe window or CLI
+    ├── main.rs               ← entry point: Slint window or CLI
     │                           (--selfcheck / --diag / --bench / --match / --console / --port, §5.9)
-    ├── app.rs                ← app state, UI loop, UI event handling
+    ├── app.rs                ← UI-free helpers: saved games, snapshot JSON,
+    │                           console dispatch, presets
+    ├── slint_ui.rs           ← Slint window state, handlers, view refresh
     ├── board.rs              ← the ONLY file talking to shakmaty (§4.1)
     ├── engine.rs             ← ChessEngine trait, shared types, configurable
     │                           alpha-beta baseline, PRNG (§5)
@@ -130,17 +132,17 @@ SimpleChess/
     │   ├── mod.rs            ← REGISTRY: EngineInfo of every engine +
     │   │                           create_engine(id) (§5.9)
     │   ├── multicore/        ← parallel engines (multicore: true):
-    │   │   │                     qwen4.rs deepseek1214.rs spark.rs
-    │   │   │                     orion.rs glimmer.rs mistral5nano.rs
+    │   │   │                     qwen4.rs glimmer.rs mistral5nano.rs
+    │   │   │                     museember11.rs deepseekv41flash1214.rs
     │   └── singlecore/       ← sequential engines (multicore: false):
-    │       │                     ember.rs qwen4.rs deepseek.rs
-    │       │                     deepseek1214.rs argon.rs spark.rs
-    │       │                     mistral5nanosc.rs
+    │       │                     qwen4.rs argon.rs qwen4mxfp8.rs
+    │       │                     mistral5nanosc.rs museember11sc.rs
+    │       │                     deepseekv41flash1214sc.rs
     │       └── random.rs     ← Random engine (match/CLI smoke tests only)
     ├── match.rs              ← engine-vs-engine runner: color schedule,
     │                           adjudication, standings, PGN (§6.6)
     ├── feedback.rs           ← TCP feedback command port (AGENTS.md §Feedback port)
-    ├── pieces.rs             ← embedded piece PNGs → egui textures
+    ├── pieces.rs             ← embedded piece PNG bytes → Slint images
     ├── version.rs l10n.rs settings.rs log.rs   ← workflow modules (AGENTS.md)
     └── analysis.rs           ← coach move classification, hanging pieces,
                                 opening, material (§7; milestone M4)
@@ -148,22 +150,29 @@ SimpleChess/
 
 Rules:
 
-- `app.rs` holds the egui UI and state; it uses `board.rs` for anything
-  chess-related, never `shakmaty` directly.
+- `slint_ui.rs` holds the Slint UI and state; it uses `board.rs` for
+  anything chess-related, never `shakmaty` directly. `app.rs` holds the
+  UI-free shared helpers (saved games, snapshot JSON, console dispatch).
 - `engine.rs` knows nothing about the UI: it receives FEN + parameters,
   returns typed results over a channel. It must never block the UI.
 - **`src/engines/<multicore|singlecore>/<id>.rs` = one file per
-  authoring AI**, in the folder matching its `multicore` flag (new
-  engines are multi-core, §3.11 of ENGINE_SPEC.md; `singlecore/`
-  holds the sequential engines and owner-assigned SC derivations).
-  Display names carry no `SC` suffix: the ⚡ marker on multi-core
-  names is the only UI distinction between a multi-core engine and
-  its single-core twin (registry ids keep the `sc` suffix forever).
+  authoring AI per variant**: every engine ships **two mandatory
+  versions** — multi-core (`multicore/<id>.rs`, id `<id>`,
+  `multicore: true`) and single-core twin
+  (`singlecore/<id>sc.rs`, id `<id>sc`, `multicore: false`,
+  sequential search, same ranking), §1/§3.11 of ENGINE_SPEC.md
+  (owner request 2026-12-22); ids, display/author names, struct names
+  and file names are derived from the writing AI model's name (owner
+  request 2026-12-22). `singlecore/` also holds the legacy
+  sequential engines. Display names carry no `SC` suffix: the ⚡
+  marker on multi-core names is the only UI distinction between a
+  multi-core engine and its single-core twin (registry ids keep the
+  `sc` suffix forever).
   An engine knows
   only `board.rs` + the types in `engine.rs`; never UI, never I/O, never
   network. Registering = one line in `engines/mod.rs` (stable id, never
   rename it: settings, CLI and match PGNs cite it).
-- `match.rs` is pure (no egui): the same `run_match` serves the UI
+- `match.rs` is pure (no UI): the same `run_match` serves the UI
   thread, the `--match` CLI and tests.
 - `analysis.rs` is pure (no UI): functions testable with `cargo test`.
 - No `unsafe`. No `unwrap()` on user input (pasted FEN): use `Result` /
@@ -271,7 +280,7 @@ pub enum SearchPurpose {
     Match,                      // engine-vs-engine: always the best (§6.6)
 }
 
-pub type EngineId = &'static str;   // stable: "ember" | "qwen4" | "random" | …
+pub type EngineId = &'static str;   // stable: "qwen4" | "qwen4" | "random" | …
 
 pub struct SearchRequest {
     pub engine_id: EngineId,    // which registered engine to run (§5.9)
@@ -319,9 +328,9 @@ changes elsewhere.
 
 ```rust
 pub struct EngineInfo {
-    pub id: EngineId,               // stable, e.g. "ember"
-    pub name: &'static str,         // shown in UI, e.g. "Ember"
-    pub author: &'static str,       // who wrote it, e.g. "Muse Ember"
+    pub id: EngineId,               // stable, e.g. "qwen4"
+    pub name: &'static str,         // shown in UI, e.g. "Qwen4"
+    pub author: &'static str,       // who wrote it, e.g. "Qwen4"
     pub version: &'static str,      // the ENGINE's own version, independent
                                     // of the app: e.g. "0.1.0"
     pub description_key: &'static str, // l10n key (AGENTS.md §Languages)
@@ -367,7 +376,7 @@ Registry (`src/engines/mod.rs`, the single registration point):
 ```rust
 pub fn all_engines() -> Vec<EngineInfo>;                 // order = UI order
 pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>>;
-pub const DEFAULT_ENGINE: EngineId = "ember";
+pub const DEFAULT_ENGINE: EngineId = "qwen4";
 ```
 
 `App`/thread never know the individual engines: unknown id →
@@ -389,8 +398,9 @@ struct App {
     history_uci: Vec<String>,     // played moves (opening name/PGN)
     mode: Mode,
     level: u8,                    // 1..=5, default 3 (opponent difficulty)
-    opponent_engine: EngineId,    // VsEngine opponent (default "ember")
-    analysis_engine: EngineId,    // analysis/coach/hint engine (default "ember"):
+    multicore_filter: bool,       // engine selector filter (default true: multi-core only)
+    opponent_engine: EngineId,    // VsEngine opponent (default "qwen4")
+    analysis_engine: EngineId,    // analysis/coach/hint engine (default "qwen4"):
                                   // separate from the opponent so the coach stays
                                   // consistent even if you swap opponent mid-game
     match_white: EngineId,        // match selectors (§6.6)
@@ -423,7 +433,7 @@ struct App {
 
 ---
 
-## 5. The engines (`engine.rs` = framework + baseline, `src/engines/` = one file per AI)
+## 5. The engines (`engine.rs` = framework + baseline, `src/engines/` = one multi-core + one single-core file per AI)
 
 This section describes the **baseline** (`AlphaBetaEngine` in
 `engine.rs`): a negamax alpha-beta with quiescence search,
@@ -434,8 +444,9 @@ user "objective" evaluations** — they are those of whichever engine
 is analyzing).
 
 The baseline is one implementation of the `ChessEngine` trait
-(§4.2bis) with parameters in `EngineConfig` (§5.9); Ember is the
-baseline configuration. **Qwen4 is implemented and registered**
+(§4.2bis) with parameters in `EngineConfig` (§5.9); the historical
+baseline configuration stays as the shared reference in `engine.rs`
+tests. **Qwen4 is implemented and registered**
 (v0.1.0): its previous variant-config source was emptied and
 unregistered (2026-12-11), then Qwen4 authored it from scratch from
 the standalone `ENGINE_SPEC.md` under an isolation rule — that session
@@ -620,7 +631,7 @@ Same signature as `negamax` without `depth`. Rules:
 ### 5.5 Evaluation (`evaluate(board, cfg) -> i32`, side-to-move)
 
 Sum, all from White's perspective, then flip the sign if Black is to
-move. Weights live in `EngineConfig` (§5.9): the Ember baseline uses
+move. Weights live in `EngineConfig` (§5.9): the historical baseline uses
 exactly the historical values below (mobility 2, bishop pair 30,
 extras off); a different configuration changes only weights —
 `evaluate` stays one single function:
@@ -844,22 +855,27 @@ Registered engines (`src/engines/mod.rs`, order = selector order)
 are the single source of truth for ids, names, authors and
 versions; per-engine design notes live in each module's header
 comment and its `engine.<id>.desc` l10n row. The shared baseline
-configuration (`EngineConfig` in `engine.rs`, §5.5) is what the
-`ember` engine runs; every other registered engine is its author's
-own implementation behind the `ChessEngine` trait. Registration
+configuration (`EngineConfig` in `engine.rs`, §5.5) stays as the
+reference baseline in `engine.rs` tests; every registered engine is
+its author's own implementation behind the `ChessEngine` trait.
+Registration
 history (which app version stamped which engine) is in
 `CHANGELOG.md`.
 
 Adding another AI's engine = this checklist, nothing else:
 
-1. New file `src/engines/multicore/<id>.rs` with `info()` (author = the writing
-   model) and `search()` honoring `SearchContext::tick()`; new engines
-   must parallelize across all available CPU cores with a
-   deterministic merge (ENGINE_SPEC.md §3.11, owner decision
-   2026-12-11 — Spark is the reference; single-threaded submissions
-   no longer conform).
-2. One registration line in `engines/mod.rs::all_engines` +
-   `create_engine`. Lowercase id without spaces, never renamed later.
+1. Two files with `info()` (id/name/author/struct/file names derived
+   from the writing AI model's name) and
+   `search()` honoring `SearchContext::tick()`:
+   `src/engines/multicore/<id>.rs` (id `<id>`, `multicore: true`,
+   parallel across all available CPU cores with a deterministic merge,
+   ENGINE_SPEC.md §3.11) and the mandatory single-core twin
+   `src/engines/singlecore/<id>sc.rs` (id `<id>sc`,
+   `multicore: false`, same search/evaluation sequentially; owner
+   request 2026-12-22 — both versions are required).
+2. Two registration lines in `engines/mod.rs::all_engines` +
+   `create_engine` (one per variant). Lowercase id without spaces,
+   never renamed later.
 3. `cargo test` green: the §9 conformance test loops over **all**
    registered engines (mate in 1, free queen, always-legal chosen
    move, fast abort on a tiny deadline) with no changes needed.
@@ -872,7 +888,7 @@ diagnostic surface in English, never localized):
 
 ```text
 simplechess --selfcheck
-simplechess --diag [--engine ember]
+simplechess --diag [--engine qwen4]
 simplechess --bench
 simplechess --match <white_id> <black_id> [--games N] [--depth D | --time-ms M]
             [--max-plies N] [--seed S] [--out FILE.pgn]
@@ -933,9 +949,8 @@ Match fairness invariants (tested in §9):
 
 ## 6. Interface (one window)
 
-One window, Slint by default since 0.9.0.0 (legacy egui behind
-`--egui`); window bounds persist in settings (AGENTS.md
-§Persistence). Layout (same in both UIs):
+One Slint window (the legacy egui fallback was removed 2026-12-22);
+window bounds persist in settings (AGENTS.md §Persistence). Layout:
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
@@ -943,7 +958,7 @@ One window, Slint by default since 0.9.0.0 (legacy egui behind
 │ [New game ▾ color] [Undo] [Flip] [Hint]                      │  command bar
 │  Mode: ● Against engine ○ Engine vs Engine ○ Analysis ○ Two  │
 │  Difficulty: [Beginner|Easy|Medium|Hard|Advanced]            │
-│  Opponent engine: [Ember ▾]   Analysis engine: [Ember ▾]     │
+│  Opponent engine: [Qwen4 ▾]   Analysis engine: [Qwen4 ▾]     │
 ├──────────┬───────────────────────────────────┬───────────────┤
 │          │                                   │  Status:       │
 │  eval    │                                   │  Turn: White   │
@@ -965,21 +980,21 @@ One window, Slint by default since 0.9.0.0 (legacy egui behind
 The window chrome (panels, menus, dialogs — not the board squares,
 whose colors are fixed) follows a persisted light/dark theme setting:
 a command-bar button cycles System → Light → Dark, mirrored by the
-View ▸ Theme radio submenu; `System` follows the OS theme live via egui
-`ThemePreference`, explicit choices override it; applied immediately.
+View ▸ Theme radio submenu; `System` follows the OS theme live via
+Slint's `ColorScheme`, explicit choices override it; applied immediately.
 
 ### 6.1 Board
 
-- 8×8 rectangles (`egui::Painter`), colors: light squares `#E8D8B0`,
-  dark squares `#8A5A33` (fixed in v1, no themes).
+- 8×8 Slint `Rectangle`s, colors: light squares `#E8D8B0`, dark squares
+  `#8A5A33` (fixed in v1, no themes).
 - Pieces: **embedded PNG images** (`assets/pieces/{white,black}-*.png`,
   256×256 transparent, generated by `tools/make_pieces.py`; decoded
-  with the `image` crate, PNG format only, at startup into egui
-  textures in `src/pieces.rs`). White = near-white fill with black
-  outline on Black's glyph shapes, Black = near-black fill with light
-  outline. If a texture ever fails to decode, fall back to large bold
-  letters (`P N B R Q K`). (Unicode glyphs ♔–♟ must NOT be drawn as
-  text: egui's default font often lacks them.)
+  with the `image` crate, PNG format only, at startup into Slint
+  images in `src/pieces.rs` / `src/slint_ui.rs`). White = near-white
+  fill with black outline on Black's glyph shapes, Black = near-black
+  fill with light outline. If an image ever fails to decode, fall back
+  to large bold letters (`P N B R Q K`). (Unicode glyphs ♔–♟ are not
+  drawn as text.)
 - Coordinates: file letters `a`–`h` on the first rank, numbers `1`–`8`
   on the first file, small, on the border squares.
 - Highlighting (in this drawing order):
@@ -1069,14 +1084,20 @@ Difficulty: 5 radio buttons or a 1–5 slider:
 `Beginner · Easy · Medium · Hard · Advanced` (§5.2/§5.7). Default: Medium (3).
 
 Toggles (checkboxes): *Automatic analysis*, *Coach*,
-*Visual hints*. All on by default.
+*Visual hints*. All on by default. A *Multi-core* checkbox (default
+on, persisted in settings) filters every engine selector/menu
+(`engines::engines_for_mode`): checked lists multi-core engines only,
+unchecked lists single-core engines only; selections outside the
+active mode are normalized to the first engine of that mode.
 
-**Engine selectors** (data from `engines::all_engines()`, `name`
-shown, `author`+`version` in the tooltip; choice persisted in
+**Engine selectors** (data from `engines::engines_for_mode(multicore)`,
+`name` shown, `author`+`version` in the tooltip; choice persisted in
 settings): *Opponent engine* for VsEngine and *Analysis engine* for
-analysis/coach/hint (§5.2), both defaulting to `ember`. In
+analysis/coach/hint (§5.2), both defaulting to `qwen4`. In
 *Engine vs Engine* mode the two selectors become *White* / *Black*
-with the match controls of §6.6 in their place.
+with the match controls of §6.6 in their place. The right panel's
+moves/history list sits at the bottom of the panel; the old engine
+catalogue section is removed (descriptions stay in the About dialog).
 
 **Match controls** (visible only in *Engine vs Engine* mode):
 *White* [selector], *Black* [selector], *Games* [2|4|6|10],
@@ -1088,8 +1109,9 @@ standings per engine and finished games' results; the board is
 read-only (clicks ignored, message in the status bar) and *Undo* is
 disabled (there is *Stop* instead).
 
-At the bottom: FEN field + *Load*; *Copy FEN*; *Copy PGN* (egui
-clipboard). FEN errors → message under the field, the game never breaks.
+At the bottom: FEN field + *Load*; *Copy FEN*; *Copy PGN* (system
+clipboard via `arboard`). FEN errors → message under the field, the
+game never breaks.
 
 ### 6.5 Flow of a game against the engine
 
@@ -1409,10 +1431,10 @@ generous budget in M2.
 | File | Test |
 |---|---|
 | `board.rs` | startpos = 20 legal moves; `e2e4 e7e5 g1f3` → expected FEN; broken FEN → `Err`; promotion `e7e8q` appears among legal moves and `captured` is set on a capture; `attackers_of` on a known square |
-| `engine.rs` | `evaluate(startpos, ember_cfg) == 0`; pawn `e7` > pawn `e2` (ceteris paribus); knight `d5` > knight `a1`; PST black/white symmetry; **configs truly diverge**: on a position with a passed pawn and king shield, a custom-config `evaluate` ≠ ember; **mate in 1** found: FEN `6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1` → best `e8` with `Score::Mate(1)`; **free queen**: position with an undefended capturable black queen → best move captures it; **promotion**: pawn one step away → best move promotes to queen; stalemate → no-move search / score 0; `to_white_score` sign conversion for both colors (§5.6); `choose_candidate`: Match purpose → index 0 always; Opponent level 5 → 0, level 1 with a given seed → index within the pool and different across seeds (two fixed seeds, expected outcome computed once by hand and pinned in the test) |
+| `engine.rs` | `evaluate(startpos, baseline_cfg) == 0`; pawn `e7` > pawn `e2` (ceteris paribus); knight `d5` > knight `a1`; PST black/white symmetry; **configs truly diverge**: on a position with a passed pawn and king shield, a custom-config `evaluate` ≠ baseline; **mate in 1** found: FEN `6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1` → best `e8` with `Score::Mate(1)`; **free queen**: position with an undefended capturable black queen → best move captures it; **promotion**: pawn one step away → best move promotes to queen; stalemate → no-move search / score 0; `to_white_score` sign conversion for both colors (§5.6); `choose_candidate`: Match purpose → index 0 always; Opponent level 5 → 0, level 1 with a given seed → index within the pool and different across seeds (two fixed seeds, expected outcome computed once by hand and pinned in the test) |
 | `engines/mod.rs` | unique ids, `create_engine("nonexistent") == None`; **conformance loop over every registered engine**: mate in 1 (`e8`), free queen captured, rank-1/chosen always legal in 3 positions, fast abort with `time_ms = 1` (returns `None` or output within ~1 s, never hangs) — the loop extends itself to engines added later |
 | `engine.rs` (budget) | search with `time_ms = 50` from startpos still returns `Done` with the depth-1 completed candidates (never empty, never panics) |
-| `match.rs` | `pair_colors`: game 0 a=White, game 1 swapped; `standings` on hand-built records (wins/draws/points×2/ordering); adjudication: mate → mover wins, stalemate → draw, FEN repeated 3× → `Repetition`, beyond `max_plies` → `MaxPlies`; `match_pgn` contains engine+version/seed/budget headers and the result; **deterministic smoke**: `run_match(random vs ember, games=1, FixedDepth(1), max_plies=12, fixed seed)` terminates with one complete record of legal moves (no GUI, no real timing) |
+| `match.rs` | `pair_colors`: game 0 a=White, game 1 swapped; `standings` on hand-built records (wins/draws/points×2/ordering); adjudication: mate → mover wins, stalemate → draw, FEN repeated 3× → `Repetition`, beyond `max_plies` → `MaxPlies`; `match_pgn` contains engine+version/seed/budget headers and the result; **deterministic smoke**: `run_match(random vs qwen4, games=1, FixedDepth(1), max_plies=12, fixed seed)` terminates with one complete record of legal moves (no GUI, no real timing) |
 | `analysis.rs` | `cp_loss`: unchanged position → 0; White from +300 to −200 → 500; same values with Black moving → 500 (sign!); mate-for becoming mate-against → large loss (> 90_000); thresholds: loss 10→ Best, 11→ Good, 30→ Good, 31→ Inaccuracy, 80→ Inaccuracy, 81→ Mistake, 200→ Mistake, 201→ Blunder; opening: Ruy López prefix → name, unknown prefix → `None`; hanging piece: FEN with undefended attacked knight → detected; same knight defended by a pawn → not detected |
 
 If a test is impossible because the pinned version's API differs,
@@ -1452,13 +1474,13 @@ remain:
 - [ ] **Interchangeable engines**: opponent and analysis engines are
       selectable (any registered engine); the choice survives a restart
       (settings); an unknown engine id in settings falls back to
-      `ember` without crashing.
+      `qwen4` without crashing.
 - [ ] **Engine-vs-engine match**: a 2-game match with swapped colors
       plays itself on the board, standings and exported PGN agree
       (headers with id+version, seed, budget, results); *Stop*
       mid-game discards the current game and leaves no phantom moves.
 - [ ] **CLI**: `--diag` prints a bench per registered non-random engine;
-      `--match random ember --games 1 --depth 1` finishes in a
+      `--match random qwen4 --games 1 --depth 1` finishes in a
       terminal and prints result/standings; `--selfcheck` lists
       every engine.
 - [ ] **Illegal engine output forfeits loudly**: a test engine returning
@@ -1521,7 +1543,9 @@ match runner, settings and l10n stay GUI-free regardless. **Slint port landed an
 (owner decision, 2026-12-11; app 0.9.0.0).** Increments 1–3 brought
 the Slint window to parity (board/modes/match, menus, error
 dialogs, charts, shortcuts, bounds, drag); bare launches now open
-Slint and `--egui` keeps the legacy window. **License: GPLv3** —
+Slint. The legacy egui/eframe fallback (`--egui`, `muda` native menu)
+was removed on owner request 2026-12-22; Slint is the only window.
+**License: GPLv3** —
 owner decision 2026-12-12 adopts Slint's GPLv3 terms for the whole
 program (`LICENSE` = GPL-3.0-only), replacing the previous MIT
 terms; see AGENTS.md deliberate deviations.

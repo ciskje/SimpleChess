@@ -1,160 +1,257 @@
-# SimpleChess
+# SimpleChess — an offline arena for comparing AI-written engines
 
-An offline desktop chess program written in Rust (Slint default
-window, egui fallback; shakmaty for chess rules).
-Play against the built-in engines, study positions with a coach and live
-analysis, or pit two engines written by different AIs against each other
-in matches — everything runs locally: no external engine, no internet
-(the only socket is the optional local feedback command port, below).
+SimpleChess is a local desktop chess program whose main purpose is to
+**provide an environment for comparing AI models as chess-engine
+authors**. Different AIs write independent engines from the same
+specification ([`ENGINE_SPEC.md`](ENGINE_SPEC.md)), under an isolation
+rule, and this repository gives them identical rules, identical search
+budgets, reproducible matches, speed benchmarks and conformance checks
+so their work can be compared fairly.
 
-![SimpleChess main window](screenshots/main-window.png)
+![SimpleChess in the middle of an Engine vs Engine match](screenshots/main-window.png)
 
-## What it does
+*Screenshot: an Engine vs Engine match in progress — two AI-authored
+engines, the multi-core selector, standings at the top of the panel,
+live thinking output, the move list at the bottom, and the cumulative
+score/evaluation charts.*
 
-- **Play vs engine** — 5 difficulty levels; click/tap or drag to move
-  (mouse and trackpad), promotion picker, undo, board flip, FEN load,
-  save/load games (File menu).
-- **Engine vs engine matches** — pick a pair of engines and a length
-  (preset 2–128 games), depth or time budget; colors alternate every game
-  (shown in the panel), each game starts from a seeded opening-book line
-  so deterministic engines don't replay identical games, a green arrow
-  marks the move just played, and the panel shows live standings plus a
-  cumulative score-by-game chart. Exportable PGN with engine ids/versions,
-  seed and budget in the headers.
-- **Study aids** — evaluation bar beside the board, top-3 lines with live
-  engine thinking, Hint arrow, automatic analysis, and a coach that
-  classifies your moves (Best/Good/Inaccuracy/Mistake/Blunder, naming the
-  best move and facts like captures and checks), hanging-piece markers
-  with a clickable list, opening names and material/captures summary.
-- **Analysis & two-player modes**, menu bar with checkable persisted
-  state (native macOS menu in the egui fallback), shortcuts
-  (Cmd/Ctrl+N/O/S/Shift+S/Z, F1 About), status bar,
-  and a five-language interface (English, Français, Italiano, Deutsch,
+Everything runs locally in Rust/Slint (`shakmaty` for chess rules): no
+external engine binary, no internet, no downloads. The
+only socket is the optional local feedback command port described below.
+
+## Why this repository exists
+
+The point is not only to play chess: it is a **common benchmark
+harness for AI authors**.
+
+- Each AI writes its own engine **blind** from `ENGINE_SPEC.md` — it
+  may not read other engines' implementations or the baseline search.
+- Every engine implements the same `ChessEngine` trait and ships as
+  **two mandatory variants**: a multi-core version and its single-core
+  twin.
+- The harness enforces the contract automatically: legal ranked moves,
+  valid PVs, mate/free-piece conformance positions, strict deadlines,
+  no panics, no I/O, no network, deterministic results for the same
+  request and seed, identical rankings across thread counts.
+- Matches use **equal budgets**, alternating colors, a fresh engine
+  instance per game, seeded opening-book lines (so deterministic
+  engines do not replay the same game), and PGN headers citing engine
+  ids/versions, seed and budget.
+- `--diag` measures every engine on the same fixed positions and
+  `--bench` measures the host machine, so "which AI writes the faster or
+  stronger engine?" has an objective, repeatable answer.
+
+## How to compare AIs
+
+### 1. Have an AI write an engine
+
+Fill in the assignment template in [`ENGINE_SPEC.md`](ENGINE_SPEC.md):
+the three tokens (`<engine-id>`, `<Author>`, `<Name>`) are derived from
+the name of the AI model that will write the engine (for example
+`Muse Ember 1.1` → id `museember11`, author `Muse Ember 1.1`, struct
+`MuseEmber11`). Hand the spec and the prompt in its final section to the
+AI in a clean session.
+
+The deliverable is always two files:
+
+- `src/engines/multicore/<engine-id>.rs` — `multicore: true`
+- `src/engines/singlecore/<engine-id>sc.rs` — `multicore: false`, same
+  search/evaluation run sequentially
+
+The author must not read other engines; that keeps the comparison
+between AIs genuine.
+
+### 2. Register and check it
+
+The integrator (a human or coordinator session):
+
+1. adds both modules to `src/engines/multicore/mod.rs` and
+   `src/engines/singlecore/mod.rs`;
+2. registers both ids in `src/engines/mod.rs` (`all_engines()` and
+   `create_engine()`);
+3. adds the two `engine.<id>.desc` / `engine.<id>sc.desc` l10n rows
+   (English, Français, Italiano, Deutsch, Español) and the README engine
+   table row;
+4. runs the checks:
+
+```sh
+export CARGO_TARGET_DIR="$TMPDIR/simplechess-target"   # local SSD scratch
+cargo test --release        # unit suite + conformance loop over every engine
+./run.sh --selfcheck        # or ./run.bat --selfcheck on Windows
+./run.sh --diag             # per-engine speed benchmark (depth 3)
+```
+
+The conformance loop automatically covers every registered engine:
+mate in 1, free queen capture, legal/ranked output with valid PVs,
+tiny-deadline abort, and the multi-core/single-core twin contract.
+
+### 3. Run a head-to-head match
+
+**From the GUI** (default Slint window):
+
+1. choose **Engine vs Engine** in the mode row;
+2. pick the pair in the *White* / *Black* selectors (the
+   **Multi-core** checkbox filters the selectors to multi-core or
+   single-core engines);
+3. choose the number of games (colors alternate every game) and the
+   budget — fixed depth or fixed time per move;
+4. press **Play**. Standings are at the top of the panel, live
+   thinking and the move list below, and the score/evaluation charts
+   at the bottom; **Pause**/**Stop** control a running match;
+5. export the PGN from the *File* menu (engine ids/versions, seed and
+   budget are in the headers).
+
+**From the command line** (headless, scriptable):
+
+```sh
+./run.sh --match qwen4 glimmer --games 10 --depth 3
+./run.sh --match mistral5nano museember11 --games 10 --time-ms 500 --out match.pgn
+./run.sh --match deepseekv41flash1214 deepseekv41flash1214sc --games 4 --depth 2
+```
+
+`--match` prints every game and the final standings; `--out` writes the
+PGN. Use `--depth N` or `--time-ms N` for the per-move budget.
+
+### 4. Compare speed separately from strength
+
+```sh
+./run.sh --diag    # every registered engine on startpos + Kiwipete, depth 3
+./run.sh --bench   # host CPU benchmark so numbers are comparable across machines
+```
+
+Take performance claims only from `--release` builds. `--diag` shows
+nodes, milliseconds, nodes/second, best move and score per engine, which
+distinguishes a fast searcher from a strong evaluator; `--selfcheck`
+confirms contract compliance before trusting match results.
+
+### 5. Fairness rules (already enforced)
+
+- Both engines always get the **same budget** (depth or milliseconds);
+  no per-engine compensation.
+- Colors alternate every game and each game uses a fresh engine instance.
+- Games start from a seeded opening-book line; same seed + same build
+  replays the same match. Matches from a custom FEN skip the book.
+- Every engine result is validated; an illegal move, duplicate move,
+  broken PV, panic or unrequested `None` forfeits the game loudly.
+- Engine output is deterministic for the same board, depth and seed,
+  regardless of worker-thread count (time-based aborts are the only
+  allowed cross-machine variation).
+
+## What the app does
+
+- **Play vs engine** — 5 difficulty levels; click/tap or drag to move,
+  promotion picker, undo, board flip, FEN load, save/load games.
+- **Engine vs engine matches** — pair selection (filtered by core
+  mode), preset lengths 2–128 games, depth/time budgets, alternating
+  colors, seeded opening book, live standings and score chart,
+  evaluation trace, move list, PGN export.
+- **Study aids** — evaluation bar, top-3 lines, live engine thinking,
+  Hint arrow, automatic analysis, move classification coach
+  (Best/Good/Inaccuracy/Mistake/Blunder), hanging pieces, opening name,
+  material/captures summary.
+- **Analysis & two-player modes**, full menu bar with persisted
+  checkable state, shortcuts (Cmd/Ctrl+N/O/S/Shift+S/Z, F1 About), and a
+  five-language interface (English, Français, Italiano, Deutsch,
   Español) selectable live in View → Language.
-- **100% offline at runtime** — engines run in-process; the single
-  allowed socket is the feedback command port (localhost by default).
+- **100% offline at runtime** — engines run in-process; the one allowed
+  socket is the optional local feedback port.
+- **Introspection for experiments** — state snapshot, log file, console
+  and TCP feedback port (below).
 
 ## Engines
 
-Built-in engines are registered in `src/engines/` behind one trait
-(`ChessEngine`), split into `multicore/` (parallel, shown with a ⚡
-suffix in the UI) and `singlecore/` folders — single-core twins show
-the same base name without the marker; runs are identical-budget and
-reproducible from the match seed (rows in UI selector order):
+Registered engines live in `src/engines/`, split into `multicore/`
+(⚡ suffix in the UI) and `singlecore/` (same base name, no marker).
+Rows in UI selector order:
 
 | id | Engine | Notes |
 |---|---|---|
-| `ember` | Ember (Muse Ember) | Baseline alpha-beta + quiescence + piece-square tables |
-| `qwen4` | Qwen4 | Own alpha-beta + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) (that spec file forbids reading other engines' implementations) |
-| `qwen4sc` | Qwen4 | Single-core twin of `qwen4` (same name, no ⚡): own negamax + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
-| `qwen4mxfp8sc` | Qwen4-MXFP8 | Single-core engine: negamax + quiescence + killer/history ordering + late-move reduction, rich tapered positional evaluation, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
-| `deepseek` | DeepSeek | Own negamax + quiescence + killer/history ordering and pawn-structure eval, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
-| `deepseek1214` | DeepSeek 1214 | Positional-evaluation engine: tapered PSTs, pawn structure, king safety, mobility, outposts, rook files; deterministic parallel full-window root split |
-| `deepseek1214sc` | DeepSeek 1214 | Single-core derivation of `deepseek1214` (same evaluation/search, `multicore: false`; no ⚡ in the UI) |
-| `argon` | Argon | Own PVS negamax + quiescence + killer/history ordering and tapered pawn-structure eval, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
-| `spark` | Spark | Parallel multi-core root search (deterministic merge), PVS + LMR, tapered PeSTO-style evaluation, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
-| `sparksc` | Spark | Single-core derivation of `spark` (same name, no ⚡; sequential search, `multicore: false`) |
-| `orion` | Orion | Parallel full-window root search, capture/check-evasion quiescence, material + piece-square evaluation, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
-| `glimmer` | Glimmer | Multi-core alpha-beta + quiescence + tapered positional eval (pawn structure, passers, outposts, rook files, king shelter), written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
-| `glimmersc` | Glimmer | Single-core twin of `glimmer` (same name, no ⚡; sequential search, `multicore: false`) |
-| `mistral5nano` | Mistral 5 Nano | Multi-core alpha-beta + quiescence + tapered positional eval, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
-| `mistral5nanosc` | Mistral 5 Nano | Single-core twin of `mistral5nano` (same name, no ⚡; sequential search, `multicore: false`) |
+| `qwen4` | Qwen4 | Multi-core alpha-beta + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
+| `qwen4sc` | Qwen4 | Single-core twin of `qwen4` (same name, no ⚡; sequential search) |
+| `qwen4mxfp8sc` | Qwen4-MXFP8 | Single-core engine: negamax + quiescence + killer/history ordering + late-move reduction, rich tapered positional evaluation |
+| `deepseekv41flash1214` | DeepSeek V4.1 Flash 1214 | Multi-core alpha-beta + quiescence + tapered positional eval |
+| `deepseekv41flash1214sc` | DeepSeek V4.1 Flash 1214 | Single-core twin of `deepseekv41flash1214` |
+| `argon` | Argon | Single-core PVS negamax + quiescence + killer/history ordering, tapered pawn-structure eval |
+| `glimmer` | Glimmer | Multi-core alpha-beta + quiescence + tapered positional eval (pawn structure, passers, outposts, rook files, king shelter) |
+| `glimmersc` | Glimmer | Single-core twin of `glimmer` |
+| `mistral5nano` | Mistral 5 Nano | Multi-core alpha-beta + quiescence + tapered positional eval |
+| `mistral5nanosc` | Mistral 5 Nano | Single-core twin of `mistral5nano` |
+| `museember11` | Muse Ember 1.1 | Multi-core alpha-beta + quiescence + tapered positional eval |
+| `museember11sc` | Muse Ember 1.1 | Single-core twin of `museember11` |
 | `random` | Random | Seeded random legal moves, for tests/smoke matches |
 
-New AI-authored engines follow the same path: write the module from
-`ENGINE_SPEC.md` (blind), the integrator registers it and the conformance
-loop covers it automatically. Illegal engine output (illegal/duplicate
-move, broken PV, panic) forfeits the game with a prominent dialog.
+Default engine (opponent/analysis): `qwen4`. Default match pair:
+`qwen4` vs `glimmer`. New AI-authored engines follow the two-file,
+blind-spec path described above; the conformance loop picks them up
+automatically once registered.
 
-## Download and run
+## Build and run
 
-**macOS** — build or download the disk image
-`dist/SimpleChess-<version>-macos-arm64.dmg`, open it, and run
-`SimpleChess.app` (drag it to Applications if you like). The build is
-unsigned/local: copies downloaded from a browser may need a
-right-click → Open the first time.
-
-**From source** — prerequisites: [Rust](https://rustup.rs) (stable).
-The repo lives well on any volume; launchers redirect the cargo target
-directory to SSD scratch:
+**Prerequisites:** [Rust](https://rustup.rs) (stable). On Windows the
+MSVC build tools are preferred; `run.bat` falls back to an installed
+`pc-windows-gnu` toolchain when MSVC is absent.
 
 ```sh
-./run.sh           # launch (release build, args forwarded)
-./run.bat          # Windows equivalent (MSVC Build Tools when present,
-                   # otherwise the gnu/MinGW toolchain automatically)
-cargo build        # dev build
-cargo run          # opens the window
-cargo test         # unit suite (release profile recommended)
+./run.sh                 # release build and open the window (Unix)
+run.bat                  # Windows equivalent
+cargo build --release    # build only
+cargo test --release     # unit suite + conformance
 ```
 
-The default Slint window carries its own menu bar on every platform;
-the native macOS system menu (via muda) belongs to the legacy egui
-window (`--egui`), which falls back to an in-window bar elsewhere.
-`run.bat` uses the default (MSVC) toolchain when
-the Visual Studio C++ build tools are installed; on machines without
-them it falls back to the first installed `pc-windows-gnu` toolchain
-(typically `rustup toolchain install stable-x86_64-pc-windows-gnu`,
-plus a MinGW gcc). Headless checks work the same on both platforms
-(`run.bat --selfcheck`, `--diag`, `--match ...`).
+The repo lives well on any volume; launchers redirect the cargo target
+directory to SSD scratch. On macOS a built disk image
+`dist/SimpleChess-<version>-macos-arm64.dmg` can be opened and the app
+dragged to Applications (unsigned/local: right-click → Open the first
+time). The Slint window is the only GUI and carries its own menu bar on
+every platform.
 
 ## Headless CLI
 
-No window needed for checks, benches and matches:
-
 ```sh
-./run.sh --selfcheck                                  # spot checks + per-engine conformance, exit 1 on failure
-./run.sh --diag                                       # per-engine depth-3 bench (nodes/ms/nps, best move)
-./run.sh --bench                                      # host CPU benchmark (int/float/memory + perft rate)
-./run.sh --match ember qwen4 --games 4 --depth 3      # engine clash, standings + PGN on stdout
-./run.sh --match random ember --games 1 --depth 1 --out match.pgn
+./run.sh --selfcheck                                  # spot checks + per-engine conformance
+./run.sh --diag                                       # per-engine depth-3 bench
+./run.sh --bench                                      # host CPU benchmark
+./run.sh --match qwen4 glimmer --games 4 --depth 3    # engine clash, standings + PGN
+./run.sh --match random qwen4 --games 1 --depth 1 --out match.pgn
 ```
 
-`--diag` fixed positions (startpos, Kiwipete) at depth 3 are how engine
-speed is compared; `--bench` measures the machine itself so those numbers
-can be read in context. Both follow the house rule: performance claims
-only from `--release` builds.
+## Inspecting a running session
 
-## Inspecting a running game (feedback interface)
-
-While the window is open the program continuously exposes its state,
-locally only:
+While the window is open the program exposes its state locally only:
 
 - **State snapshot** — `<data-dir>/state.json` rewritten on every change
-  (macOS: `~/Library/Application Support/SimpleChess/state.json`):
-  FEN, mode, history, candidates/eval/depth, pending searches, match
+  (macOS: `~/Library/Application Support/SimpleChess/state.json`): FEN,
+  mode, history, candidates/eval/depth, pending searches, match
   standings, settings.
 - **Saved games** — File → Save game… / Load game… in `<data-dir>/games/`
-  (JSON: start FEN + UCI history + settings; undo stack rebuilt on load).
+  (JSON: start FEN + UCI history + settings).
 - **Log file** — `<data-dir>/logs/simplechess-YYYY-MM-DD.log`: startup,
   moves, engine choices, analysis results, match results, errors.
-  `tail -f` it while someone plays.
 - **Console** — `./run.sh --console` reads stdin commands and prints
   replies: `state`, `fen`, `board`, `moves`, `eval`, `engines`,
   `settings`, `log`, `new`, `undo`, `hint`, `mode vs`, `load <FEN>`,
-  `matchengines ember random`, `startmatch`, `stopmatch`, `quit`.
+  `matchengines qwen4 random`, `startmatch`, `stopmatch`, `quit`.
 - **TCP command port** — GUI launches listen on `127.0.0.1:8765` by
-  default (localhost only, same commands, `SimpleChess> ` prompt).
-  LAN exposure is an explicit opt-in (`./run.sh --port 0.0.0.0:8765`);
-  `./run.sh --port off` disables it. Anyone who can reach the port can
-  drive the app — never expose it beyond a trusted LAN.
+  default (localhost only). LAN exposure is an explicit opt-in
+  (`./run.sh --port 0.0.0.0:8765`); `./run.sh --port off` disables it.
+  Never expose it beyond a trusted LAN.
 
 Overrides: `SIMPLECHESS_LOG=off|stderr|path`,
 `SIMPLECHESS_STATE_FILE=off|path`, `SIMPLECHESS_GAMES_DIR=path`.
 
 ## Development docs
 
-- `PLAN.md` — product blueprint (behavior, engines, match runner, tests)
-- `AGENTS.md` — development rules (menus, languages, versioning, tests, feedback loop)
-- `ENGINE_SPEC.md` — blind assignment template for new AI-authored engines
-- `TODO.md` / `CHANGELOG.md` / `QUESTIONS.md` — change tracking
+- [`PLAN.md`](PLAN.md) — product blueprint (behavior, engines, match runner, tests)
+- [`AGENTS.md`](AGENTS.md) — development rules (menus, languages, versioning, tests, workflow)
+- [`ENGINE_SPEC.md`](ENGINE_SPEC.md) — blind assignment template for new AI-authored engines
+- [`TODO.md`](TODO.md) / [`CHANGELOG.md`](CHANGELOG.md) / [`QUESTIONS.md`](QUESTIONS.md) — change tracking
 
 Versioning is X.Y.Z.B: X.Y = function set, X.Y.Z = interface, B = build
-counter that increments on every compilation (so About/`--diag` always
-show the exact build; the window title shows X.Y). The current version is defined in `src/version.rs`.
+counter incremented on every compilation (About/`--diag` show the exact
+build; the window title shows X.Y). Current version lives in `src/version.rs`.
 
 ## License
 
-GPL-3.0-only — see [LICENSE](LICENSE). Copyright © 2026
-Francesco Ferrara. SimpleChess adopted the GNU GPL v3 (the Slint
-community license) by owner decision on 2026-12-12, replacing the
-previous MIT terms.
+GPL-3.0-only — see [LICENSE](LICENSE). Copyright © 2026 Francesco Ferrara.
+SimpleChess adopted the GNU GPL v3 (the Slint community license) by owner
+decision on 2026-12-12, replacing the previous MIT terms.

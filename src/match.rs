@@ -800,9 +800,9 @@ mod tests {
 
     #[test]
     fn pair_colors_alternate() {
-        assert_eq!(pair_colors(0, "ember", "random"), ("ember", "random"));
-        assert_eq!(pair_colors(1, "ember", "random"), ("random", "ember"));
-        assert_eq!(pair_colors(2, "ember", "random"), ("ember", "random"));
+        assert_eq!(pair_colors(0, "qwen4", "random"), ("qwen4", "random"));
+        assert_eq!(pair_colors(1, "qwen4", "random"), ("random", "qwen4"));
+        assert_eq!(pair_colors(2, "qwen4", "random"), ("qwen4", "random"));
     }
 
     #[test]
@@ -847,7 +847,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("qwen4"))),
         };
         let records = run_match(&req, &cancel, |_| {});
         assert_eq!(records.len(), 3);
@@ -871,29 +871,29 @@ mod tests {
     #[test]
     fn standings_count_points() {
         let games = vec![
-            record(0, "ember", "random", "1-0"),
-            record(1, "random", "ember", "1/2-1/2"),
-            record(2, "ember", "random", "0-1"),
+            record(0, "qwen4", "random", "1-0"),
+            record(1, "random", "qwen4", "1/2-1/2"),
+            record(2, "qwen4", "random", "0-1"),
         ];
         let table = standings(&games);
         assert_eq!(table.len(), 2);
-        let ember = table.iter().find(|s| s.engine_id == "ember").unwrap();
-        assert_eq!((ember.played, ember.wins, ember.draws, ember.losses, ember.points_x2), (3, 1, 1, 1, 3));
-        // random has more points here? ember: W+D+L = 3 x2-points; random same 3 -> wins tie,
-        // then id order: ember first.
-        assert_eq!(table[0].engine_id, "ember");
+        let qwen4 = table.iter().find(|s| s.engine_id == "qwen4").unwrap();
+        assert_eq!((qwen4.played, qwen4.wins, qwen4.draws, qwen4.losses, qwen4.points_x2), (3, 1, 1, 1, 3));
+        // random has more points here? qwen4: W+D+L = 3 x2-points; random same 3 -> wins tie,
+        // then id order: qwen4 first.
+        assert_eq!(table[0].engine_id, "qwen4");
     }
 
     #[test]
     fn score_series_accumulates_per_game() {
         assert!(score_series(&[]).is_none());
         let games = vec![
-            record(0, "ember", "random", "1-0"),
-            record(1, "random", "ember", "1/2-1/2"),
-            record(2, "ember", "random", "0-1"),
+            record(0, "qwen4", "random", "1-0"),
+            record(1, "random", "qwen4", "1/2-1/2"),
+            record(2, "qwen4", "random", "0-1"),
         ];
         let s = score_series(&games).expect("two engines over three games");
-        assert_eq!(s.engine_a, "ember");
+        assert_eq!(s.engine_a, "qwen4");
         assert_eq!(s.engine_b, "random");
         assert_eq!(s.points_a, vec![1.0, 1.5, 1.5]);
         assert_eq!(s.points_b, vec![0.0, 0.5, 1.5]);
@@ -901,9 +901,9 @@ mod tests {
         // alternate), G1 white instance A wins, G2 white instance
         // B wins, G3 drawn.
         let mirror = vec![
-            record(0, "ember", "ember", "1-0"),
-            record(1, "ember", "ember", "1-0"),
-            record(2, "ember", "ember", "1/2-1/2"),
+            record(0, "qwen4", "qwen4", "1-0"),
+            record(1, "qwen4", "qwen4", "1-0"),
+            record(2, "qwen4", "qwen4", "1/2-1/2"),
         ];
         let s2 = score_series(&mirror).expect("same-engine series by role");
         assert_eq!(s2.points_a, vec![1.0, 1.0, 1.5]);
@@ -1001,10 +1001,10 @@ mod tests {
 
     #[test]
     fn pgn_contains_match_headers() {
-        let mut g = record(0, "ember", "random", "1-0");
+        let mut g = record(0, "qwen4", "random", "1-0");
         g.moves_uci = vec!["e2e4".into(), "e7e5".into()];
         let pgn = match_pgn(&[g], "depth 3", 1);
-        assert!(pgn.contains("[White \"ember 0.1.0\"]"), "{pgn}");
+        assert!(pgn.contains("[White \"qwen4 0.2.0\"]"), "{pgn}");
         assert!(pgn.contains("[Black \"random 0.1.0\"]"), "{pgn}");
         assert!(pgn.contains("[Seed \"1\"]"));
         assert!(pgn.contains("[Budget \"depth 3\"]"));
@@ -1017,11 +1017,11 @@ mod tests {
     impl crate::engine::ChessEngine for IllegalEngine {
         fn info(&self) -> crate::engine::EngineInfo {
             crate::engine::EngineInfo {
-                id: "ember",
+                id: "qwen4",
                 name: "Illegal",
                 author: "test",
                 version: "0",
-                description_key: "engine.ember.desc",
+                description_key: "engine.qwen4.desc",
                 multicore: false,
             }
         }
@@ -1065,7 +1065,7 @@ mod tests {
             let cancel = AtomicBool::new(false);
             let req = MatchRequest {
                 match_id: 1,
-                engine_a: "ember",
+                engine_a: "qwen4",
                 engine_b: "random",
                 games: 1,
                 start_fen: Board::startpos().to_fen(),
@@ -1078,7 +1078,7 @@ mod tests {
             };
             run_match(&req, &cancel, |_| {})
         };
-        let a = run("ember");
+        let a = run("qwen4");
         let b = run("argon");
         assert_eq!(a.len(), 1);
         assert_eq!(b.len(), 1);
@@ -1094,7 +1094,7 @@ mod tests {
             let cancel = AtomicBool::new(false);
             let req = MatchRequest {
                 match_id: 1,
-                engine_a: "ember",
+                engine_a: "qwen4",
                 engine_b: "random",
                 games: 1,
                 start_fen: Board::startpos().to_fen(),
@@ -1107,7 +1107,7 @@ mod tests {
             };
             run_match(&req, &cancel, |_| {})
         };
-        let with_eval = run(Some(Arc::new(std::sync::Mutex::new("ember"))));
+        let with_eval = run(Some(Arc::new(std::sync::Mutex::new("qwen4"))));
         let without_eval = run(None);
         assert_eq!(with_eval.len(), 1);
         assert_eq!(without_eval.len(), 1);
@@ -1128,7 +1128,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let req = MatchRequest {
             match_id: 1,
-            engine_a: "ember",
+            engine_a: "qwen4",
             engine_b: "random",
             games: 1,
             start_fen: Board::startpos().to_fen(),
@@ -1170,7 +1170,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let req = MatchRequest {
             match_id: 1,
-            engine_a: "ember",
+            engine_a: "qwen4",
             engine_b: "random",
             games: 1,
             start_fen: Board::startpos().to_fen(),
@@ -1179,7 +1179,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("qwen4"))),
         };
         let seen = std::cell::RefCell::new((0usize, 0u32, false));
         let records = run_match(&req, &cancel, |p| {
@@ -1206,7 +1206,7 @@ mod tests {
         let req = MatchRequest {
             match_id: 77,
             engine_a: "random",
-            engine_b: "ember",
+            engine_b: "qwen4",
             games: 1,
             start_fen: Board::startpos().to_fen(),
             budget: MatchBudget::FixedDepth(1),
@@ -1214,7 +1214,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: pause.clone(),
-            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("qwen4"))),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -1249,7 +1249,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let req = MatchRequest {
             match_id: 9,
-            engine_a: "ember",
+            engine_a: "qwen4",
             engine_b: "random",
             games: 1,
             start_fen: Board::startpos().to_fen(),
@@ -1258,10 +1258,10 @@ mod tests {
             seed: 3,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("qwen4"))),
         };
         let factory = |id: EngineId| {
-            if id == "ember" {
+            if id == "qwen4" {
                 Some(Box::new(IllegalEngine) as Box<dyn crate::engine::ChessEngine>)
             } else {
                 crate::engines::create_engine(id)
@@ -1271,7 +1271,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].result, "0-1", "White faulted, Black wins");
         assert_eq!(records[0].reason, EndReason::IllegalMove);
-        assert_eq!(records[0].fault_engine, Some("ember"));
+        assert_eq!(records[0].fault_engine, Some("qwen4"));
         assert_eq!(records[0].fault_move.as_deref(), Some("a1a1"));
         // The seeded book line is played before the first engine search,
         // so the forfeited game still starts with it.
@@ -1289,7 +1289,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let req = MatchRequest {
             match_id: 10,
-            engine_a: "ember",
+            engine_a: "qwen4",
             engine_b: "random",
             games: 1,
             start_fen: Board::startpos().to_fen(),
@@ -1298,10 +1298,10 @@ mod tests {
             seed: 3,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("qwen4"))),
         };
         let factory = |id: EngineId| {
-            if id == "ember" {
+            if id == "qwen4" {
                 Some(Box::new(PanicEngine) as Box<dyn crate::engine::ChessEngine>)
             } else {
                 crate::engines::create_engine(id)
@@ -1315,12 +1315,12 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_smoke_random_vs_ember() {
+    fn deterministic_smoke_random_vs_qwen4() {
         let cancel = AtomicBool::new(false);
         let req = MatchRequest {
             match_id: 1,
             engine_a: "random",
-            engine_b: "ember",
+            engine_b: "qwen4",
             games: 1,
             start_fen: Board::startpos().to_fen(),
             budget: MatchBudget::FixedDepth(1),
@@ -1328,7 +1328,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("qwen4"))),
         };
         let first = run_match(&req, &cancel, |_| {});
         let second = run_match(&req, &cancel, |_| {});

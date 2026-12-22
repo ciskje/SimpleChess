@@ -16,8 +16,9 @@ Two normative documents:
 
 ## Standing decisions
 
-- One repo, one environment: Rust 2021 + `eframe`/`egui` + `shakmaty`,
-  single binary, **100% offline at runtime** (no external engine, no
+- One repo, one environment: Rust 2021 + Slint + `shakmaty`, single
+  binary (legacy eframe/egui fallback removed 2026-12-22),
+  **100% offline at runtime** (no external engine, no
   internet, no downloads; the sole socket is the local feedback TCP
   port, §Feedback port — LAN/localhost traffic only, never egress).
 - **Engines are pluggable and AI-authored**: one
@@ -58,18 +59,20 @@ SimpleChess/
   src/                       // code (Cargo idiomatic layout — deliberate
                              //   deviation from MandelF's source/, §below)
     main.rs                  // entry point + CLI (--selfcheck/--diag/--bench/--match/--console/--port)
-    app.rs board.rs engine.rs           // per PLAN.md §3
+    app.rs                   // UI-free helpers: saved games, snapshot, console dispatch
+    slint_ui.rs              // Slint window state, handlers, refresh
+    board.rs engine.rs       // per PLAN.md §3
     analysis.rs              // M4 coach/openings
     engines/                 // one module per AI author + mod.rs registry;
                              //   split by core mode (owner request 2026-12-18)
       mod.rs                 // registry (single registration point)
-      multicore/             // multicore:true — qwen4 deepseek1214 spark orion glimmer
-      singlecore/            // multicore:false — ember qwen4 deepseek
-                             //   deepseek1214 argon spark qwen4mxfp8 random (file
+      multicore/             // multicore:true — qwen4 glimmer mistral5nano museember11 deepseekv41flash1214
+      singlecore/            // multicore:false — qwen4 argon qwen4mxfp8
+                             //   mistral5nanosc museember11sc deepseekv41flash1214sc random (file
                              //   names match their multicore twins)
     match.rs                 // engine-vs-engine runner (pure, §6.6)
     feedback.rs              // TCP feedback command port (§Feedback port)
-    pieces.rs                // embedded piece PNGs → egui textures
+    pieces.rs                // embedded piece PNGs → Slint images
     version.rs l10n.rs settings.rs log.rs bench.rs  // workflow modules (§below); bench.rs = CPU workloads for --bench
   tools/
     check_release.py         // conformance gate (§Tests): l10n/version/tags
@@ -133,17 +136,14 @@ deliberate deviation").
 
 ## Menus, shortcuts, status bar
 
-MandelF pattern, adapted to the single egui window: a real menu bar —
-on macOS the **native NSMenu system menu bar** via muda (see
-§Deliberate deviations), elsewhere the egui `TopBottomPanel` menu bar
-as fallback (never both) — while the `PLAN.md` §6 toolbar/panels stay
-as the working surface below it. Menus are canonical; toolbar
-buttons mirror the same actions with the same l10n keys and the same
-enabled/disabled state.
+MandelF pattern, adapted to the single Slint window: the window's
+`MenuBar` (File / Game / View / Help) is the canonical menu, while the
+`PLAN.md` §6 toolbar/panels stay as the working surface below it.
+Menus are canonical; toolbar buttons mirror the same actions with the
+same l10n keys and the same enabled/disabled state.
 
 Menu structure (all labels via l10n keys; `Cmd` = platform primary
-modifier — ⌘ on macOS, Ctrl elsewhere; egui maps this via
-`Modifiers::COMMAND`):
+modifier — ⌘ on macOS, Ctrl elsewhere):
 
 ```text
 File:       New game as White (Cmd+N) | New game as Black | New game (random color)
@@ -266,7 +266,7 @@ MandelF lockstep semantics, single environment:
   (`DISPLAY`) must visibly move when functions land. (Per-version
   milestone stamps are recorded in `CHANGELOG.md`.)
 - **Engine versions are separate**: each registered engine carries its
-  own version in `EngineInfo` (e.g. `ember 0.1.0`, `random 0.1.0`) and
+  own version in `EngineInfo` (e.g. `qwen4 0.2.0`, `random 0.1.0`) and
   bumps it whenever its playing behavior changes. Changing an engine
   does not by itself bump the app version; adding/removing an engine
   from the registry changes the user-visible function set and **does**
@@ -301,7 +301,7 @@ cargo run                          # opens the window
 cargo run --release -- --selfcheck # headless spot checks, exit 1 on failure
 cargo run --release -- --diag      # version/platform + per-engine bench numbers
 cargo run --release -- --bench     # host CPU capability (int/float/memory + perft)
-cargo run --release -- --match ember random --games 2 --depth 3
+cargo run --release -- --match qwen4 random --games 2 --depth 3
                                      # headless engine clash, prints results
 python3 tools/check_release.py     # release gate: l10n/version/tag coherence
 ```
@@ -340,7 +340,7 @@ gate + CHANGELOG "Verified:" lines):
 `--diag` bench (MandelF standard-workload pattern): fixed positions
 (startpos, Kiwipete FEN), fixed depth 3, **per registered engine**
 (Random excluded), prints engine id / nodes / ms / nodes-per-sec
-+ best move and score — this is how Ember vs Qwen4 speed is compared
++ best move and score — this is how engine speed is compared
 before they play. Record numbers in `CHANGELOG.md` whenever engine
 performance changes; a regression claim without a `--diag` run does not
 exist. `--bench` measures the host CPU itself (fixed-duration
@@ -354,7 +354,7 @@ numbers can be read against the machine.
 diagnostics… opens a read-only monospace window (Copy + Close buttons):
 
 ```text
-SimpleChess   v{Full}        (open time, OS/arch, Rust/egui versions)
+SimpleChess   v{Full}        (open time, OS/arch, Rust/Slint versions)
 === Engine ===               level, analysis depth/time budget, last depth
 === Saved settings ===       Language, level, mode, toggles (as in file)
 === Event log ===            the 200-line ring, or (empty)
@@ -371,16 +371,18 @@ appears in the file):
   `$XDG_CONFIG_HOME/simplechess/` or `~/.config/simplechess/`, Windows
   `%APPDATA%/SimpleChess/`. File: `settings.json`.
 - Fields (defaults): `Language` (`"auto"`), `Theme`
-  (`"system"|"light"|"dark"`, default `"system"` → egui
-  `ThemePreference`), `Level` (3, clamp 1..5),
+  (`"system"|"light"|"dark"`, default `"system"` → Slint
+  `ColorScheme`), `Level` (3, clamp 1..5),
   `Mode` (`"engine"|"match"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
-  `ShowHints` (true), `Flipped` (false), `PlayerColor`
-  (`"white"|"black"|"random"`), `OpponentEngine`/`AnalysisEngine`
-  (`"ember"`), `MatchWhite`/`MatchBlack` (`"ember"`/`"qwen4"`),
+  `ShowHints` (true), `Flipped` (false), `Multicore` (true: engine
+  selectors list multi-core engines; false: single-core engines),
+  `PlayerColor` (`"white"|"black"|"random"`),
+  `OpponentEngine`/`AnalysisEngine` (`"qwen4"`),
+  `MatchWhite`/`MatchBlack` (`"qwen4"`/`"glimmer"`),
   `WindowWidth`/`WindowHeight`/`WindowX`/`WindowY` (0 = unset;
   logical px, written by the Slint UI only).
   Engine ids unknown to the registry (engine removed/renamed) →
-  fall back to `"ember"`, never a crash.
+  fall back to `"qwen4"`, never a crash.
 - **Load tolerance**: missing/corrupt file → defaults, no error shown;
   ints clamped, unknown enum strings → defaults. **Save**: on window
   close and on any settings change, best-effort (never blocks closing,
@@ -396,20 +398,28 @@ appears in the file):
 Different AIs author engines against the same contract
 (`PLAN.md` §4.2bis/§5.9). Rules:
 
-- One file per author: `src/engines/<multicore|singlecore>/<id>.rs`
-  implementing `ChessEngine` with `info()` — `author` names the model that wrote
-  it, `version` is that engine's own (§Versioning). Ids are lowercase,
-  stable forever (settings, CLI and match PGNs cite them).
+- Two files per author, always: every engine ships as a multi-core
+  version (`src/engines/multicore/<id>.rs`, id `<id>`,
+  `multicore: true`) and a single-core twin
+  (`src/engines/singlecore/<id>sc.rs`, id `<id>sc`,
+  `multicore: false`), both implementing `ChessEngine` with `info()` —
+  `name`/`author`/struct name, engine ids and file names are all
+  derived from the name of the AI model that wrote the engine (owner
+  request 2026-12-22; never arbitrary codenames), `version` is that
+  engine's own (§Versioning). Ids are lowercase, stable forever
+  (settings, CLI and match PGNs cite them). The twin runs the same search/evaluation
+  sequentially (polling `ctx.tick()`) and returns the same rankings
+  for the same request; one variant without the other is incomplete.
 - Registration is one entry in `src/engines/mod.rs`, made by whoever
   integrates. Display names carry no `SC` suffix (owner request
   2026-12-18): a multi-core engine shows a ⚡ suffix via
   `engines::display_name`, its single-core twin shows the same base
   name plain — folder, `multicore` flag and registry id (`…sc`) are
   where the core mode lives, not the UI name. Nobody edits another AI's engine file in the same change
-  unless asked; a coordinator session may replace e.g. `ember.rs` only
+  unless asked; a coordinator session may replace e.g. `qwen4.rs` only
   on owner request.
 - An engine may be either a parameterised baseline
-  (`AlphaBetaEngine` + `EngineConfig`, the v1 `ember`/`qwen4`) or a
+  (`AlphaBetaEngine` + `EngineConfig`, the v1 `qwen4` baseline) or a
   fully custom search/eval — the contract only demands: ranked legal
   candidates, side-to-move score discipline (§5.6 conversion at the
   boundary), and `SearchContext::tick()` polling so the UI, matches
@@ -417,11 +427,13 @@ Different AIs author engines against the same contract
   exploit every available CPU core (ENGINE_SPEC.md §3.11: deterministic
   parallel root search with scoped workers polling the same
   deadline/cancel, aggregated nodes, results identical for any
-  thread count). A single-core engine is allowed only when the owner
-  explicitly assigns a single-core variant: id ending in `sc`,
-  `multicore: false`, sequential search polling `ctx.tick()`. No UI,
-  no I/O, no network, no processes inside an engine. Ever.
-- Landing checklist for a new engine: file + registration →
+  thread count) and ship their single-core twin (`sc`, `multicore:
+  false`, sequential search polling `ctx.tick()`) in the same
+  delivery (ENGINE_SPEC.md §1/§3.11, owner request 2026-12-22: two
+  versions — one single-core and one multi-core — are mandatory for
+  every engine). No UI, no I/O, no network, no processes inside an
+  engine. Ever.
+- Landing checklist for a new engine: both files + both registrations →
   `cargo test` (conformance loop covers it automatically) →
   `--selfcheck` shows the new engine PASS → TODO row closed with
   `Verified:` → `CHANGELOG.md` line with id/author/version.
@@ -550,7 +562,8 @@ decisions live in `QUESTIONS.md`.
   Rationale: MandelF §5.13 standing decision. Default `auto` →
   system → English fallback.
 - **Export via clipboard dialog**, not native save dialogs. Rationale:
-  no new dependency allowed (`PLAN.md` §2); egui has no file dialog.
+  no new dependency allowed (`PLAN.md` §2); Slint std has no native
+  file dialog.
 - **SAN and board piece letters stay English** (`PNBRQK`) in every UI
   language. Rationale: notation is a file/display format, like FEN;
   localizing piece letters per language is a v2 decision, not v1.
@@ -558,11 +571,8 @@ decisions live in `QUESTIONS.md`.
   Cargo idiomatic layout wins for a single-stack Rust repo; the rest of
   the scheme (`packaging/`, `dist/`, `screenshots/`, docs at root) is
   kept.
-- **Window bounds not persisted by egui** in v1 (initial size only).
-  Rationale: egui window geometry persistence needs extra plumbing;
-  revisit if the owner asks (macos-swift made the same call). The
-  Slint port does persist logical size/position
-  (`WindowWidth`/`WindowHeight`/`WindowX`/`WindowY`, increment 3).
+- **Window bounds** are persisted by the Slint UI as logical
+  size/position (`WindowWidth`/`WindowHeight`/`WindowX`/`WindowY`).
 - **Version has a 4th component B** that Cargo cannot store; mirrored
   in `Cargo.toml` as X.Y.Z + `src/version.rs` as single source, kept
   coherent by test + `tools/check_release.py`.
@@ -577,34 +587,26 @@ decisions live in `QUESTIONS.md`.
   standings — not a second runner.
 - **One extra dependency: `image` (PNG only)** for decoding the
   embedded piece PNGs (`assets/pieces/`, generated by
-  `tools/make_pieces.py`) into egui textures in `src/pieces.rs`.
-  egui 0.29 core ships no image decoder; PNG-only keeps the footprint
-  minimal. This amends the plan's original two-crate list by owner
-  request (piece images instead of letter rendering).
-- **Native macOS menu bar via `muda`** (`src/app.rs`, macOS-only
-  dependency): egui's in-window menu bar is not a real macOS menu, so
-  on macOS the canonical File/Game/View/Help menus are installed as
-  the NSApp main menu (event handler forwards to a channel +
-  `request_repaint`, rebuilt when menu-relevant state changes). The
-  egui menu bar remains as fallback on other platforms and whenever
-  the native menu cannot be installed — never both at once.
+  `tools/make_pieces.py`) into Slint images (`src/pieces.rs` /
+  `src/slint_ui.rs`); Slint std ships no image decoder, PNG-only keeps
+  the footprint minimal. This amends the plan's original two-crate
+  list by owner request (piece images instead of letter rendering).
 - **Iced migration abandoned (owner decision, 2026-12-11)**: a spike
   and a fuller prototype were built and then dropped at the owner's
   request ("non lo voglio"); all Iced code, the dependency, the
-  feature gate and the `--iced` flag were removed. eframe/egui is the
-  only UI. Shared modules (`feedback.rs`, `pieces.rs`) exposing no
-  egui types remains as harmless boundary hygiene. Do not restart an
+  feature gate and the `--iced` flag were removed. Do not restart an
   Iced migration without a new owner decision recorded here and in
   PLAN.md §12.
-- **Slint is the default UI since 0.9.0.0** (owner decision
-  2026-12-11): bare launches open the Slint window (port increments
-  1–3 reached parity with the egui surface: menus, dialogs, charts,
-  shortcuts, bounds, drag); `--egui` keeps the legacy window as an
-  explicit fallback. **License: GPL-3.0** — owner decision
-  2026-12-12: the program adopts Slint's GPLv3 terms too
-  (`LICENSE` = GPL-3.0-only text, Cargo `license = "GPL-3.0-only"`),
-  replacing the previous MIT terms; distribution is under GPLv3
-  obligations (source availability for distributed binaries).
-- **Slint port adds `arboard`** (clipboard copy actions in the
-  `--slint` UI): Slint 1.19 std has no clipboard API, while the egui
-  path uses `ctx.copy_text` and needs no clipboard crate.
+- **Slint is the only UI since 0.9.0.0** (owner decision 2026-12-11):
+  bare launches open the Slint window (port increments 1–3 reached
+  parity: menus, dialogs, charts, shortcuts, bounds, drag). **Legacy
+  eframe/egui fallback removed (owner decision, 2026-12-22)**: the
+  `--egui` window, `eframe` dependency, `muda` native macOS menu and
+  egui-only code were deleted; `src/app.rs` keeps only UI-free shared
+  helpers. **License: GPL-3.0** — owner decision 2026-12-12: the
+  program adopts Slint's GPLv3 terms too (`LICENSE` = GPL-3.0-only
+  text, Cargo `license = "GPL-3.0-only"`), replacing the previous MIT
+  terms; distribution is under GPLv3 obligations (source availability
+  for distributed binaries).
+- **Slint port adds `arboard`** (clipboard copy actions): Slint 1.19
+  std has no clipboard API.

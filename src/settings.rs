@@ -17,6 +17,9 @@ pub struct Settings {
     pub coach_on: bool,
     pub show_hints: bool,
     pub flipped: bool,
+    /// Engine-selector filter: true shows multi-core engines in the
+    /// engine dropdowns/lists, false shows single-core engines.
+    pub multicore: bool,
     pub player_color: String,
     pub opponent_engine: String,
     pub analysis_engine: String,
@@ -39,11 +42,12 @@ impl Default for Settings {
             coach_on: true,
             show_hints: true,
             flipped: false,
+            multicore: true,
             player_color: "white".into(),
-            opponent_engine: engines::DEFAULT_ENGINE.into(),
-            analysis_engine: engines::DEFAULT_ENGINE.into(),
-            match_white: "ember".into(),
-            match_black: "random".into(),
+            opponent_engine: engines::normalize_engine_id(engines::DEFAULT_ENGINE, true),
+            analysis_engine: engines::normalize_engine_id(engines::DEFAULT_ENGINE, true),
+            match_white: "qwen4".into(),
+            match_black: "glimmer".into(),
             window_width: 0,
             window_height: 0,
             window_x: 0,
@@ -53,9 +57,20 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Keep every engine selection inside the active core-mode filter
+    /// (e.g. after loading old settings or toggling the checkbox).
+    pub fn enforce_multicore_engines(&mut self) {
+        self.opponent_engine =
+            engines::normalize_engine_id(&self.opponent_engine, self.multicore);
+        self.analysis_engine =
+            engines::normalize_engine_id(&self.analysis_engine, self.multicore);
+        self.match_white = engines::normalize_engine_id(&self.match_white, self.multicore);
+        self.match_black = engines::normalize_engine_id(&self.match_black, self.multicore);
+    }
+
     pub fn to_json(&self) -> String {
         format!(
-            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"Flipped\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
+            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
             self.language,
             self.theme,
             self.level,
@@ -64,6 +79,7 @@ impl Settings {
             self.coach_on,
             self.show_hints,
             self.flipped,
+            self.multicore,
             self.player_color,
             self.opponent_engine,
             self.analysis_engine,
@@ -106,6 +122,9 @@ impl Settings {
         }
         if let Some(v) = get_bool(text, "Flipped") {
             s.flipped = v;
+        }
+        if let Some(v) = get_bool(text, "Multicore") {
+            s.multicore = v;
         }
         if let Some(v) = get_str(text, "PlayerColor") {
             if ["white", "black", "random"].contains(&v.as_str()) {
@@ -287,7 +306,23 @@ mod tests {
         assert_eq!(back.language, "it");
         assert_eq!(back.theme, "dark");
         assert_eq!(back.opponent_engine, "random");
-        assert_eq!(back.match_black, "random");
+        assert_eq!(back.match_black, "glimmer");
+        assert!(back.multicore);
+        s.multicore = false;
+        let off = Settings::from_json(&s.to_json());
+        assert!(!off.multicore);
+        let mut mismatched = Settings::default();
+        mismatched.opponent_engine = "random".into();
+        mismatched.match_white = "glimmer".into();
+        mismatched.match_black = "random".into();
+        mismatched.enforce_multicore_engines();
+        assert_eq!(mismatched.match_white, "glimmer", "matching engine kept");
+        assert!(mismatched.opponent_engine != "random", "single-core id leaves multicore mode");
+        assert!(mismatched.match_black != "random", "single-core id leaves multicore mode");
+        mismatched.multicore = false;
+        mismatched.enforce_multicore_engines();
+        assert_eq!(mismatched.opponent_engine, "qwen4sc");
+        assert!("glimmer" != mismatched.match_white);
         assert_eq!(back.window_width, 1400);
         assert_eq!(back.window_height, 900);
         assert_eq!(back.window_x, -50);
@@ -307,11 +342,11 @@ mod tests {
         assert_eq!(clamped.level, 5);
         assert_eq!(clamped.mode, "engine");
         let unknown_engine = Settings::from_json("{\"OpponentEngine\": \"ghost\"}");
-        assert_eq!(unknown_engine.opponent_engine, "ember");
+        assert_eq!(unknown_engine.opponent_engine, "qwen4");
         let same_pair =
-            Settings::from_json("{\"MatchWhite\": \"ember\", \"MatchBlack\": \"ember\"}");
-        assert_eq!(same_pair.match_white, "ember");
-        assert_eq!(same_pair.match_black, "ember", "same-engine pair is preserved");
+            Settings::from_json("{\"MatchWhite\": \"qwen4\", \"MatchBlack\": \"qwen4\"}");
+        assert_eq!(same_pair.match_white, "qwen4");
+        assert_eq!(same_pair.match_black, "qwen4", "same-engine pair is preserved");
     }
 
     #[test]

@@ -8,11 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use crate::board::{Board, Color, Move, PieceKind, Square};
+use crate::board::{Board, Color, Move};
+#[cfg(test)]
+use crate::board::{PieceKind, Square};
 use crate::engines;
 use crate::r#match::{GameRecord, MatchRequest};
 
 pub const MATE: i32 = 100_000;
+#[cfg(test)]
 const INF: i32 = 1_000_000;
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
@@ -90,8 +93,8 @@ pub enum EngineCmd {
 }
 
 pub enum EngineEvent {
-    Info { request_id: u64, depth: u32, nodes: u64, engine_id: EngineId, candidates: Vec<Candidate> },
-    Done { request_id: u64, depth: u32, nodes: u64, engine_id: EngineId, candidates: Vec<Candidate>, chosen_uci: String },
+    Info { request_id: u64, depth: u32, nodes: u64, candidates: Vec<Candidate> },
+    Done { request_id: u64, depth: u32, nodes: u64, candidates: Vec<Candidate>, chosen_uci: String },
     MatchGameStarted { match_id: u64, game_index: u32, white: EngineId, black: EngineId, fen: String },
     MatchMove { match_id: u64, game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
     MatchMoveEvaluated { match_id: u64, game_index: u32, ply: u32, score: Score },
@@ -325,6 +328,7 @@ pub fn choose_candidate(ranked: &[Candidate], purpose: &SearchPurpose, seed: u64
 }
 
 /// Parameters distinguishing one baseline configuration from another (§5.9).
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub struct EngineConfig {
     pub mobility: i32,
@@ -332,14 +336,16 @@ pub struct EngineConfig {
     pub quiescence: bool,
 }
 
+#[cfg(test)]
 impl EngineConfig {
-    /// The exact historical baseline weights (the Ember configuration).
-    pub const fn ember() -> EngineConfig {
+    /// The exact historical baseline weights.
+    pub const fn baseline() -> EngineConfig {
         EngineConfig { mobility: 2, bishop_pair: 30, quiescence: true }
     }
 }
 
 // Middlegame piece-square tables, White perspective, rank 8 first (§5.5).
+#[cfg(test)]
 const PST_PAWN: [i32; 64] = [
     0, 0, 0, 0, 0, 0, 0, 0,
     50, 50, 50, 50, 50, 50, 50, 50,
@@ -350,6 +356,7 @@ const PST_PAWN: [i32; 64] = [
     5, 10, 10, -20, -20, 10, 10, 5,
     0, 0, 0, 0, 0, 0, 0, 0,
 ];
+#[cfg(test)]
 const PST_KNIGHT: [i32; 64] = [
     -50, -40, -30, -30, -30, -30, -40, -50,
     -40, -20, 0, 0, 0, 0, -20, -40,
@@ -360,6 +367,7 @@ const PST_KNIGHT: [i32; 64] = [
     -40, -20, 0, 5, 5, 0, -20, -40,
     -50, -40, -30, -30, -30, -30, -40, -50,
 ];
+#[cfg(test)]
 const PST_BISHOP: [i32; 64] = [
     -20, -10, -10, -10, -10, -10, -10, -20,
     -10, 0, 0, 0, 0, 0, 0, -10,
@@ -370,6 +378,7 @@ const PST_BISHOP: [i32; 64] = [
     -10, 5, 0, 0, 0, 0, 5, -10,
     -20, -10, -10, -10, -10, -10, -10, -20,
 ];
+#[cfg(test)]
 const PST_ROOK: [i32; 64] = [
     0, 0, 0, 0, 0, 0, 0, 0,
     5, 10, 10, 10, 10, 10, 10, 5,
@@ -380,6 +389,7 @@ const PST_ROOK: [i32; 64] = [
     -5, 0, 0, 0, 0, 0, 0, -5,
     0, 0, 0, 5, 5, 0, 0, 0,
 ];
+#[cfg(test)]
 const PST_QUEEN: [i32; 64] = [
     -20, -10, -10, -5, -5, -10, -10, -20,
     -10, 0, 0, 0, 0, 0, 0, -10,
@@ -390,6 +400,7 @@ const PST_QUEEN: [i32; 64] = [
     -10, 0, 5, 0, 0, 0, 0, -10,
     -20, -10, -10, -5, -5, -10, -10, -20,
 ];
+#[cfg(test)]
 const PST_KING_MG: [i32; 64] = [
     -30, -40, -40, -50, -50, -40, -40, -30,
     -30, -40, -40, -50, -50, -40, -40, -30,
@@ -400,6 +411,7 @@ const PST_KING_MG: [i32; 64] = [
     20, 20, 0, 0, 0, 0, 20, 20,
     20, 30, 10, 0, 0, 10, 30, 20,
 ];
+#[cfg(test)]
 fn pst_value(table: &[i32; 64], color: Color, sq: Square) -> i32 {
     let file = sq.file() as usize;
     let white_idx = (7 - sq.rank() as usize) * 8 + file; // table: rank 8 first
@@ -409,6 +421,7 @@ fn pst_value(table: &[i32; 64], color: Color, sq: Square) -> i32 {
     }
 }
 
+#[cfg(test)]
 fn pst_for(kind: PieceKind) -> &'static [i32; 64] {
     match kind {
         PieceKind::Pawn => &PST_PAWN,
@@ -421,11 +434,13 @@ fn pst_for(kind: PieceKind) -> &'static [i32; 64] {
 }
 
 /// The shared alpha-beta baseline (§5.3–§5.5), parameterised by `EngineConfig`.
+#[cfg(test)]
 pub struct AlphaBetaEngine {
     pub cfg: EngineConfig,
     info: EngineInfo,
 }
 
+#[cfg(test)]
 impl AlphaBetaEngine {
     pub fn new(cfg: EngineConfig, info: EngineInfo) -> Self {
         AlphaBetaEngine { cfg, info }
@@ -624,6 +639,7 @@ impl AlphaBetaEngine {
     }
 }
 
+#[cfg(test)]
 fn color_index(c: Color) -> usize {
     match c {
         Color::White => 0,
@@ -631,6 +647,7 @@ fn color_index(c: Color) -> usize {
     }
 }
 
+#[cfg(test)]
 impl ChessEngine for AlphaBetaEngine {
     fn info(&self) -> EngineInfo {
         self.info
@@ -792,7 +809,6 @@ pub fn run_engine_thread(
                         request_id: rid,
                         depth,
                         nodes,
-                        engine_id: eid,
                         candidates: cands.to_vec(),
                     });
                 };
@@ -844,7 +860,6 @@ pub fn run_engine_thread(
                     request_id: req.request_id,
                     depth: out.depth,
                     nodes: out.nodes,
-                    engine_id: eid,
                     candidates: top,
                     chosen_uci,
                 });
@@ -901,12 +916,12 @@ mod tests {
 
     fn search(board: &Board, depth: u32) -> SearchOutput {
         let mut engine = AlphaBetaEngine::new(
-            EngineConfig::ember(),
-            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc", multicore: false },
+            EngineConfig::baseline(),
+            EngineInfo { id: "baseline", name: "Baseline", author: "test", version: "0", description_key: "engine.baseline.desc", multicore: false },
         );
         let cancel = AtomicBool::new(false);
         let req = SearchRequest {
-            engine_id: "ember",
+            engine_id: "baseline",
             fen: board.to_fen(),
             request_id: 1,
             purpose: SearchPurpose::Analysis,
@@ -919,21 +934,21 @@ mod tests {
         engine.search(board, &req, &mut ctx).expect("search must complete")
     }
 
-    fn ember() -> AlphaBetaEngine {
+    fn baseline() -> AlphaBetaEngine {
         AlphaBetaEngine::new(
-            EngineConfig::ember(),
-            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc", multicore: false },
+            EngineConfig::baseline(),
+            EngineInfo { id: "baseline", name: "Baseline", author: "test", version: "0", description_key: "engine.baseline.desc", multicore: false },
         )
     }
 
     #[test]
     fn evaluate_startpos_is_zero() {
-        assert_eq!(ember().evaluate(&Board::startpos()), 0);
+        assert_eq!(baseline().evaluate(&Board::startpos()), 0);
     }
 
     #[test]
     fn pst_orientation_pawn_and_knight() {
-        let e = ember();
+        let e = baseline();
         let pawn_low = Board::from_fen("7k/8/8/8/8/8/4P3/7K w - - 0 1").unwrap();
         let pawn_high = Board::from_fen("7k/4P3/8/8/8/8/8/7K w - - 0 1").unwrap();
         assert!(e.evaluate(&pawn_high) > e.evaluate(&pawn_low));
@@ -944,7 +959,7 @@ mod tests {
 
     #[test]
     fn pst_mirror_symmetry() {
-        let e = ember();
+        let e = baseline();
         let white = Board::from_fen("k7/4P3/8/8/8/8/8/7K w - - 0 1").unwrap();
         let black_mirror = Board::from_fen("7K/8/8/8/8/8/4p3/k7 b - - 0 1").unwrap();
         assert_eq!(e.evaluate(&white), e.evaluate(&black_mirror));
@@ -953,12 +968,12 @@ mod tests {
     #[test]
     fn config_variants_diverge_on_mobility() {
         let board = Board::from_fen("4k3/8/8/4P3/8/8/5PPP/6K1 w - - 0 1").unwrap();
-        let ember_score = ember().evaluate(&board);
+        let baseline_score = baseline().evaluate(&board);
         let custom = AlphaBetaEngine::new(
             EngineConfig { mobility: 9, bishop_pair: 20, quiescence: true },
-            EngineInfo { id: "ember", name: "Ember", author: "test", version: "0", description_key: "engine.ember.desc", multicore: false },
+            EngineInfo { id: "baseline", name: "Baseline", author: "test", version: "0", description_key: "engine.baseline.desc", multicore: false },
         );
-        assert_ne!(ember_score, custom.evaluate(&board));
+        assert_ne!(baseline_score, custom.evaluate(&board));
     }
 
     #[test]
@@ -1110,10 +1125,10 @@ mod tests {
 
     #[test]
     fn tiny_budget_still_returns_depth_one() {
-        let mut engine = ember();
+        let mut engine = baseline();
         let cancel = AtomicBool::new(false);
         let req = SearchRequest {
-            engine_id: "ember",
+            engine_id: "baseline",
             fen: Board::startpos().to_fen(),
             request_id: 1,
             purpose: SearchPurpose::Analysis,

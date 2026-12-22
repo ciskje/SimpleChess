@@ -7,6 +7,87 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.12.0.0 in development
 
+- Legacy egui/eframe fallback removed (owner request 2026-12-22):
+  slint is the only window; removed `--egui`/`run_gui`, the eframe/egui
+  dependency and egui-only code, `muda` direct dependency (still pulled
+  transitively by Slint), `pieces::decode_rgba`, and the unused
+  `engine_id` fields on `EngineEvent::{Info, Done}`. `src/app.rs` now
+  contains only UI-free shared helpers (saved games, snapshot JSON,
+  console dispatch, presets). Verified: suite green (244 passed,
+  release, 0 warnings), `--selfcheck` PASS, gate OK (2026-12-22).
+- Right-column sections separated by turquoise horizontal rules in
+  both UIs (header groups and standings/opening/material/coach/
+  thinking/match/FEN/history sections). Verified: suite green (278
+  passed, release, 0 warnings), gate OK (2026-12-22).
+- Board arrows fixed (Slint and egui): tail and arrowhead tip now sit
+  exactly on the square centers, the shaft ends at the arrowhead base
+  so the thicker stroke no longer blunts the point, and the head is a
+  sharper 0.36 x 0.28 cell triangle; Slint arrow paths explicitly use
+  `ImageFit.fill`. Verified: new unit test covers normal/flipped
+  geometry, suite green (278 passed, release, 0 warnings), live GUI
+  check (2026-12-22).
+- README rewritten around the repository's purpose — a local arena
+  for comparing AI-written chess engines — with a step-by-step guide
+  (write from `ENGINE_SPEC.md`, register/check, GUI and CLI matches,
+  `--diag`/`--bench`, fairness rules) and a fresh mid-match screenshot
+  at `screenshots/main-window.png`. Verified: docs-only change
+  (2026-12-22).
+- Engine vs Engine panel: the match standings now come first at the
+  top of the right panel (they change little between games); the
+  duplicated block at the end of the match section was removed.
+  Verified: suite green (277 passed, release, 0 warnings), gate OK
+  (2026-12-22).
+- Engines `orion`, `deepseek1214`, `deepseek1214sc`, `spark` and
+  `sparksc` removed (owner request 2026-12-22): files, module/registry
+  entries, l10n rows (`engine.orion.desc`, `engine.deepseek1214.desc`,
+  `engine.deepseek1214sc.desc`, `engine.spark.desc`) and docs lists
+  updated. Verified: suite green (277 passed, release, 0 warnings),
+  `--selfcheck` PASS, gate OK (2026-12-22).
+- New engine **DeepSeek V4.1 Flash 1214** in both mandatory variants:
+  multi-core `deepseekv41flash1214`
+  (`src/engines/multicore/deepseekv41flash1214.rs`) and single-core
+  twin `deepseekv41flash1214sc`
+  (`src/engines/singlecore/deepseekv41flash1214sc.rs`), engine v0.1.0;
+  registered with both l10n descriptions. Verified: suite green (326
+  passed, release, 0 warnings), `--selfcheck` PASS (both variants:
+  mate/free queen/1 ms deadline), `--diag` depth 3 startpos 5706 nodes
+  3 ms best b1c3 +0.42 / kiwipete 863813 nodes 415 ms best d5e6 +0.20
+  (single-core same rankings 7 ms / 1441 ms), 2-game depth-1 match
+  `deepseekv41flash1214` vs `sc` completed cleanly, gate OK
+  (2026-12-22).
+- Old single-core `deepseek` engine removed (owner request
+  2026-12-22, to be reimplemented): deleted
+  `src/engines/singlecore/deepseek.rs`, its registry entry and
+  `engine.deepseek.desc` l10n row; the DeepSeek 1214 pair
+  (`deepseek1214`/`deepseek1214sc`) is untouched. Verified: suite
+  green (298 passed, release, 0 warnings), `--selfcheck` PASS, gate
+  OK (2026-12-22).
+- Engine selectors filtered by a new persisted **Multi-core**
+  checkbox (default on): checked dropdowns/menus list only multi-core
+  engines, unchecked only single-core engines, and selections are
+  normalized to the active mode; default match pair is now Qwen4 vs
+  Glimmer. The moves/history section moved to the bottom of the right
+  panel and the engine catalogue section was removed. Verified: suite
+  green (308 passed, release, 0 warnings, GUI check pending), gate OK
+  (2026-12-22).
+- New engine **Muse Ember 1.1** in both mandatory variants: multi-core
+  `museember11` (`src/engines/multicore/museember11.rs`) and single-core
+  twin `museember11sc` (`src/engines/singlecore/museember11sc.rs`),
+  engine v0.1.0, written blind from `ENGINE_SPEC.md` by Muse Ember 1.1;
+  registered with both l10n descriptions. Verified: suite green (306
+  passed, release, 0 warnings), `--selfcheck` PASS (both variants:
+  mate/free queen/1 ms deadline), `--diag` depth 3 museember11 startpos
+  6190 nodes 3 ms best b1c3 +0.58 / kiwipete 637812 nodes 528 ms best
+  e2a6 +1.07; museember11sc startpos 6190 nodes 6 ms / kiwipete 637812
+  nodes 1587 ms, gate OK (2026-12-22).
+- Ember engine removed (owner request 2026-12-22): deleted
+  `src/engines/singlecore/ember.rs`, its registry entries and
+  `engine.ember.desc` l10n row; the default engine (opponent,
+  analysis, match white, unknown-id fallback) is now `qwen4`; the
+  shared `AlphaBetaEngine` baseline in `engine.rs` is test-only
+  (`cfg(test)`) so release builds stay warning-free. Verified: suite
+  green (282 passed, release, 0 warnings), `--selfcheck` PASS (no
+  ember checks), gate OK (2026-12-22).
 - Single-core twin **Mistral 5 Nano SC** (registry id `mistral5nanosc`,
   engine v0.1.0, `src/engines/singlecore/mistral5nanosc.rs`): same
   name and search/eval as `mistral5nano`, sequential (`multicore:

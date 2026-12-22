@@ -2,9 +2,8 @@
 //! root search across the available CPU cores (ENGINE_SPEC §3.11).
 //! Their display names carry a ⚡ suffix in the UI.
 
-pub mod deepseek1214;
+pub mod deepseekv41flash1214;
 pub mod glimmer;
 pub mod mistral5nano;
-pub mod orion;
+pub mod museember11;
 pub mod qwen4;
-pub mod spark;

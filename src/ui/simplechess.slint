@@ -48,6 +48,58 @@ component CpuSpinner inherits Rectangle {
     if step == 7: Rectangle { x: 1px; y: 1px; width: 6px; height: 6px; border-radius: 3px; background: #ffcc00; }
 }
 
+component TurquoiseDivider inherits Rectangle {
+    height: 2px;
+    background: #2ec6b6;
+    border-radius: 1px;
+}
+
+component CheckOption inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    in property <bool> checked;
+    callback clicked();
+    height: 28px;
+    HorizontalLayout {
+        spacing: 7px;
+        alignment: start;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 2px;
+            border-width: 1px;
+            border-color: Palette.foreground;
+            background: transparent;
+            cross-axis-self-alignment: center;
+            if root.checked: Text {
+                text: "✓";
+                width: 100%;
+                height: 100%;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: 12px;
+                color: Palette.accent-background;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Palette.foreground;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    Tooltip {
+        text: @markdown("\{root.tip}");
+    }
+}
+
 component RadioOption inherits Rectangle {
     in property <string> text;
     in property <bool> checked;
@@ -128,8 +180,8 @@ export component AppWindow inherits Window {
     in property <string> speed-calm-label;
     in property <string> standings-label;
     in property <string> standings-text;
-    in property <string> engines-heading-label;
-    in property <string> engines-text;
+    in property <string> multicore-label;
+    in property <string> tip-multicore;
     in property <bool> play-enabled;
     in property <bool> pause-enabled;
     in property <bool> stop-enabled;
@@ -183,6 +235,7 @@ export component AppWindow inherits Window {
     in property <[string]> themes;
     in-out property <int> mode: 0;
     in-out property <int> level: 3;
+    in-out property <bool> multicore: true;
     in property <[string]> opp-budget-kind-options;
     in property <[string]> opp-budget-value-options;
     in-out property <int> opp-budget-kind-index: 0;
@@ -253,6 +306,7 @@ export component AppWindow inherits Window {
     callback color-changed(int);
     callback opponent-changed(int);
     callback analysis-changed(int);
+    callback multicore-changed(bool);
     callback language-changed(int);
     callback theme-changed(int);
     callback match-play();
@@ -907,6 +961,7 @@ export component AppWindow inherits Window {
                         height: 100%;
                         viewbox-width: 512;
                         viewbox-height: 512;
+                        fit: ImageFit.fill;
                         stroke-width: root.board-cell * 0.078125;
                         stroke: #eab308d9;
                         // Dash entries must be literals; the fixed
@@ -919,6 +974,7 @@ export component AppWindow inherits Window {
                         height: 100%;
                         viewbox-width: 512;
                         viewbox-height: 512;
+                        fit: ImageFit.fill;
                         fill: #eab308d9;
                         commands: root.thinking-arrow-head;
                     }
@@ -927,6 +983,7 @@ export component AppWindow inherits Window {
                         height: 100%;
                         viewbox-width: 512;
                         viewbox-height: 512;
+                        fit: ImageFit.fill;
                         stroke-width: root.board-cell * 0.078125;
                         stroke: #28b450c8;
                         commands: root.board-arrow;
@@ -936,6 +993,7 @@ export component AppWindow inherits Window {
                         height: 100%;
                         viewbox-width: 512;
                         viewbox-height: 512;
+                        fit: ImageFit.fill;
                         fill: #28b450c8;
                         commands: root.board-arrow-head;
                     }
@@ -1041,6 +1099,7 @@ export component AppWindow inherits Window {
                     font-weight: 600;
                     font-size: 15px;
                 }
+                TurquoiseDivider {}
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
@@ -1057,6 +1116,15 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                CheckOption {
+                    text: root.multicore-label;
+                    tip: root.tip-multicore;
+                    checked: root.multicore;
+                    clicked => {
+                        root.multicore-changed(!root.multicore);
+                    }
+                }
+                if root.mode != 3: TurquoiseDivider {}
                 if root.mode == 1 && root.board-flipped: HorizontalLayout {
                     spacing: 8px;
                     Text {
@@ -1144,6 +1212,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.mode != 3: TurquoiseDivider {}
             ScrollView {
                 horizontal-stretch: 1;
                 vertical-stretch: 1;
@@ -1156,15 +1225,37 @@ export component AppWindow inherits Window {
                     // extra height, which must not stretch sections
                     // or buttons (owner request 2026-12-16).
                     alignment: start;
-                    if root.opening-text != "": Text {
-                        text: root.opening-text;
-                        wrap: word-wrap;
-                        font-size: 14px;
+                    if root.mode == 1: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.standings-label;
+                            font-weight: 600;
+                            font-size: 15px;
+                        }
+                        Text {
+                            text: root.standings-text;
+                            wrap: word-wrap;
+                            font-size: 14px;
+                        }
+                        TurquoiseDivider {}
                     }
-                    Text {
-                        text: root.material-text;
-                        wrap: word-wrap;
-                        font-size: 14px;
+                    if root.opening-text != "": VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.opening-text;
+                            wrap: word-wrap;
+                            font-size: 14px;
+                        }
+                        TurquoiseDivider {}
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.material-text;
+                            wrap: word-wrap;
+                            font-size: 14px;
+                        }
+                        TurquoiseDivider {}
                     }
                     if root.show-coach: VerticalLayout {
                         spacing: 4px;
@@ -1178,6 +1269,7 @@ export component AppWindow inherits Window {
                             wrap: word-wrap;
                             font-size: 14px;
                         }
+                        TurquoiseDivider {}
                     }
                     if root.show-thinking: VerticalLayout {
                         spacing: 4px;
@@ -1191,61 +1283,7 @@ export component AppWindow inherits Window {
                             wrap: word-wrap;
                             font-size: 14px;
                         }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: root.history-label;
-                            font-weight: 600;
-                            font-size: 15px;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
-                        Button {
-                            text: "◀";
-                            enabled: root.back-enabled;
-                            clicked => {
-                                root.history-back();
-                            }
-                            Tooltip {
-                                text: @markdown("\{root.tip-history-back}");
-                            }
-                        }
-                        Button {
-                            text: "▶";
-                            enabled: root.forward-enabled;
-                            clicked => {
-                                root.history-forward();
-                            }
-                            Tooltip {
-                                text: @markdown("\{root.tip-history-forward}");
-                            }
-                        }
-                        Button {
-                            text: "▶▶";
-                            enabled: root.opening-end-enabled;
-                            clicked => {
-                                root.history-opening-end();
-                            }
-                            Tooltip {
-                                text: @markdown("\{root.tip-opening-end}");
-                            }
-                        }
-                        Button {
-                            text: "🎲";
-                            enabled: root.random-opening-enabled;
-                            clicked => {
-                                root.random-opening();
-                            }
-                            Tooltip {
-                                text: @markdown("\{root.tip-random-opening}");
-                            }
-                        }
-                    }
-                    Text {
-                        text: root.history-text;
-                        wrap: word-wrap;
-                        font-size: 14px;
+                        TurquoiseDivider {}
                     }
                     if root.mode == 1: VerticalLayout {
                         spacing: 6px;
@@ -1302,26 +1340,62 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                        TurquoiseDivider {}
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
                         Text {
-                            text: root.standings-label;
+                            text: root.history-label;
                             font-weight: 600;
                             font-size: 15px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
                         }
-                        Text {
-                            text: root.standings-text;
-                            wrap: word-wrap;
-                            font-size: 14px;
+                        Button {
+                            text: "◀";
+                            enabled: root.back-enabled;
+                            clicked => {
+                                root.history-back();
+                            }
+                            Tooltip {
+                                text: @markdown("\{root.tip-history-back}");
+                            }
+                        }
+                        Button {
+                            text: "▶";
+                            enabled: root.forward-enabled;
+                            clicked => {
+                                root.history-forward();
+                            }
+                            Tooltip {
+                                text: @markdown("\{root.tip-history-forward}");
+                            }
+                        }
+                        Button {
+                            text: "▶▶";
+                            enabled: root.opening-end-enabled;
+                            clicked => {
+                                root.history-opening-end();
+                            }
+                            Tooltip {
+                                text: @markdown("\{root.tip-opening-end}");
+                            }
+                        }
+                        Button {
+                            text: "🎲";
+                            enabled: root.random-opening-enabled;
+                            clicked => {
+                                root.random-opening();
+                            }
+                            Tooltip {
+                                text: @markdown("\{root.tip-random-opening}");
+                            }
                         }
                     }
                     Text {
-                        text: root.engines-heading-label;
-                        font-weight: 600;
-                        font-size: 15px;
-                    }
-                    Text {
-                        text: root.engines-text;
+                        text: root.history-text;
                         wrap: word-wrap;
-                        font-size: 13px;
+                        font-size: 14px;
                     }
                 }
             }

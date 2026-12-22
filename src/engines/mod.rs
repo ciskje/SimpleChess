@@ -7,31 +7,28 @@ pub mod multicore;
 pub mod singlecore;
 
 // No grouped imports: `multicore/` and `singlecore/` intentionally
-// share file base names (qwen4, spark, deepseek1214), so the folder
+// share file base names (e.g. qwen4, glimmer), so the folder
 // prefix is part of every path below.
 
 use crate::engine::{ChessEngine, EngineId, EngineInfo};
 
-pub const DEFAULT_ENGINE: EngineId = "ember";
+pub const DEFAULT_ENGINE: EngineId = "qwen4";
 
 /// Every registered engine, in UI selector order.
 pub fn all_engines() -> Vec<EngineInfo> {
     vec![
-        singlecore::ember::create().info(),
         multicore::qwen4::create().info(),
         singlecore::qwen4::create().info(),
         singlecore::qwen4mxfp8::create().info(),
-        singlecore::deepseek::create().info(),
-        multicore::deepseek1214::create().info(),
-        singlecore::deepseek1214::create().info(),
+        multicore::deepseekv41flash1214::create().info(),
+        singlecore::deepseekv41flash1214sc::create().info(),
         singlecore::argon::create().info(),
-        multicore::spark::create().info(),
-        singlecore::spark::create().info(),
-        multicore::orion::create().info(),
         multicore::glimmer::create().info(),
         singlecore::glimmer::create().info(),
         multicore::mistral5nano::create().info(),
         singlecore::mistral5nanosc::create().info(),
+        multicore::museember11::create().info(),
+        singlecore::museember11sc::create().info(),
         singlecore::random::create().info(),
     ]
 }
@@ -40,21 +37,22 @@ pub fn all_engines() -> Vec<EngineInfo> {
 /// forever: settings, CLI and match PGNs cite them).
 pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
     match id {
-        "ember" => Some(Box::new(singlecore::ember::create())),
         "qwen4" => Some(Box::new(multicore::qwen4::create())),
         "qwen4sc" => Some(Box::new(singlecore::qwen4::create())),
         "qwen4mxfp8sc" => Some(Box::new(singlecore::qwen4mxfp8::create())),
-        "deepseek" => Some(Box::new(singlecore::deepseek::create())),
-        "deepseek1214" => Some(Box::new(multicore::deepseek1214::create())),
-        "deepseek1214sc" => Some(Box::new(singlecore::deepseek1214::create())),
+        "deepseekv41flash1214" => {
+            Some(Box::new(multicore::deepseekv41flash1214::create()))
+        }
+        "deepseekv41flash1214sc" => {
+            Some(Box::new(singlecore::deepseekv41flash1214sc::create()))
+        }
         "argon" => Some(Box::new(singlecore::argon::create())),
-        "spark" => Some(Box::new(multicore::spark::create())),
-        "sparksc" => Some(Box::new(singlecore::spark::create())),
-        "orion" => Some(Box::new(multicore::orion::create())),
         "glimmer" => Some(Box::new(multicore::glimmer::create())),
         "glimmersc" => Some(Box::new(singlecore::glimmer::create())),
         "mistral5nano" => Some(Box::new(multicore::mistral5nano::create())),
         "mistral5nanosc" => Some(Box::new(singlecore::mistral5nanosc::create())),
+        "museember11" => Some(Box::new(multicore::museember11::create())),
+        "museember11sc" => Some(Box::new(singlecore::museember11sc::create())),
         "random" => Some(Box::new(singlecore::random::create())),
         _ => None,
     }
@@ -63,6 +61,31 @@ pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
 /// Stable text ids of every registered engine (for CLI/settings validation).
 pub fn engine_ids() -> Vec<EngineId> {
     all_engines().into_iter().map(|i| i.id).collect()
+}
+
+/// Engines selectable for the requested core mode (UI filter checkbox):
+/// `true` lists the multi-core variants, `false` the single-core ones.
+pub fn engines_for_mode(multicore: bool) -> Vec<EngineInfo> {
+    all_engines()
+        .into_iter()
+        .filter(|i| i.multicore == multicore)
+        .collect()
+}
+
+/// Keep `id` when it belongs to the requested core mode, otherwise
+/// fall back to the first engine of that mode (`DEFAULT_ENGINE` only if
+/// the mode list were ever empty).
+pub fn normalize_engine_id(id: &str, multicore: bool) -> String {
+    if all_engines()
+        .iter()
+        .any(|i| i.id == id && i.multicore == multicore)
+    {
+        return id.to_string();
+    }
+    engines_for_mode(multicore)
+        .first()
+        .map(|i| i.id.to_string())
+        .unwrap_or_else(|| DEFAULT_ENGINE.to_string())
 }
 
 /// Display name for UI lists/labels: multi-core engines carry a
@@ -106,6 +129,20 @@ mod tests {
     }
 
     #[test]
+    fn core_mode_lists_and_normalization() {
+        let multi = engines_for_mode(true);
+        let single = engines_for_mode(false);
+        assert!(!multi.is_empty() && !single.is_empty());
+        assert!(multi.iter().all(|i| i.multicore));
+        assert!(single.iter().all(|i| !i.multicore));
+        assert_eq!(multi.len() + single.len(), all_engines().len());
+        assert_eq!(normalize_engine_id("qwen4", true), "qwen4");
+        assert_eq!(normalize_engine_id("qwen4", false), "qwen4sc");
+        assert_eq!(normalize_engine_id("qwen4sc", true), multi[0].id);
+        assert_eq!(normalize_engine_id("ghost", false), single[0].id);
+    }
+
+    #[test]
     fn registry_ids_are_unique_and_known_ids_create() {
         let ids = engine_ids();
         let mut sorted = ids.clone();
@@ -133,7 +170,7 @@ mod tests {
         }
         // Single-core twins show the plain base name; ⚡ alone tells
         // them apart from their multi-core counterparts.
-        for (multi, single) in [("qwen4", "qwen4sc"), ("spark", "sparksc"), ("deepseek1214", "deepseek1214sc"), ("glimmer", "glimmersc"), ("mistral5nano", "mistral5nanosc")] {
+        for (multi, single) in [("qwen4", "qwen4sc"), ("glimmer", "glimmersc"), ("mistral5nano", "mistral5nanosc"), ("museember11", "museember11sc"), ("deepseekv41flash1214", "deepseekv41flash1214sc")] {
             assert!(by_id(multi).multicore && !by_id(single).multicore);
             assert_eq!(by_id(multi).name, by_id(single).name, "{multi}/{single} base names differ");
             assert_eq!(display_name(&by_id(single)), by_id(single).name);

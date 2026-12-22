@@ -23,7 +23,7 @@ use board::Board;
 use engine::{SearchContext, SearchOutput, SearchPurpose, SearchRequest};
 use r#match::{match_pgn, run_match, standings, MatchBudget, MatchProgress, MatchRequest};
 
-const USAGE: &str = "usage:\n  simplechess                      open the Slint window (TCP feedback port on 127.0.0.1:8765)\n  simplechess --console          open the window + stdin feedback console\n  simplechess [--console] --port ADDR|off  feedback TCP bind address (default 127.0.0.1:8765, LAN opt-in 0.0.0.0:8765)\n  simplechess --egui [--console] [--port ADDR|off]  legacy egui window (fallback)\n  simplechess --slint [--console] [--port ADDR|off]  Slint window (the default)\n  simplechess --selfcheck        headless spot checks (exit 1 on failure)\n  simplechess --diag [--engine ID]  per-engine bench (depth 3)\n  simplechess --bench            host CPU benchmark (int/float/memory + perft)\n  simplechess --match WHITE BLACK [--games N] [--depth D | --time-ms M] [--max-plies N] [--seed S] [--out FILE.pgn]";
+const USAGE: &str = "usage:\n  simplechess                      open the Slint window (TCP feedback port on 127.0.0.1:8765)\n  simplechess --console          open the window + stdin feedback console\n  simplechess [--console] --port ADDR|off  feedback TCP bind address (default 127.0.0.1:8765, LAN opt-in 0.0.0.0:8765)\n  simplechess --slint [--console] [--port ADDR|off]  Slint window (the default)\n  simplechess --selfcheck        headless spot checks (exit 1 on failure)\n  simplechess --diag [--engine ID]  per-engine bench (depth 3)\n  simplechess --bench            host CPU benchmark (int/float/memory + perft)\n  simplechess --match WHITE BLACK [--games N] [--depth D | --time-ms M] [--max-plies N] [--seed S] [--out FILE.pgn]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,15 +78,6 @@ fn dispatch(args: &[String]) -> i32 {
                 run_slint(rest.iter().any(|a| a == "--console"), port_arg(rest))
             }
         }
-        "--egui" => {
-            let rest = &args[1..];
-            if !console_args_ok(rest) {
-                eprintln!("{USAGE}");
-                2
-            } else {
-                run_gui(rest.iter().any(|a| a == "--console"), port_arg(rest))
-            }
-        }
         _ => {
             eprintln!("{USAGE}");
             2
@@ -118,50 +109,13 @@ fn port_arg(args: &[String]) -> Option<String> {
         .map(|w| w[1].clone())
 }
 
-/// Slint UI entry (PLAN.md section 12): the default window since
-/// the 0.9.0 flip; `--egui` keeps the legacy window available.
+/// Slint UI entry (the only GUI): `--console` adds stdin commands and
+/// `--port` overrides the feedback TCP bind address.
 fn run_slint(console: bool, port: Option<String>) -> i32 {
     match slint_ui::run(console, port) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("slint UI failed: {e}");
-            1
-        }
-    }
-}
-
-fn window_icon() -> Option<eframe::egui::IconData> {
-    let img = image::load_from_memory(include_bytes!("../assets/icon.png"))
-        .ok()?
-        .to_rgba8();
-    let (width, height) = (img.width(), img.height());
-    Some(eframe::egui::IconData {
-        rgba: img.into_raw(),
-        width,
-        height,
-    })
-}
-
-fn run_gui(console: bool, port: Option<String>) -> i32 {
-    let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_inner_size([1150.0, 760.0])
-        .with_min_inner_size([760.0, 560.0]);
-    if let Some(icon) = window_icon() {
-        viewport = viewport.with_icon(icon);
-    }
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
-    let title = format!("SimpleChess v{}", version::DISPLAY);
-    match eframe::run_native(
-        &title,
-        options,
-        Box::new(move |cc| Ok(Box::new(app::App::new_with_console(cc, console, port)))),
-    ) {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("failed to open window: {e}");
             1
         }
     }
@@ -221,7 +175,7 @@ fn run_selfcheck() -> i32 {
     check(rows > 0 && bad.is_empty(), "l10n table complete (5 languages, placeholders)");
 
     let settings = settings::Settings::from_json(&settings::Settings::default().to_json());
-    check(settings.level == 3 && settings.opponent_engine == "ember", "settings round-trip");
+    check(settings.level == 3 && settings.opponent_engine == "qwen4", "settings round-trip");
 
     let mate_board = Board::from_fen("6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1").unwrap();
     let queen_board = Board::from_fen("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1").unwrap();
@@ -533,10 +487,10 @@ mod tests {
     #[test]
     fn collect_positionals_strict() {
         let opts = ["--games", "--depth", "--out"];
-        assert!(collect_positionals(&args(&["--match", "ember", "random"]), &opts).is_ok());
-        assert!(collect_positionals(&args(&["--match", "ember", "random", "--bogus"]), &opts).is_err());
-        assert!(collect_positionals(&args(&["--match", "ember", "random", "--games"]), &opts).is_err());
-        assert!(collect_positionals(&args(&["--match", "ember", "random", "--games", "2"]), &opts).is_ok());
+        assert!(collect_positionals(&args(&["--match", "qwen4", "random"]), &opts).is_ok());
+        assert!(collect_positionals(&args(&["--match", "qwen4", "random", "--bogus"]), &opts).is_err());
+        assert!(collect_positionals(&args(&["--match", "qwen4", "random", "--games"]), &opts).is_err());
+        assert!(collect_positionals(&args(&["--match", "qwen4", "random", "--games", "2"]), &opts).is_ok());
     }
 
     #[test]
@@ -560,15 +514,15 @@ mod tests {
     #[test]
     fn match_cli_ranges_reject_huge_values() {
         assert_eq!(
-            run_match_cli(&args(&["--match", "ember", "random", "--time-ms", "999999999999"])),
+            run_match_cli(&args(&["--match", "qwen4", "random", "--time-ms", "999999999999"])),
             2
         );
         assert_eq!(
-            run_match_cli(&args(&["--match", "ember", "random", "--games", "999999999999"])),
+            run_match_cli(&args(&["--match", "qwen4", "random", "--games", "999999999999"])),
             2
         );
         assert_eq!(
-            run_match_cli(&args(&["--match", "ember", "random", "--depth", "65"])),
+            run_match_cli(&args(&["--match", "qwen4", "random", "--depth", "65"])),
             2
         );
     }

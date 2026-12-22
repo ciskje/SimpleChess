@@ -12,6 +12,120 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: remove the legacy egui/eframe fallback window (owner
+      request 2026-12-22: Slint only) — done: Verified: deleted
+      `--egui`/`run_gui`/`window_icon` from `main.rs` and the egui
+      `App` + rendering/tests from `src/app.rs` (now UI-free shared
+      helpers only); removed `eframe` and `muda` direct deps from
+      `Cargo.toml` and pruned `Cargo.lock`; removed `pieces::decode_rgba`
+      and unused `EngineEvent::{Info,Done}.engine_id`; docs updated;
+      suite green (244 passed, release, 0 warnings), `--selfcheck`
+      PASS, gate OK (2026-12-22)
+- [x] `ui`: separate the right-column sections with a turquoise
+      horizontal rule (owner request 2026-12-22) — done: Verified:
+      Slint `TurquoiseDivider` component (#2ec6b6, 2px) between header
+      controls (score, analysis/multicore, match/budget) and trailing
+      after every scroll section (standings/opening/material/coach/
+      thinking/match); egui `turquoise_divider()` helper mirrors the
+      same lines in the side panel; suite green (278 passed, release,
+      0 warnings), gate OK (2026-12-22)
+- [x] `ui`: board arrows were stubby and stopped short of square centers
+      (owner report 2026-12-22: head did not look like a point,
+      alignment to squares off) — done: Verified: Slint and egui
+      `arrow_commands`/`draw_arrow` now anchor tail and head tip exactly
+      on the two square centers, stop the shaft at the base of a
+      sharper 0.36x0.28-cell head (no stroke blunting the point), and
+      Slint arrow Paths use `fit: ImageFit.fill`; unit test
+      `arrows_anchor_square_centers_and_end_shaft_at_head_base` covers
+      normal/flipped; suite green (278 passed, release, 0 warnings),
+      live screenshot check OK (2026-12-22)
+- [x] `audit`: rewrite README around the repo purpose (environment to
+      compare AIs), explain how to do it, refresh screenshot with a
+      mid-game Engine vs Engine capture (owner request 2026-12-22) —
+      done: Verified: README sections purpose / how to compare /
+      engines / build / CLI / feedback updated; new screenshot
+      `screenshots/main-window.png` (1320x1120, Game 2 of 2 in
+      progress with standings, thinking, moves list, multi-core
+      filter); docs-only (2026-12-22)
+- [x] `ui`: move the match standings first in Engine vs Engine mode
+      (owner request 2026-12-22: they change little between games) —
+      done: Verified: Slint scroll panel and egui side panel render the
+      standings block at the top before opening/material/coach/thinking
+      (old block removed from the match section); suite green (277
+      passed, release, 0 warnings), gate OK (2026-12-22)
+- [x] `engines`: remove `orion`, `deepseek1214`, `deepseek1214sc` and
+      all Spark engines (`spark`, `sparksc`) (owner request
+      2026-12-22) — done: Verified: five module files deleted,
+      `multicore/`/`singlecore/` mod entries and registry
+      `all_engines()`/`create_engine()`/twin test updated, four l10n
+      `desc` rows removed, README/PLAN/AGENTS lists updated; suite
+      green (277 passed, release, 0 warnings), `--selfcheck` PASS,
+      gate OK (2026-12-22)
+- [x] `engines`: check and register the delivered new engine
+      DeepSeek V4.1 Flash 1214 pair (`deepseekv41flash1214` multicore +
+      `deepseekv41flash1214sc` single-core, v0.1.0) — done: Verified:
+      naming/metadata follow the spec, modules registered +
+      `all_engines()`/`create_engine()` + twin-name test, l10n rows
+      added, docs updated; suite green (326 passed, release, 0
+      warnings), `--selfcheck` PASS, `--diag` matches between variants
+      (startpos 5706 nodes +0.42, kiwipete 863813 nodes +0.20), 2-game
+      depth-1 match completed cleanly, gate OK (2026-12-22). Rides
+      unreleased 0.12.0.0
+- [x] `engines`: remove the old `deepseek` single-core engine (owner
+      request 2026-12-22, to be reimplemented) — done: Verified:
+      `src/engines/singlecore/deepseek.rs` deleted, module/registry
+      entries removed, `engine.deepseek.desc` removed from `l10n.rs`,
+      README/PLAN/AGENTS engine lists updated (DeepSeek 1214 pair
+      untouched); suite green (298 passed, release, 0 warnings),
+      `--selfcheck` PASS, gate OK (2026-12-22)
+- [x] `ui`: multi-core filter checkbox (dropdowns/menus list only
+      engines of the chosen core mode), move the moves/history section
+      to the bottom of the right panel, remove the engine catalogue
+      section (owner request 2026-12-22) — done: Verified:
+      `Settings.multicore` persisted as `Multicore` (default true),
+      `engines::engines_for_mode`/`normalize_engine_id`,
+      `App::set_multicore`/`UiState::set_multicore` normalize selections
+      to qwen4/qwen4sc; default match pair now qwen4 vs glimmer (both
+      multi-core); Slint `CheckOption` + egui checkbox with tooltip;
+      history moved after match/FEN in both UIs, engines panel and
+      `engines-text`/heading removed; l10n `app.multicore` +
+      `tip.multicore`; tests added; suite green (308 passed, release,
+      0 warnings), gate OK (2026-12-22)
+- [x] `engines`: register the delivered Muse Ember 1.1 engine pair
+      (`museember11` multicore + `museember11sc` single-core, both
+      v0.1.0, files `src/engines/{multicore/museember11,singlecore/museember11sc}.rs`)
+      — done: Verified: modules + `all_engines()`/`create_engine()`
+      entries, l10n `engine.museember11.desc` and
+      `engine.museember11sc.desc` (5 languages), twin-name test covers
+      the pair, docs updated; suite green (306 passed, release, 0
+      warnings), `--selfcheck` PASS, `--diag` depth 3 museember11
+      startpos 6190 nodes 3 ms +0.58 / kiwipete 637812 nodes 528 ms
+      +1.07, museember11sc startpos 6 ms / kiwipete 1587 ms, gate OK
+      (2026-12-22). Rides unreleased 0.12.0.0
+- [x] `engines`: remove the Ember engine (owner request 2026-12-22) —
+      done: Verified: `src/engines/singlecore/ember.rs` deleted,
+      `singlecore/mod.rs` + `engines/mod.rs` entries removed,
+      `engine.ember.desc` removed from `l10n.rs`, default engine and
+      fallbacks switched to `qwen4` (settings/app/slint_ui/main),
+      `AlphaBetaEngine`/`EngineConfig` baseline gated `cfg(test)`,
+      tests/docs updated; suite green (282 passed, release, 0
+      warnings), `--selfcheck` PASS, `--diag` has no ember, gate OK
+      (2026-12-22)
+- [x] `engines`: engine name/id/author/struct/file names must be
+      derived from the name of the AI model writing the engine (owner
+      request 2026-12-22) — done: Verified: `ENGINE_SPEC.md` header
+      derivation table + §2.1/§6, `AGENTS.md` engine rule and
+      `PLAN.md` §5.9 aligned (examples: Mistral 5 Nano →
+      `mistral5nano` / `Mistral 5 Nano` / `Mistral5Nano`); docs-only
+      change, no code touched (2026-12-22)
+- [x] `engines`: specs require two versions per engine, one
+      single-core and one multi-core (owner request 2026-12-22) —
+      done: Verified: `ENGINE_SPEC.md` header/§0/§1/§2.1/§3.11/§4/§5/
+      §6/§7 now name both mandatory deliverables
+      (`multicore/<id>.rs` + `singlecore/<id>sc.rs`) with identical
+      rankings and two l10n/registry entries; `AGENTS.md` and
+      `PLAN.md` engine rules/checklists aligned; docs-only change, no
+      code touched (2026-12-22)
 - [x] `engines`: register the delivered single-core engine
       `mistral5nanosc` (Mistral 5 Nano 0.1.0,
       `src/engines/singlecore/mistral5nanosc.rs`) — done: Verified:

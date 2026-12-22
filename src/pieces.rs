@@ -38,13 +38,6 @@ pub fn bytes_of(color: Color, kind: PieceKind) -> &'static [u8] {
     }
 }
 
-/// Decode one embedded PNG to RGBA pixels. `None` on any failure
-/// (the caller then falls back to the letter rendering).
-pub fn decode_rgba(color: Color, kind: PieceKind) -> Option<image::RgbaImage> {
-    let bytes = bytes_of(color, kind);
-    image::load_from_memory(bytes).ok().map(|img| img.to_rgba8())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

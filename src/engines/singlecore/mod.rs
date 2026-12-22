@@ -6,12 +6,10 @@
 //! `…sc` suffix). Display names carry no `SC` suffix.
 
 pub mod argon;
-pub mod deepseek;
-pub mod deepseek1214;
-pub mod ember;
+pub mod deepseekv41flash1214sc;
 pub mod glimmer;
 pub mod mistral5nanosc;
+pub mod museember11sc;
 pub mod qwen4;
 pub mod qwen4mxfp8;
 pub mod random;
-pub mod spark;
