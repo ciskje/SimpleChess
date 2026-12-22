@@ -12,6 +12,17 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `engines`: register the delivered single-core engine
+      `mistral5nanosc` (Mistral 5 Nano 0.1.0,
+      `src/engines/singlecore/mistral5nanosc.rs`) — done: Verified:
+      `singlecore::mistral5nanosc` module + `all_engines()`/
+      `create_engine()` entries, l10n `engine.mistral5nanosc.desc`
+      (5 languages), twin-name test covers the pair, docs tables
+      updated; suite green (282 passed, release, 0 warnings),
+      `--selfcheck` PASS (mistral5nanosc mate/free queen/1 ms
+      deadline), `--diag` depth 3 startpos 15842 nodes 23 ms best b1c3
+      +0.98 / kiwipete 627448 nodes 1452 ms best e2a6 +0.56, gate OK
+      (2026-12-22). Rides unreleased 0.12.0.0
 - [x] `engines`: register the delivered multi-core engine `mistral5nano`
       (Mistral 5 Nano 0.1.0, `src/engines/multicore/mistral5nano.rs`) —
       done: Verified: `multicore::mistral5nano` module +

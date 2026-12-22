@@ -7,6 +7,13 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.12.0.0 in development
 
+- Single-core twin **Mistral 5 Nano SC** (registry id `mistral5nanosc`,
+  engine v0.1.0, `src/engines/singlecore/mistral5nanosc.rs`): same
+  name and search/eval as `mistral5nano`, sequential (`multicore:
+  false`) with its own `engine.mistral5nanosc.desc`. Verified: suite
+  green (282 passed, release, 0 warnings), `--selfcheck` PASS,
+  `--diag` depth 3 startpos 15842 nodes 23 ms best b1c3 +0.98 /
+  kiwipete 627448 nodes 1452 ms best e2a6 +0.56, gate OK (2026-12-22).
 - New multi-core engine **Mistral 5 Nano** (registry id `mistral5nano`,
   engine v0.1.0, `src/engines/multicore/mistral5nano.rs`): parallel
   alpha-beta with quiescence and tapered positional evaluation,

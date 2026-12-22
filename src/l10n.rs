@@ -701,6 +701,13 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Parallele Alpha-Beta-Engine von Mistral 5 Nano (positionelle Tapered-Eval, Mehrkern).",
             "Motor alpha-beta paralelo de Mistral 5 Nano (evaluación posicional progresiva, multinúcleo).",
         ],
+        "engine.mistral5nanosc.desc" => [
+            "Single-core alpha-beta engine by Mistral 5 Nano (tapered positional evaluation).",
+            "Moteur alpha-bêta mono-cœur de Mistral 5 Nano (évaluation positionnelle progressive).",
+            "Motore alpha-beta single-core di Mistral 5 Nano (valutazione posizionale rastremata).",
+            "Single-Core-Alpha-Beta-Engine von Mistral 5 Nano (positionelle Tapered-Eval).",
+            "Motor alpha-beta de un solo núcleo de Mistral 5 Nano (evaluación posicional progresiva).",
+        ],
         "engine.random.desc" => [
             "Seeded random legal moves, for tests only.",
             "Coups légaux aléatoires (graine), pour tests uniquement.",
@@ -877,6 +884,7 @@ pub const KEYS: &[&str] = &[
     "engine.glimmer.desc",
     "engine.glimmersc.desc",
     "engine.mistral5nano.desc",
+    "engine.mistral5nanosc.desc",
     "engine.random.desc",
 ];
 

@@ -58,6 +58,7 @@ reproducible from the match seed (rows in UI selector order):
 | `glimmer` | Glimmer | Multi-core alpha-beta + quiescence + tapered positional eval (pawn structure, passers, outposts, rook files, king shelter), written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
 | `glimmersc` | Glimmer | Single-core twin of `glimmer` (same name, no ⚡; sequential search, `multicore: false`) |
 | `mistral5nano` | Mistral 5 Nano | Multi-core alpha-beta + quiescence + tapered positional eval, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
+| `mistral5nanosc` | Mistral 5 Nano | Single-core twin of `mistral5nano` (same name, no ⚡; sequential search, `multicore: false`) |
 | `random` | Random | Seeded random legal moves, for tests/smoke matches |
 
 New AI-authored engines follow the same path: write the module from

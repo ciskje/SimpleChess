@@ -10,6 +10,7 @@ pub mod deepseek;
 pub mod deepseek1214;
 pub mod ember;
 pub mod glimmer;
+pub mod mistral5nanosc;
 pub mod qwen4;
 pub mod qwen4mxfp8;
 pub mod random;

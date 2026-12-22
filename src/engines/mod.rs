@@ -31,6 +31,7 @@ pub fn all_engines() -> Vec<EngineInfo> {
         multicore::glimmer::create().info(),
         singlecore::glimmer::create().info(),
         multicore::mistral5nano::create().info(),
+        singlecore::mistral5nanosc::create().info(),
         singlecore::random::create().info(),
     ]
 }
@@ -53,6 +54,7 @@ pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
         "glimmer" => Some(Box::new(multicore::glimmer::create())),
         "glimmersc" => Some(Box::new(singlecore::glimmer::create())),
         "mistral5nano" => Some(Box::new(multicore::mistral5nano::create())),
+        "mistral5nanosc" => Some(Box::new(singlecore::mistral5nanosc::create())),
         "random" => Some(Box::new(singlecore::random::create())),
         _ => None,
     }
@@ -131,7 +133,7 @@ mod tests {
         }
         // Single-core twins show the plain base name; ⚡ alone tells
         // them apart from their multi-core counterparts.
-        for (multi, single) in [("qwen4", "qwen4sc"), ("spark", "sparksc"), ("deepseek1214", "deepseek1214sc"), ("glimmer", "glimmersc")] {
+        for (multi, single) in [("qwen4", "qwen4sc"), ("spark", "sparksc"), ("deepseek1214", "deepseek1214sc"), ("glimmer", "glimmersc"), ("mistral5nano", "mistral5nanosc")] {
             assert!(by_id(multi).multicore && !by_id(single).multicore);
             assert_eq!(by_id(multi).name, by_id(single).name, "{multi}/{single} base names differ");
             assert_eq!(display_name(&by_id(single)), by_id(single).name);

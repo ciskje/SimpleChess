@@ -135,6 +135,7 @@ SimpleChess/
     │   └── singlecore/       ← sequential engines (multicore: false):
     │       │                     ember.rs qwen4.rs deepseek.rs
     │       │                     deepseek1214.rs argon.rs spark.rs
+    │       │                     mistral5nanosc.rs
     │       └── random.rs     ← Random engine (match/CLI smoke tests only)
     ├── match.rs              ← engine-vs-engine runner: color schedule,
     │                           adjudication, standings, PGN (§6.6)
