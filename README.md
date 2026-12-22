@@ -1,6 +1,7 @@
 # SimpleChess
 
-An offline desktop chess program written in Rust (eframe/egui + shakmaty).
+An offline desktop chess program written in Rust (Slint default
+window, egui fallback; shakmaty for chess rules).
 Play against the built-in engines, study positions with a coach and live
 analysis, or pit two engines written by different AIs against each other
 in matches — everything runs locally: no external engine, no internet
@@ -14,7 +15,7 @@ in matches — everything runs locally: no external engine, no internet
   (mouse and trackpad), promotion picker, undo, board flip, FEN load,
   save/load games (File menu).
 - **Engine vs engine matches** — pick a pair of engines and a length
-  (2/4/8/16 games), depth or time budget; colors alternate every game
+  (preset 2–128 games), depth or time budget; colors alternate every game
   (shown in the panel), each game starts from a seeded opening-book line
   so deterministic engines don't replay identical games, a green arrow
   marks the move just played, and the panel shows live standings plus a
@@ -25,8 +26,9 @@ in matches — everything runs locally: no external engine, no internet
   classifies your moves (Best/Good/Inaccuracy/Mistake/Blunder, naming the
   best move and facts like captures and checks), hanging-piece markers
   with a clickable list, opening names and material/captures summary.
-- **Analysis & two-player modes**, native macOS menu bar (egui menu bar
-  elsewhere), shortcuts (Cmd/Ctrl+N/O/S/Shift+S/Z, F1 About), status bar,
+- **Analysis & two-player modes**, menu bar with checkable persisted
+  state (native macOS menu in the egui fallback), shortcuts
+  (Cmd/Ctrl+N/O/S/Shift+S/Z, F1 About), status bar,
   and a five-language interface (English, Français, Italiano, Deutsch,
   Español) selectable live in View → Language.
 - **100% offline at runtime** — engines run in-process; the single
@@ -35,15 +37,27 @@ in matches — everything runs locally: no external engine, no internet
 ## Engines
 
 Built-in engines are registered in `src/engines/` behind one trait
-(`ChessEngine`); runs are identical-budget and reproducible from the
-match seed:
+(`ChessEngine`), split into `multicore/` (parallel, shown with a ⚡
+suffix in the UI) and `singlecore/` folders — single-core twins show
+the same base name without the marker; runs are identical-budget and
+reproducible from the match seed (rows in UI selector order):
 
 | id | Engine | Notes |
 |---|---|---|
 | `ember` | Ember (Muse Ember) | Baseline alpha-beta + quiescence + piece-square tables |
 | `qwen4` | Qwen4 | Own alpha-beta + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) (that spec file forbids reading other engines' implementations) |
+| `qwen4sc` | Qwen4 | Single-core twin of `qwen4` (same name, no ⚡): own negamax + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
+| `qwen4mxfp8sc` | Qwen4-MXFP8 | Single-core engine: negamax + quiescence + killer/history ordering + late-move reduction, rich tapered positional evaluation, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
 | `deepseek` | DeepSeek | Own negamax + quiescence + killer/history ordering and pawn-structure eval, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
+| `deepseek1214` | DeepSeek 1214 | Positional-evaluation engine: tapered PSTs, pawn structure, king safety, mobility, outposts, rook files; deterministic parallel full-window root split |
+| `deepseek1214sc` | DeepSeek 1214 | Single-core derivation of `deepseek1214` (same evaluation/search, `multicore: false`; no ⚡ in the UI) |
 | `argon` | Argon | Own PVS negamax + quiescence + killer/history ordering and tapered pawn-structure eval, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
+| `spark` | Spark | Parallel multi-core root search (deterministic merge), PVS + LMR, tapered PeSTO-style evaluation, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
+| `sparksc` | Spark | Single-core derivation of `spark` (same name, no ⚡; sequential search, `multicore: false`) |
+| `orion` | Orion | Parallel full-window root search, capture/check-evasion quiescence, material + piece-square evaluation, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
+| `glimmer` | Glimmer | Multi-core alpha-beta + quiescence + tapered positional eval (pawn structure, passers, outposts, rook files, king shelter), written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
+| `glimmersc` | Glimmer | Single-core twin of `glimmer` (same name, no ⚡; sequential search, `multicore: false`) |
+| `mistral5nano` | Mistral 5 Nano | Multi-core alpha-beta + quiescence + tapered positional eval, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
 | `random` | Random | Seeded random legal moves, for tests/smoke matches |
 
 New AI-authored engines follow the same path: write the module from
@@ -72,8 +86,10 @@ cargo run          # opens the window
 cargo test         # unit suite (release profile recommended)
 ```
 
-Windows uses the in-window egui menu bar (the native system menu is
-macOS-only via muda). `run.bat` uses the default (MSVC) toolchain when
+The default Slint window carries its own menu bar on every platform;
+the native macOS system menu (via muda) belongs to the legacy egui
+window (`--egui`), which falls back to an in-window bar elsewhere.
+`run.bat` uses the default (MSVC) toolchain when
 the Visual Studio C++ build tools are installed; on machines without
 them it falls back to the first installed `pc-windows-gnu` toolchain
 (typically `rustup toolchain install stable-x86_64-pc-windows-gnu`,
@@ -133,8 +149,7 @@ Overrides: `SIMPLECHESS_LOG=off|stderr|path`,
 
 Versioning is X.Y.Z.B: X.Y = function set, X.Y.Z = interface, B = build
 counter that increments on every compilation (so About/`--diag` always
-show the exact build; the window title shows X.Y). Current line:
-`0.6.0.x` in development — see `src/version.rs`.
+show the exact build; the window title shows X.Y). The current version is defined in `src/version.rs`.
 
 ## License
 

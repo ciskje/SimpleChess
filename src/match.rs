@@ -21,11 +21,35 @@ pub enum MatchBudget {
     FixedTimeMs(u64),
 }
 
+/// Human-readable time budget in seconds (`0.25s`, `0.5s`,
+/// `2s`, `16s`); sub-second values render as fractional seconds
+/// (`250` -> `0.25s`). Shared by the budget selectors (both UIs)
+/// and `MatchBudget::label`.
+pub fn format_time_budget(ms: u64) -> String {
+    if ms % 1000 == 0 {
+        format!("{}s", ms / 1000)
+    } else if ms % 100 == 0 {
+        format!("{}.{}s", ms / 1000, (ms % 1000) / 100)
+    } else if ms < 1000 {
+        let digits = format!("{ms:03}");
+        let frac = digits.trim_end_matches('0');
+        if frac.is_empty() {
+            "0s".to_string()
+        } else {
+            format!("0.{frac}s")
+        }
+    } else {
+        format!("{ms}ms")
+    }
+}
+
 impl MatchBudget {
     pub fn label(&self) -> String {
         match self {
             MatchBudget::FixedDepth(d) => format!("depth {d}"),
-            MatchBudget::FixedTimeMs(ms) => format!("time {ms}ms per move"),
+            MatchBudget::FixedTimeMs(ms) => {
+                format!("time {} per move", format_time_budget(*ms))
+            }
         }
     }
     pub(crate) fn search_params(&self) -> (u32, u64) {
@@ -55,7 +79,10 @@ pub struct MatchRequest {
     /// can be switched mid-match): the runner searches the position
     /// after every played move with this engine and reports only its
     /// score. Evaluation searches never affect the moves played.
-    pub eval_engine: Arc<std::sync::Mutex<EngineId>>,
+    /// `None` skips evaluation searches entirely (the mover's own
+    /// score is reported); the CLI does this because it discards the
+    /// evaluated scores.
+    pub eval_engine: Option<Arc<std::sync::Mutex<EngineId>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +125,11 @@ pub struct Standing {
 pub enum MatchProgress {
     GameStarted { game_index: u32, white: EngineId, black: EngineId, fen: String },
     MovePlayed { game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
+    /// Designated-evaluator score for the move just reported via
+    /// `MovePlayed` (emitted after the evaluation search that
+    /// follows the move; `score` in `MovePlayed` is the mover's
+    /// provisional value until this lands). Searched moves only.
+    MoveEvaluated { game_index: u32, ply: u32, score: Score },
     /// Per-depth progress during a search (mover or evaluator), with the
     /// current ranked candidates (best move + PV for the Thinking panel).
     SearchProgress { engine_id: EngineId, depth: u32, nodes: u64, candidates: Vec<Candidate> },
@@ -642,49 +674,65 @@ where
             let fen_after = board.to_fen();
             *position_counts.entry(fen_key(&fen_after)).or_insert(0) += 1;
             history.push(fen_after.clone());
-            // Reported score always comes from the single designated
-            // evaluation engine: reuse the mover's score when it is that
-            // engine, otherwise search the resulting position with it
-            // (evaluation only — played moves are unaffected).
-            let mover_id = if turn == Color::White { white_id } else { black_id };
-            let eval_id = *req.eval_engine.lock().unwrap_or_else(|e| e.into_inner());
-            let score = if eval_id == mover_id {
-                chosen.score
-            } else {
-                let stale = eval_cache.as_ref().map_or(true, |(id, _)| *id != eval_id);
-                if stale {
-                    eval_cache = factory(eval_id).map(|e| (eval_id, e));
-                }
-                match eval_cache.as_mut() {
-                    Some((_, eng)) => eval_score_after(
-                        &board,
-                        &mut **eng,
-                        eval_id,
-                        seed ^ 0xE7A1_000D,
-                        max_depth,
-                        time_ms,
-                        cancel,
-                        &|depth, cands, nodes| {
-                            (*on_progress.borrow_mut())(MatchProgress::SearchProgress {
-                                engine_id: eval_id,
-                                depth,
-                                nodes,
-                                candidates: cands.to_vec(),
-                            });
-                        },
-                    )
-                    .unwrap_or(chosen.score),
-                    None => chosen.score,
-                }
-            };
+            // Report the move first (owner request 2026-12-14):
+            // the board updates now, with the mover's score as
+            // the provisional evaluation.
             on_progress.borrow_mut()(MatchProgress::MovePlayed {
                 game_index,
                 ply: moves.len() as u32,
                 uci,
                 engine_id: if turn == Color::White { white_id } else { black_id },
                 nodes: out.nodes,
-                score,
+                score: chosen.score,
                 book: false,
+            });
+            // Reported score always comes from the single designated
+            // evaluation engine: reuse the mover's score when it is that
+            // engine, otherwise search the resulting position with it
+            // (evaluation only — played moves are unaffected).
+            let mover_id = if turn == Color::White { white_id } else { black_id };
+            let score = match &req.eval_engine {
+                None => chosen.score,
+                Some(eval_mutex) => {
+                    let eval_id = *eval_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                    if eval_id == mover_id {
+                        chosen.score
+                    } else {
+                        let stale =
+                            eval_cache.as_ref().map_or(true, |(id, _)| *id != eval_id);
+                        if stale {
+                            eval_cache = factory(eval_id).map(|e| (eval_id, e));
+                        }
+                        match eval_cache.as_mut() {
+                            Some((_, eng)) => eval_score_after(
+                                &board,
+                                &mut **eng,
+                                eval_id,
+                                seed ^ 0xE7A1_000D,
+                                max_depth,
+                                time_ms,
+                                cancel,
+                                &|depth, cands, nodes| {
+                                    (*on_progress.borrow_mut())(
+                                        MatchProgress::SearchProgress {
+                                            engine_id: eval_id,
+                                            depth,
+                                            nodes,
+                                            candidates: cands.to_vec(),
+                                        },
+                                    );
+                                },
+                            )
+                            .unwrap_or(chosen.score),
+                            None => chosen.score,
+                        }
+                    }
+                }
+            };
+            on_progress.borrow_mut()(MatchProgress::MoveEvaluated {
+                game_index,
+                ply: moves.len() as u32,
+                score,
             });
             if req.delay_ms > 0 {
                 sleep_interruptible(req.delay_ms, cancel);
@@ -799,7 +847,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
         };
         let records = run_match(&req, &cancel, |_| {});
         assert_eq!(records.len(), 3);
@@ -1026,7 +1074,7 @@ mod tests {
                 seed: 7,
                 delay_ms: 0,
                 pause: Arc::new(AtomicBool::new(false)),
-                eval_engine: Arc::new(std::sync::Mutex::new(eval)),
+                eval_engine: Some(Arc::new(std::sync::Mutex::new(eval))),
             };
             run_match(&req, &cancel, |_| {})
         };
@@ -1037,6 +1085,83 @@ mod tests {
         assert_eq!(
             a[0].moves_uci, b[0].moves_uci,
             "evaluation searches (even by an outside engine) must not change play"
+        );
+    }
+
+    #[test]
+    fn none_evaluator_skips_evaluation_searches() {
+        let run = |eval_engine| {
+            let cancel = AtomicBool::new(false);
+            let req = MatchRequest {
+                match_id: 1,
+                engine_a: "ember",
+                engine_b: "random",
+                games: 1,
+                start_fen: Board::startpos().to_fen(),
+                budget: MatchBudget::FixedDepth(1),
+                max_plies: 12,
+                seed: 7,
+                delay_ms: 0,
+                pause: Arc::new(AtomicBool::new(false)),
+                eval_engine,
+            };
+            run_match(&req, &cancel, |_| {})
+        };
+        let with_eval = run(Some(Arc::new(std::sync::Mutex::new("ember"))));
+        let without_eval = run(None);
+        assert_eq!(with_eval.len(), 1);
+        assert_eq!(without_eval.len(), 1);
+        assert_eq!(
+            with_eval[0].moves_uci, without_eval[0].moves_uci,
+            "skipping evaluation searches must not change play"
+        );
+    }
+
+    #[test]
+    fn move_reported_before_its_evaluation() {
+        // Owner request 2026-12-14: the move (and board update)
+        // must not wait for the evaluator search — MovePlayed
+        // precedes MoveEvaluated for every searched ply, even
+        // with an outside evaluator.
+        use std::cell::RefCell;
+        let kinds: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        let cancel = AtomicBool::new(false);
+        let req = MatchRequest {
+            match_id: 1,
+            engine_a: "ember",
+            engine_b: "random",
+            games: 1,
+            start_fen: Board::startpos().to_fen(),
+            budget: MatchBudget::FixedDepth(1),
+            max_plies: 12,
+            seed: 7,
+            delay_ms: 0,
+            pause: Arc::new(AtomicBool::new(false)),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("argon"))),
+        };
+        let records = run_match(&req, &cancel, |p| {
+            kinds.borrow_mut().push(match p {
+                MatchProgress::GameStarted { .. } => "started",
+                MatchProgress::MovePlayed { book, .. } if book => "book",
+                MatchProgress::MovePlayed { .. } => "played",
+                MatchProgress::MoveEvaluated { .. } => "evaluated",
+                MatchProgress::SearchProgress { .. } => "progress",
+                MatchProgress::GameEnded { .. } => "ended",
+            });
+        });
+        assert_eq!(records.len(), 1);
+        let kinds = kinds.into_inner();
+        let first_played = kinds.iter().position(|k| *k == "played").expect("searched move");
+        let first_evaluated =
+            kinds.iter().position(|k| *k == "evaluated").expect("evaluation update");
+        assert!(
+            first_played < first_evaluated,
+            "move must be reported before its evaluation: {kinds:?}"
+        );
+        assert_eq!(
+            kinds.iter().filter(|k| **k == "played").count(),
+            kinds.iter().filter(|k| **k == "evaluated").count(),
+            "every searched ply gets exactly one evaluated update: {kinds:?}"
         );
     }
 
@@ -1054,7 +1179,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
         };
         let seen = std::cell::RefCell::new((0usize, 0u32, false));
         let records = run_match(&req, &cancel, |p| {
@@ -1089,7 +1214,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: pause.clone(),
-            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -1133,7 +1258,7 @@ mod tests {
             seed: 3,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
         };
         let factory = |id: EngineId| {
             if id == "ember" {
@@ -1173,7 +1298,7 @@ mod tests {
             seed: 3,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
         };
         let factory = |id: EngineId| {
             if id == "ember" {
@@ -1203,7 +1328,7 @@ mod tests {
             seed: 7,
             delay_ms: 0,
             pause: Arc::new(AtomicBool::new(false)),
-            eval_engine: Arc::new(std::sync::Mutex::new("ember")),
+            eval_engine: Some(Arc::new(std::sync::Mutex::new("ember"))),
         };
         let first = run_match(&req, &cancel, |_| {});
         let second = run_match(&req, &cancel, |_| {});

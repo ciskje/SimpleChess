@@ -419,6 +419,28 @@ impl Board {
 
 }
 
+/// Plain-text board for the feedback console `board` command.
+pub fn ascii(board: &Board) -> String {
+    let mut out = String::new();
+    for rank in (0..8u8).rev() {
+        out.push_str(&format!("{} ", rank + 1));
+        for file in 0..8u8 {
+            let sq = Square::from_coords(file, rank);
+            match board.piece_at(sq) {
+                Some((Color::White, kind)) => out.push(kind.letter()),
+                Some((Color::Black, kind)) => {
+                    out.push_str(&kind.letter().to_lowercase().to_string())
+                }
+                None => out.push('.'),
+            }
+            out.push(' ');
+        }
+        out.push('\n');
+    }
+    out.push_str("  a b c d e f g h");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -631,12 +631,33 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Unabhängige Engine von Qwen4.",
             "Motor independiente de Qwen4.",
         ],
+        "engine.qwen4mxfp8sc.desc" => [
+            "Single-core engine by Qwen4-MXFP8 (positional tapered eval).",
+            "Moteur mono-cœur de Qwen4-MXFP8 (évaluation positionnelle).",
+            "Motore single-core di Qwen4-MXFP8 (valutazione posizionale).",
+            "Single-Core-Engine von Qwen4-MXFP8 (positionelle Bewertung).",
+            "Motor de un solo núcleo de Qwen4-MXFP8 (evaluación posicional).",
+        ],
         "engine.deepseek.desc" => [
             "Independent engine by DeepSeek.",
             "Moteur indépendant de DeepSeek.",
             "Motore indipendente di DeepSeek.",
             "Unabhängige Engine von DeepSeek.",
             "Motor independiente de DeepSeek.",
+        ],
+        "engine.deepseek1214.desc" => [
+            "Positional-evaluation engine by DeepSeek 1214 (multi-core).",
+            "Moteur d'évaluation positionnelle de DeepSeek 1214 (multi-cœur).",
+            "Motore con valutazione posizionale di DeepSeek 1214 (multi-core).",
+            "Engine von DeepSeek 1214 mit positioneller Bewertung (Mehrkern).",
+            "Motor de evaluación posicional de DeepSeek 1214 (multinúcleo).",
+        ],
+        "engine.deepseek1214sc.desc" => [
+            "Single-core positional-evaluation engine by DeepSeek 1214.",
+            "Moteur d'évaluation positionnelle mono-cœur de DeepSeek 1214.",
+            "Motore con valutazione posizionale single-core di DeepSeek 1214.",
+            "Single-Core-Engine von DeepSeek 1214 mit positioneller Bewertung.",
+            "Motor de evaluación posicional de un solo núcleo de DeepSeek 1214.",
         ],
         "engine.argon.desc" => [
             "Independent engine by Argon.",
@@ -658,6 +679,27 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Motore alpha-beta parallelo di Orion (valutazione materiale + case, multi-core).",
             "Parallele Alpha-Beta-Engine von Orion (Material + Feldwertung, Mehrkern).",
             "Motor alpha-beta paralelo de Orion (evaluación de material y casillas, multinúcleo).",
+        ],
+        "engine.glimmer.desc" => [
+            "Parallel alpha-beta engine by Glimmer (tapered positional evaluation, multi-core).",
+            "Moteur alpha-bêta parallèle de Glimmer (évaluation positionnelle progressive, multi-cœur).",
+            "Motore alpha-beta parallelo di Glimmer (valutazione posizionale rastremata, multi-core).",
+            "Parallele Alpha-Beta-Engine von Glimmer (positionelle Tapered-Eval, Mehrkern).",
+            "Motor alpha-beta paralelo de Glimmer (evaluación posicional progresiva, multinúcleo).",
+        ],
+        "engine.glimmersc.desc" => [
+            "Single-core alpha-beta engine by Glimmer (tapered positional evaluation).",
+            "Moteur alpha-bêta mono-cœur de Glimmer (évaluation positionnelle progressive).",
+            "Motore alpha-beta single-core di Glimmer (valutazione posizionale rastremata).",
+            "Single-Core-Alpha-Beta-Engine von Glimmer (positionelle Tapered-Eval).",
+            "Motor alpha-beta de un solo núcleo de Glimmer (evaluación posicional progresiva).",
+        ],
+        "engine.mistral5nano.desc" => [
+            "Parallel alpha-beta engine by Mistral 5 Nano (tapered positional evaluation, multi-core).",
+            "Moteur alpha-bêta parallèle de Mistral 5 Nano (évaluation positionnelle progressive, multi-cœur).",
+            "Motore alpha-beta parallelo di Mistral 5 Nano (valutazione posizionale rastremata, multi-core).",
+            "Parallele Alpha-Beta-Engine von Mistral 5 Nano (positionelle Tapered-Eval, Mehrkern).",
+            "Motor alpha-beta paralelo de Mistral 5 Nano (evaluación posicional progresiva, multinúcleo).",
         ],
         "engine.random.desc" => [
             "Seeded random legal moves, for tests only.",
@@ -825,10 +867,16 @@ pub const KEYS: &[&str] = &[
     "opening.dutch",
     "engine.ember.desc",
     "engine.qwen4.desc",
+    "engine.qwen4mxfp8sc.desc",
     "engine.deepseek.desc",
+    "engine.deepseek1214.desc",
+    "engine.deepseek1214sc.desc",
     "engine.argon.desc",
     "engine.spark.desc",
     "engine.orion.desc",
+    "engine.glimmer.desc",
+    "engine.glimmersc.desc",
+    "engine.mistral5nano.desc",
     "engine.random.desc",
 ];
 
@@ -958,5 +1006,40 @@ mod tests {
         assert_eq!(resolve("de", Some("it_IT")), "de");
         assert_eq!(resolve("xx", None), "en");
         assert_eq!(resolve("", Some("es_ES")), "es");
+    }
+
+    #[test]
+    fn literal_tr_keys_exist_in_table() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().map_or(false, |x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src, &mut files);
+        let known: std::collections::HashSet<&str> = KEYS.iter().copied().collect();
+        let mut missing = Vec::new();
+        for f in files {
+            if f.file_name().map_or(false, |n| n == "l10n.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            for part in text.split(".tr(\"").skip(1) {
+                if let Some(end) = part.find('"') {
+                    let key = &part[..end];
+                    if !known.contains(key) {
+                        missing.push(format!("{}: {key}", f.display()));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "tr() keys missing from KEYS: {missing:?}");
     }
 }

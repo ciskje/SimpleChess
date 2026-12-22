@@ -19,6 +19,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -54,19 +55,87 @@ pub fn bind_server(bind: &str) -> std::io::Result<(TcpListener, SocketAddr)> {
     Ok((listener, addr))
 }
 
+/// Maximum simultaneous feedback clients (extra connections are
+/// dropped immediately instead of spawning unbounded threads).
+pub const MAX_CLIENTS: usize = 8;
+
+/// Bind address for the TCP feedback port: `--port` override wins,
+/// then `SIMPLECHESS_BIND` (full addr), then `SIMPLECHESS_PORT`
+/// (bare number binds localhost only; a full address is the explicit
+/// LAN opt-in; `off` disables), else localhost `127.0.0.1:8765`.
+pub fn resolve_port_spec(override_arg: Option<String>) -> Option<String> {
+    resolve_port_spec_from(
+        override_arg,
+        std::env::var("SIMPLECHESS_BIND").ok(),
+        std::env::var("SIMPLECHESS_PORT").ok(),
+    )
+}
+
+fn resolve_port_spec_from(
+    override_arg: Option<String>,
+    bind: Option<String>,
+    port: Option<String>,
+) -> Option<String> {
+    if let Some(v) = override_arg {
+        return if v == "off" { None } else { Some(v) };
+    }
+    if let Some(v) = bind {
+        return if v == "off" { None } else { Some(v) };
+    }
+    if let Some(v) = port {
+        if v == "off" {
+            return None;
+        }
+        return Some(if v.contains(':') {
+            v
+        } else {
+            format!("127.0.0.1:{v}")
+        });
+    }
+    Some("127.0.0.1:8765".to_string())
+}
+
+/// Stdin console thread: forwards lines to the UI command channel.
+pub fn spawn_stdin_console(tx: Sender<ConsoleMsg>) {
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            match line {
+                Ok(l) => {
+                    if tx.send(ConsoleMsg::Line(l)).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
 pub fn accept_loop(
     listener: TcpListener,
     tx: &Sender<ConsoleMsg>,
     repaint: Option<&RepaintFn>,
 ) {
+    let active = std::sync::Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
+                if active.load(Ordering::Relaxed) >= MAX_CLIENTS {
+                    drop(s);
+                    continue;
+                }
+                active.fetch_add(1, Ordering::Relaxed);
                 let tx = tx.clone();
                 let repaint = repaint.cloned();
-                std::thread::spawn(move || handle_client(s, tx, repaint));
+                let counter = active.clone();
+                std::thread::spawn(move || {
+                    handle_client(s, tx, repaint);
+                    counter.fetch_sub(1, Ordering::Relaxed);
+                });
             }
-            Err(_) => continue,
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
 }
@@ -104,6 +173,23 @@ fn handle_client(
             Ok(0) => break,
             Ok(_) => {}
             Err(_) => break,
+        }
+        if raw_line.len() >= MAX_LINE_BYTES as usize && !raw_line.ends_with('\n') {
+            // Overlong line: discard the rest up to its newline and
+            // drop the whole line. Executing the tail fragment as a
+            // separate command would let one physical line smuggle
+            // a second command inside the first.
+            loop {
+                let mut rest = (&mut reader).take(MAX_LINE_BYTES);
+                let mut chunk = String::new();
+                match rest.read_line(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(_) if chunk.ends_with('\n') => break,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            continue;
         }
         let line = raw_line.trim_end_matches(['\n', '\r']).to_string();
         let (reply_tx, reply_rx) = std::sync::mpsc::channel::<String>();
@@ -163,5 +249,61 @@ mod tests {
         assert!(received.contains(BANNER.trim()), "banner missing: {received:?}");
         assert!(received.contains("echo:ping"), "reply missing: {received:?}");
         assert!(received.contains(PROMPT), "prompt missing: {received:?}");
+    }
+
+    #[test]
+    fn overlong_line_is_discarded_not_split() {
+        let (tx, rx) = std::sync::mpsc::channel::<ConsoleMsg>();
+        std::thread::spawn(move || {
+            while let Ok(msg) = rx.recv() {
+                if let ConsoleMsg::Request { line, reply } = msg {
+                    let _ = reply.send(format!("echo:{line}\n"));
+                }
+            }
+        });
+        let (listener, addr) = bind_server("127.0.0.1:0").expect("ephemeral bind");
+        let tx2 = tx.clone();
+        std::thread::spawn(move || accept_loop(listener, &tx2, None));
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut payload = vec![b'a'; 9000];
+        payload.extend_from_slice(b"\nquit\n");
+        client.write_all(&payload).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut received = String::new();
+        client.read_to_string(&mut received).unwrap();
+        assert_eq!(received.matches("echo:quit").count(), 1, "{received:?}");
+        assert!(!received.contains("echo:aaaa"), "{received:?}");
+    }
+
+    #[test]
+    fn port_spec_bare_number_binds_localhost_only() {
+        assert_eq!(
+            resolve_port_spec_from(None, None, Some("9999".into())),
+            Some("127.0.0.1:9999".into())
+        );
+        assert_eq!(
+            resolve_port_spec_from(None, None, Some("0.0.0.0:9999".into())),
+            Some("0.0.0.0:9999".into())
+        );
+        assert_eq!(resolve_port_spec_from(None, None, Some("off".into())), None);
+        assert_eq!(
+            resolve_port_spec_from(Some("off".into()), Some("0.0.0.0:1".into()), None),
+            None
+        );
+        assert_eq!(
+            resolve_port_spec_from(
+                None,
+                Some("192.168.1.2:8765".into()),
+                Some("9999".into())
+            ),
+            Some("192.168.1.2:8765".into())
+        );
+        assert_eq!(
+            resolve_port_spec_from(None, None, None),
+            Some("127.0.0.1:8765".to_string())
+        );
     }
 }

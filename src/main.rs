@@ -181,7 +181,12 @@ fn search_sync(engine_id: engine::EngineId, board: &Board, depth: u32, time_ms: 
         seed: 1,
     };
     let mut ctx = SearchContext::new(Instant::now() + Duration::from_millis(time_ms.max(1)), &cancel);
-    eng.search(board, &req, &mut ctx)
+    let searched =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eng.search(board, &req, &mut ctx)));
+    match searched {
+        Ok(out) => out,
+        Err(_) => None,
+    }
 }
 
 fn run_selfcheck() -> i32 {
@@ -223,20 +228,23 @@ fn run_selfcheck() -> i32 {
     for info in engines::all_engines() {
         if info.id == "random" {
             let out = search_sync(info.id, &mate_board, 1, 5_000);
-            let legal: Vec<String> = mate_board.legal_moves().into_iter().map(|m| m.uci).collect();
-            let ok = out.map(|o| legal.contains(&o.ranked[0].move_uci)).unwrap_or(false);
+            let ok = out
+                .as_ref()
+                .map_or(false, |o| engine::validate_ranked(&mate_board, &o.ranked).is_ok());
             check(ok, "engine random: ranked move is legal");
         } else {
             let mate = search_sync(info.id, &mate_board, 3, 10_000);
-            check(
-                mate.map(|o| o.ranked[0].move_uci == "e1e8").unwrap_or(false),
-                &format!("engine {}: finds mate in 1", info.id),
-            );
+            let mate_ok = mate.as_ref().map_or(false, |o| {
+                engine::validate_ranked(&mate_board, &o.ranked).is_ok()
+                    && o.ranked.first().map(|c| c.move_uci.as_str()) == Some("e1e8")
+            });
+            check(mate_ok, &format!("engine {}: finds mate in 1", info.id));
             let queen = search_sync(info.id, &queen_board, 3, 10_000);
-            check(
-                queen.map(|o| o.ranked[0].move_uci == "d1d5").unwrap_or(false),
-                &format!("engine {}: captures free queen", info.id),
-            );
+            let queen_ok = queen.as_ref().map_or(false, |o| {
+                engine::validate_ranked(&queen_board, &o.ranked).is_ok()
+                    && o.ranked.first().map(|c| c.move_uci.as_str()) == Some("d1d5")
+            });
+            check(queen_ok, &format!("engine {}: captures free queen", info.id));
         }
         let started = Instant::now();
         let _ = search_sync(info.id, &start, 4, 1);
@@ -340,7 +348,7 @@ fn run_bench() -> i32 {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);
-    println!("logical cores available: {cores} (spark searches multi-core; other engines single-threaded)");
+    println!("logical cores available: {cores}");
     for line in bench::report_lines(1000) {
         println!("{line}");
     }
@@ -417,14 +425,14 @@ fn run_match_cli(args: &[String]) -> i32 {
         }
     };
     let games = match parse_u32_flag(args, "--games", 2) {
-        Ok(v) if v >= 1 => v,
+        Ok(v) if (1..=10_000).contains(&v) => v,
         _ => {
             eprintln!("{USAGE}");
             return 2;
         }
     };
     let depth = match parse_u32_flag(args, "--depth", 3) {
-        Ok(v) if v >= 1 => v,
+        Ok(v) if (1..=64).contains(&v) => v,
         _ => {
             eprintln!("{USAGE}");
             return 2;
@@ -446,7 +454,7 @@ fn run_match_cli(args: &[String]) -> i32 {
     };
     let budget = if opt_value(args, "--time-ms").is_some() {
         match parse_u64_flag(args, "--time-ms", 0) {
-            Ok(ms) if ms >= 1 => MatchBudget::FixedTimeMs(ms),
+            Ok(ms) if (1..=3_600_000).contains(&ms) => MatchBudget::FixedTimeMs(ms),
             _ => {
                 eprintln!("{USAGE}");
                 return 2;
@@ -467,7 +475,7 @@ fn run_match_cli(args: &[String]) -> i32 {
         seed,
         delay_ms: 0,
         pause: std::sync::Arc::new(AtomicBool::new(false)),
-        eval_engine: std::sync::Arc::new(std::sync::Mutex::new("ember")),
+        eval_engine: None,
     };
     let cancel = AtomicBool::new(false);
     let games = run_match(&req, &cancel, |p| match p {
@@ -475,6 +483,7 @@ fn run_match_cli(args: &[String]) -> i32 {
             println!("game {}: {} (white) vs {} (black)", game_index + 1, white, black);
         }
         MatchProgress::MovePlayed { .. } => {}
+        MatchProgress::MoveEvaluated { .. } => {}
         MatchProgress::SearchProgress { .. } => {}
         MatchProgress::GameEnded { record } => {
             println!(
@@ -546,5 +555,21 @@ mod tests {
         assert!(!console_args_ok(&args(&["--console", "--port"])));
         assert!(!console_args_ok(&args(&["--console", "--bogus"])));
         assert!(!console_args_ok(&args(&["--console", "extra"])));
+    }
+
+    #[test]
+    fn match_cli_ranges_reject_huge_values() {
+        assert_eq!(
+            run_match_cli(&args(&["--match", "ember", "random", "--time-ms", "999999999999"])),
+            2
+        );
+        assert_eq!(
+            run_match_cli(&args(&["--match", "ember", "random", "--games", "999999999999"])),
+            2
+        );
+        assert_eq!(
+            run_match_cli(&args(&["--match", "ember", "random", "--depth", "65"])),
+            2
+        );
     }
 }

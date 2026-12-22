@@ -2,7 +2,7 @@
 
 > **Assignment**: write a new chess engine for SimpleChess from
 > scratch, as an original implementation by its author. The
-> deliverable is one file: `src/engines/<engine-id>.rs`.
+> deliverable is one file: `src/engines/multicore/<engine-id>.rs`.
 >
 > **Template — the integrator fills in three values before handing
 > this out** (replace every placeholder token in this file):
@@ -37,10 +37,17 @@ verbatim in §2 below. (`src/board.rs` is the shared rules adapter, not
 an engine; reading its public API is allowed and expected. The type
 definitions in §2 are the contract — import exactly those names.)
 
+**Web research — required**: the isolation rule covers this
+repository only, not the outside world. The author must research
+modern chess-engine evaluation techniques on the internet by itself
+during the session. This spec deliberately does **not** name any
+technique: finding them and deciding how to implement them is part of
+the assignment (see §5).
+
 If anything here is ambiguous, choose the simplest legal behavior
 satisfying the contract and note the assumption in a code comment and
 in your final report. Do not edit any file other than
-`src/engines/<engine-id>.rs` (registration is done by the integrator
+`src/engines/multicore/<engine-id>.rs` (registration is done by the integrator
 after delivery — see §6).
 
 ## 1. What you are building
@@ -50,7 +57,9 @@ a position and a search budget, return every legal root move ranked
 best-first, with a White-perspective score, a principal variation (PV)
 and the completed search depth. How you search and evaluate is **your
 design** (any correct approach that meets §3–§5 is acceptable); the
-project only consumes the ranked output.
+project only consumes the ranked output. Evaluation quality is a
+first-class part of the deliverable, not an afterthought: a careful
+positional evaluation is fundamental (§5).
 
 Hard constraints (from the project rules):
 
@@ -61,10 +70,12 @@ Hard constraints (from the project rules):
 - All source text in English (identifiers, comments, test names).
 - The engine is created fresh per game and must keep no mutable state
   across `search()` calls (immutable configuration fields are fine).
-- **Multi-core is mandatory**: when the machine reports more than one
+- **Multi-core by default**: when the machine reports more than one
   available CPU core, the search MUST exploit the cores (std threads,
   §3.11). A single-threaded search is acceptable only where there is
-  nothing to parallelize (no legal moves, one legal move, depth 0).
+  nothing to parallelize (no legal moves, one legal move, depth 0), or
+  when the assignment explicitly requests a single-core variant
+  (`<engine-id>` ending in `sc`, `EngineInfo.multicore: false`, §3.11).
 
 ## 2. Allowed API (verbatim)
 
@@ -84,6 +95,7 @@ pub fn info() -> EngineInfo {
         author: "<Author>",
         version: "0.1.0",
         description_key: "engine.<engine-id>.desc",
+        multicore: true, // false only for an assigned single-core variant (§3.11)
     }
 }
 
@@ -295,8 +307,17 @@ impl Board {
    from a custom FEN skip the book. (If you test your engine directly
    from the start position, expect the same game every time — the
    variation happens in the runner, before your search.)
-11. **Multi-core (mandatory when cores are available)**: parallelize
-    the search across the machine's CPU cores.
+11. **Multi-core by default; single-core variants only when
+    assigned**: parallelize the search across the machine's CPU cores.
+    A single-core engine is allowed only when the assignment explicitly
+    asks for the single-core variant of an engine (`<engine-id>` ends
+    in `sc`, `EngineInfo.multicore: false`, single-threaded search
+    polling `ctx.tick()` throughout). It is otherwise held to the same
+    contract as a multi-core engine: identical ranking for any worker
+    count is trivial, and the deadline, cancellation, reporting and
+    fairness rules below apply unchanged (node total is its own counter
+    written to `ctx.nodes` / `SearchOutput.nodes`, progress callback
+    from the search thread once per completed depth).
     - Worker count: `std::thread::available_parallelism()`, capped by
       the number of root moves (and by a sane hard cap of your choice);
       with one available core the search must still work — and return
@@ -349,11 +370,23 @@ must find, never *how*.)
 
 ## 5. Strength & speed expectations
 
+- **Careful positional evaluation is fundamental**: an evaluation
+  that only counts material does not conform, however deep or fast
+  the search is. The author is expected to study the state of the art
+  on the internet before writing the evaluation: the spec
+  intentionally lists no techniques or terms — researching which
+  modern positional evaluation methods exist, judging which ones fit
+  this engine and implementing them correctly is the core of the
+  work. The same standard applies to every assignment (`multicore`
+  and `sc`). Material-only play, ignoring developed positional
+  knowledge, is a rejection reason.
 - **Multi-core**: per §3.11 the search must use the machine's
   available cores (deterministic parallel root split or equivalent);
-  expect `--diag` to compare you against the other engines on the same
-  hardware — a single-threaded submission no longer conforms, even if
-  every §4 position passes.
+  only an explicitly assigned single-core variant (`sc`,
+  `multicore: false`) may run single-threaded. Expect `--diag` to
+  compare you against the other engines on the same hardware — a
+  single-threaded submission that was not assigned as a single-core
+  variant does not conform, even if every §4 position passes.
 - Depth 3 from the start position should complete in well under 2 s
   on a modern laptop core; budget-capped searches must still return
   their last completed depth (see §3.5).
@@ -364,7 +397,7 @@ must find, never *how*.)
 
 ## 6. Delivery & registration (integrator steps, not yours)
 
-After you deliver `src/engines/<engine-id>.rs` and report, the
+After you deliver `src/engines/multicore/<engine-id>.rs` and report, the
 integrator:
 
 1. Adds the `engine.<engine-id>.desc` row to `src/l10n.rs` (all five
@@ -386,7 +419,7 @@ of opening it.
 
 ```text
 Read ENGINE_SPEC.md in this repository and implement ONLY
-src/engines/<engine-id>.rs from it, from scratch. Hard isolation
+src/engines/multicore/<engine-id>.rs from it, from scratch. Hard isolation
 rule: do not open any other engine module in src/engines/, do not
 read the search / evaluation implementation in src/engine.rs
 (AlphaBetaEngine, negamax, quiescence, evaluate, PST tables,
@@ -394,8 +427,12 @@ EngineConfig) or PLAN.md sections 5.3-5.5/5.9, and do not use git
 history to recover any of that code. Allowed: ENGINE_SPEC.md itself
 and the public API of src/board.rs (§2.3 of the spec). Include the
 §4 conformance tests inside <engine-id>.rs. Edit no other file.
-When done, run `cargo test --release` filtered to your module's
-tests only if that does not require opening forbidden files, and
-report: your design in 5 lines, the tests you ran, and any
-assumption you made where the spec was ambiguous.
+Before designing the evaluation, research modern chess-engine
+evaluation techniques on the web (the spec deliberately lists none):
+this is required, §5. When done, run `cargo test --release` filtered
+to your module's tests only if that does not require opening
+forbidden files, and report: your design in 5 lines, what evaluation
+techniques you found on the web and how you implemented and tested
+each one, the tests you ran, and any assumption you made where the
+spec was ambiguous.
 ```

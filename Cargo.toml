@@ -1,6 +1,6 @@
 [package]
 name = "simplechess"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -9,7 +9,7 @@ eframe = "0.29"
 shakmaty = "0.27"
 # PNG decoding only, for the embedded piece images (assets/pieces/).
 image = { version = "0.25", default-features = false, features = ["png"] }
-# Slint UI behind --slint (PLAN.md section 12); default build stays egui.
+# Slint is the default window (PLAN.md section 12); eframe/egui remains as the --egui fallback.
 slint = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-18"] }
 # Clipboard for the Slint UI copy actions (Slint std has no clipboard API).
 arboard = "3"

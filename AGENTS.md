@@ -1,4 +1,4 @@
-# AGENTS.md — SimpleChess (Rust / eframe, offline)
+# AGENTS.md — SimpleChess (Rust, offline)
 
 Local workflow contract for this repo, adapted from MandelF (the owner's
 house style): menus, languages, versioning, tests, and the feedback loop
@@ -20,8 +20,9 @@ Two normative documents:
   single binary, **100% offline at runtime** (no external engine, no
   internet, no downloads; the sole socket is the local feedback TCP
   port, §Feedback port — LAN/localhost traffic only, never egress).
-- **Engines are pluggable and AI-authored**: one `src/engines/<id>.rs`
-  module per authoring AI behind the `ChessEngine` trait, registered
+- **Engines are pluggable and AI-authored**: one
+  `src/engines/<multicore|singlecore>/<id>.rs` module per authoring AI
+  (folder = its `multicore` flag) behind the `ChessEngine` trait, registered
   compile-time in `src/engines/mod.rs`. The product purpose includes
   letting them play each other (Engine vs Engine mode + `--match` CLI,
   `PLAN.md` §5.9/§6.6) under identical budgets. See §Engine modules.
@@ -58,9 +59,14 @@ SimpleChess/
                              //   deviation from MandelF's source/, §below)
     main.rs                  // entry point + CLI (--selfcheck/--diag/--bench/--match/--console/--port)
     app.rs board.rs engine.rs           // per PLAN.md §3
-    analysis.rs              // M4 coach/openings — not created yet
-    engines/                 // one module per AI author + mod.rs registry
-      mod.rs ember.rs qwen4.rs deepseek.rs argon.rs random.rs
+    analysis.rs              // M4 coach/openings
+    engines/                 // one module per AI author + mod.rs registry;
+                             //   split by core mode (owner request 2026-12-18)
+      mod.rs                 // registry (single registration point)
+      multicore/             // multicore:true — qwen4 deepseek1214 spark orion glimmer
+      singlecore/            // multicore:false — ember qwen4 deepseek
+                             //   deepseek1214 argon spark qwen4mxfp8 random (file
+                             //   names match their multicore twins)
     match.rs                 // engine-vs-engine runner (pure, §6.6)
     feedback.rs              // TCP feedback command port (§Feedback port)
     pieces.rs                // embedded piece PNGs → egui textures
@@ -144,7 +150,7 @@ File:       New game as White (Cmd+N) | New game as Black | New game (random col
             — | Load position… (Cmd+O, focuses the FEN field) |
                Save game… (Cmd+Shift+S) | Load game… (same Game files dialog)
                Copy FEN | PGN… (Cmd+S, opens the export dialog) | — | Exit (Cmd+Q)
-Game:       Hint (decide key in QUESTIONS.md before shipping — see below)
+Game:       Hint (shortcut undecided — see below)
             — | Undo move (Cmd+Z) | Flip board | —
             ○ Against engine / ○ Engine vs engine / ○ Analysis / ○ Two players
                                                               (round radios in the
@@ -188,9 +194,10 @@ Normative details:
   command list (click-to-move, promotion, shortcuts). Open via Help
   menu and **F1**.
 
-Open question (record in `QUESTIONS.md`, decide before M3): the Hint
-shortcut. Candidates: `S` key (board-focused), `Cmd/Ctrl+H`. Do not
-ship a menu item advertising a shortcut that does not exist.
+Open question (recorded in `QUESTIONS.md`): the Hint shortcut has
+no key yet — the menu shows Hint without a shortcut suffix.
+Candidates: `S` key (board-focused), `Cmd/Ctrl+H`. Do not ship a
+menu item advertising a shortcut that does not exist.
 
 ## Languages (EFIGS)
 
@@ -247,7 +254,7 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.11.0.0`** (in development, unreleased). Update this line
+- **Current: `0.12.0.0`** (in development, unreleased). Update this line
   in the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
@@ -256,29 +263,8 @@ MandelF lockstep semantics, single environment:
   releases), move the `CHANGELOG.md` Unreleased entries under the new
   version heading, and update the Current line above. Never let several
   feature waves pile up under one development version: the window title
-  (`DISPLAY`) must visibly move when functions land. (0.1.0.0 covered
-  scaffold+engines; 0.2.0.0 stamps the playable app: vs-engine play,
-  engine-vs-engine matches, native menus, feedback port, piece images,
-  error dialogs, history/thinking panel; 0.3.0.0 stamps M4 study aids
-  (coach, hanging pieces, openings, material) plus the M5 polish pass
-  and the whole-repo audit fixes; 0.4.0.0 stamps the registration of
-  the Qwen4 engine (its own blind implementation, engine v0.1.0);
-  0.5.0.0 stamps the DeepSeek engine registration (its own blind
-  implementation, engine v0.1.0); 0.6.0.0 stamps the Argon engine
-  registration (its own blind implementation, engine v0.1.0);
-  0.7.0.0 stamps the Spark engine registration (its own blind
-  implementation, engine v0.1.0, parallel multi-core root search over
-  a tapered PeSTO-style evaluation); 0.8.0.0 stamps the Orion engine
-  registration (its own blind implementation, engine v0.1.0, parallel
-  full-window root search over material + piece-square evaluation);
-  0.9.0.0 stamps the Slint UI as the default window (`--egui`
-  fallback; owner decision 2026-12-11; license adopted as GPLv3
-  on 2026-12-12); 0.10.0.0 stamps the recovered single-core
-  Qwen4 0.1.1 engine (`qwen4sc`) registered alongside the
-  multi-core Qwen4 0.2.0; 0.11.0.0 stamps the derived
-  single-core Spark 0.1.0 engine (`sparksc`) registered
-  alongside the multi-core Spark 0.1.0 (no mono-core past
-  in git, so a sequential derivation, not a recovery).)
+  (`DISPLAY`) must visibly move when functions land. (Per-version
+  milestone stamps are recorded in `CHANGELOG.md`.)
 - **Engine versions are separate**: each registered engine carries its
   own version in `EngineInfo` (e.g. `ember 0.1.0`, `random 0.1.0`) and
   bumps it whenever its playing behavior changes. Changing an engine
@@ -404,20 +390,22 @@ appears in the file):
   game files in `<data-dir>/games/` (start FEN + UCI history + context
   settings, undo stack rebuilt on load; MandelF zones/favorites pattern).
   `SIMPLECHESS_GAMES_DIR` overrides that directory (used by tests).
-- Window bounds are not restored in v1 (fixed initial 1150×760);
-  recorded deviation below (same call macos-swift made).
 
 ## Engine modules (multi-AI)
 
 Different AIs author engines against the same contract
 (`PLAN.md` §4.2bis/§5.9). Rules:
 
-- One file per author: `src/engines/<id>.rs` implementing
-  `ChessEngine` with `info()` — `author` names the model that wrote
+- One file per author: `src/engines/<multicore|singlecore>/<id>.rs`
+  implementing `ChessEngine` with `info()` — `author` names the model that wrote
   it, `version` is that engine's own (§Versioning). Ids are lowercase,
   stable forever (settings, CLI and match PGNs cite them).
 - Registration is one entry in `src/engines/mod.rs`, made by whoever
-  integrates. Nobody edits another AI's engine file in the same change
+  integrates. Display names carry no `SC` suffix (owner request
+  2026-12-18): a multi-core engine shows a ⚡ suffix via
+  `engines::display_name`, its single-core twin shows the same base
+  name plain — folder, `multicore` flag and registry id (`…sc`) are
+  where the core mode lives, not the UI name. Nobody edits another AI's engine file in the same change
   unless asked; a coordinator session may replace e.g. `ember.rs` only
   on owner request.
 - An engine may be either a parameterised baseline
@@ -429,8 +417,10 @@ Different AIs author engines against the same contract
   exploit every available CPU core (ENGINE_SPEC.md §3.11: deterministic
   parallel root search with scoped workers polling the same
   deadline/cancel, aggregated nodes, results identical for any
-  thread count). No UI, no I/O, no network, no
-  processes inside an engine. Ever.
+  thread count). A single-core engine is allowed only when the owner
+  explicitly assigns a single-core variant: id ending in `sc`,
+  `multicore: false`, sequential search polling `ctx.tick()`. No UI,
+  no I/O, no network, no processes inside an engine. Ever.
 - Landing checklist for a new engine: file + registration →
   `cargo test` (conformance loop covers it automatically) →
   `--selfcheck` shows the new engine PASS → TODO row closed with

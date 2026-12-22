@@ -20,6 +20,11 @@ export struct PromotionOption {
     label: string,
 }
 
+export struct EvalXTick {
+    text: string,
+    frac: float,
+}
+
 // Thinking-CPU indicator: a yellow ring with a dot stepping
 // through 8 positions around it. Discrete positions on purpose:
 // the software renderer ignores item rotation (its rotate() is
@@ -151,8 +156,15 @@ export component AppWindow inherits Window {
     in property <bool> top-spinner;
     in property <bool> bottom-spinner;
     in property <int> spinner-step;
-    in property <length> eval-white-h;
-    in property <length> eval-black-h;
+    // White share of the evaluation strip height (0..1).
+    in property <float> eval-white-share: 0.5;
+    // Owner request 2026-12-16: the bottom charts bar keeps a fixed
+    // height and the board row is the resizable band; the board
+    // scales square to fit it. The size is computed from the window
+    // size in Rust (`board_size_for` — a binding on root.height
+    // here would loop into the window's implicit size).
+    in property <length> board-size: 512px;
+    property <length> board-cell: root.board-size / 8;
     in property <string> new-game-label;
     in property <string> undo-label;
     in property <string> flip-label;
@@ -209,12 +221,14 @@ export component AppWindow inherits Window {
     in property <bool> coach-on;
     in property <bool> show-hints;
     in property <bool> can-hint;
-    in property <bool> show-eval-chart;
     in property <string> score-chart-label;
     in property <string> eval-chart-label;
     in property <string> score-chart-a;
     in property <string> score-chart-b;
     in property <string> eval-chart-commands;
+    in property <string> eval-chart-material-commands;
+    in property <string> eval-chart-material-legend;
+    in property <[EvalXTick]> eval-chart-x-labels;
     in property <string> score-chart-legend-a;
     in property <string> score-chart-legend-b;
     in property <[string]> score-chart-y-labels;
@@ -223,11 +237,13 @@ export component AppWindow inherits Window {
     in property <string> eval-chart-bottom-label;
     in property <string> board-arrow;
     in property <string> board-arrow-head;
+    in property <string> thinking-arrow;
+    in property <string> thinking-arrow-head;
     in property <bool> show-promotion;
     in property <[PromotionOption]> promotion-options;
     in property <string> promotion-cancel-label;
-    callback square-pressed-at(length, length);
-    callback square-released-at(length, length);
+    callback square-pressed-at(length, length, length);
+    callback square-released-at(length, length, length);
     callback new-game();
     callback undo();
     callback flip();
@@ -777,8 +793,10 @@ export component AppWindow inherits Window {
         }
         HorizontalLayout {
             spacing: 12px;
+            vertical-stretch: 1;
             VerticalLayout {
                 spacing: 4px;
+                alignment: center;
                 HorizontalLayout {
                     spacing: 0px;
                     Rectangle {
@@ -786,7 +804,7 @@ export component AppWindow inherits Window {
                         height: 0px;
                     }
                     Rectangle {
-                        width: 512px;
+                        width: root.board-size;
                         height: 26px;
                         border-width: root.top-turn ? 2px : 0px;
                         border-color: #ffcc00;
@@ -813,16 +831,20 @@ export component AppWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 12px;
+                    // Evaluation strip: the white share of the board
+                    // height; the other segment takes the remainder
+                    // (vertical-stretch), so it follows the scaled
+                    // board (owner request 2026-12-16).
                     if root.board-flipped: VerticalLayout {
                         spacing: 0px;
                         Rectangle {
                             width: 22px;
-                            height: root.eval-white-h;
+                            height: root.board-size * root.eval-white-share;
                             background: white;
                         }
                         Rectangle {
                             width: 22px;
-                            height: root.eval-black-h;
+                            vertical-stretch: 1;
                             background: #191919;
                         }
                     }
@@ -830,51 +852,54 @@ export component AppWindow inherits Window {
                         spacing: 0px;
                         Rectangle {
                             width: 22px;
-                            height: root.eval-black-h;
+                            vertical-stretch: 1;
                             background: #191919;
                         }
                         Rectangle {
                             width: 22px;
-                            height: root.eval-white-h;
+                            height: root.board-size * root.eval-white-share;
                             background: white;
                         }
                     }
+                // Board: scales square with the resizable board row
+                // (owner request 2026-12-16). Squares are placed in
+                // absolute board-cell steps; their contents (pieces,
+                // highlights, coordinates) and the arrow strokes
+                // scale from the old 512px / 64px-cell baseline.
                 Rectangle {
-                    width: 512px;
-                    height: 512px;
-                    GridLayout {
-                        spacing: 0px;
-                        for data[idx] in root.squares: Rectangle {
-                            width: 64px;
-                            height: 64px;
-                            background: data.bg;
-                            border-width: data.sel ? 3px : 0px;
-                            border-color: #2e7d5b;
-                            row: idx / 8;
-                            col: Math.mod(idx, 8);
-                            Image {
-                                source: data.img;
-                                width: 52px;
-                                height: 52px;
-                                x: 6px;
-                                y: 6px;
-                            }
-                            if data.hangdot: Rectangle {
-                                x: 48px;
-                                y: 4px;
-                                width: 12px;
-                                height: 12px;
-                                border-radius: 6px;
-                                background: #dc2828;
-                            }
-                            if data.coord != "": Text {
-                                text: data.coord;
-                                x: 3px;
-                                y: 2px;
-                                font-size: 11px;
-                                font-weight: 600;
-                                color: data.coord-dark ? #ffffffb3 : #5a3a1acc;
-                            }
+                    width: root.board-size;
+                    height: root.board-size;
+                    for data[idx] in root.squares: Rectangle {
+                        x: root.board-cell * Math.mod(idx, 8);
+                        // Slint '/' yields a float: floor the row.
+                        y: root.board-cell * Math.floor(idx / 8);
+                        width: root.board-cell;
+                        height: root.board-cell;
+                        background: data.bg;
+                        border-width: data.sel ? root.board-cell * 0.046875 : 0px;
+                        border-color: #2e7d5b;
+                        Image {
+                            source: data.img;
+                            width: root.board-cell * 0.8125;
+                            height: root.board-cell * 0.8125;
+                            x: root.board-cell * 0.09375;
+                            y: root.board-cell * 0.09375;
+                        }
+                        if data.hangdot: Rectangle {
+                            x: root.board-cell * 0.75;
+                            y: root.board-cell * 0.0625;
+                            width: root.board-cell * 0.1875;
+                            height: root.board-cell * 0.1875;
+                            border-radius: root.board-cell * 0.09375;
+                            background: #dc2828;
+                        }
+                        if data.coord != "": Text {
+                            text: data.coord;
+                            x: root.board-cell * 0.046875;
+                            y: root.board-cell * 0.03125;
+                            font-size: root.board-cell * 0.171875;
+                            font-weight: 600;
+                            color: data.coord-dark ? #ffffffb3 : #5a3a1acc;
                         }
                     }
                     Path {
@@ -882,7 +907,27 @@ export component AppWindow inherits Window {
                         height: 100%;
                         viewbox-width: 512;
                         viewbox-height: 512;
-                        stroke-width: 5px;
+                        stroke-width: root.board-cell * 0.078125;
+                        stroke: #eab308d9;
+                        // Dash entries must be literals; the fixed
+                        // pattern reads fine at every board scale.
+                        stroke-dash-array: [9px, 6px];
+                        commands: root.thinking-arrow;
+                    }
+                    Path {
+                        width: 100%;
+                        height: 100%;
+                        viewbox-width: 512;
+                        viewbox-height: 512;
+                        fill: #eab308d9;
+                        commands: root.thinking-arrow-head;
+                    }
+                    Path {
+                        width: 100%;
+                        height: 100%;
+                        viewbox-width: 512;
+                        viewbox-height: 512;
+                        stroke-width: root.board-cell * 0.078125;
                         stroke: #28b450c8;
                         commands: root.board-arrow;
                     }
@@ -900,9 +945,9 @@ export component AppWindow inherits Window {
                         mouse-cursor: pointer;
                         pointer-event(event) => {
                             if (event.kind == PointerEventKind.down) {
-                                root.square-pressed-at(self.mouse-x, self.mouse-y);
+                                root.square-pressed-at(self.mouse-x, self.mouse-y, self.width);
                             } else if (event.kind == PointerEventKind.up) {
-                                root.square-released-at(self.mouse-x, self.mouse-y);
+                                root.square-released-at(self.mouse-x, self.mouse-y, self.width);
                             }
                         }
                     }
@@ -915,7 +960,7 @@ export component AppWindow inherits Window {
                         height: 0px;
                     }
                     Rectangle {
-                        width: 512px;
+                        width: root.board-size;
                         height: 26px;
                         border-width: root.bottom-turn ? 2px : 0px;
                         border-color: #ffcc00;
@@ -976,6 +1021,10 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 spacing: 8px;
                 horizontal-stretch: 1;
+                // Minimum reserved width in the board-size formula
+                // (root.width - 416px): 320 panel + 12 gap + 24
+                // padding + 60 label-row overhang.
+                min-width: 320px;
                 // Pinned header (egui disposition): title, turn,
                 // score, analysis-engine selector, then charts.
                 Text {
@@ -1102,6 +1151,11 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 6px;
                     spacing: 8px;
+                    // Keep the panel content compact at the top: the
+                    // taller board row now gives the scroll viewport
+                    // extra height, which must not stretch sections
+                    // or buttons (owner request 2026-12-16).
+                    alignment: start;
                     if root.opening-text != "": Text {
                         text: root.opening-text;
                         wrap: word-wrap;
@@ -1273,8 +1327,13 @@ export component AppWindow inherits Window {
             }
             }
         }
-        if root.mode == 1 || root.show-eval-chart: HorizontalLayout {
+        // Fixed-height charts bar (owner request 2026-12-16): the
+        // extra window height goes to the board row above instead;
+        // each column is 20px title + 4px + 110px plot = 134px.
+        HorizontalLayout {
             spacing: 16px;
+            height: 134px;
+            vertical-stretch: 0;
             if root.mode == 1: VerticalLayout {
                 spacing: 4px;
                 horizontal-stretch: 1;
@@ -1285,9 +1344,8 @@ export component AppWindow inherits Window {
             }
             Rectangle {
                 horizontal-stretch: 1;
-                vertical-stretch: 1;
+                height: 110px;
                 min-width: 328px;
-                min-height: 110px;
                 background: Palette.alternate-background;
                 border-width: 1px;
                 border-color: Palette.border;
@@ -1330,6 +1388,7 @@ export component AppWindow inherits Window {
                     height: 100%;
                     viewbox-width: 328;
                     viewbox-height: 110;
+                    fit: ImageFit.fill;
                     stroke-width: 2px;
                     stroke: #2e9e6b;
                     commands: root.score-chart-a;
@@ -1339,25 +1398,36 @@ export component AppWindow inherits Window {
                     height: 100%;
                     viewbox-width: 328;
                     viewbox-height: 110;
+                    fit: ImageFit.fill;
                     stroke-width: 2px;
                     stroke: #e08a2e;
                     commands: root.score-chart-b;
                 }
             }
             }
-            if root.show-eval-chart: VerticalLayout {
+            VerticalLayout {
                 spacing: 4px;
                 horizontal-stretch: 1;
-            Text {
-                text: root.eval-chart-label;
-                font-weight: 600;
+            HorizontalLayout {
                 height: 20px;
+                spacing: 8px;
+                Text {
+                    text: root.eval-chart-label;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.eval-chart-material-legend;
+                    color: #e0483e;
+                    font-weight: 600;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
             }
             Rectangle {
                 horizontal-stretch: 1;
-                vertical-stretch: 1;
+                height: 110px;
                 min-width: 328px;
-                min-height: 110px;
                 background: Palette.alternate-background;
                 border-width: 1px;
                 border-color: Palette.border;
@@ -1389,14 +1459,47 @@ export component AppWindow inherits Window {
                     height: 1px;
                     background: Palette.border;
                 }
+                for tick in root.eval-chart-x-labels: Rectangle {
+                    x: parent.width * tick.frac;
+                    y: 0px;
+                    width: 1px;
+                    height: 100%;
+                    background: Palette.border;
+                }
                 Path {
                     width: 100%;
                     height: 100%;
                     viewbox-width: 328;
                     viewbox-height: 110;
+                    fit: ImageFit.fill;
+                    stroke-width: 2px;
+                    stroke: #e0483e;
+                    commands: root.eval-chart-material-commands;
+                }
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 328;
+                    viewbox-height: 110;
+                    fit: ImageFit.fill;
                     stroke-width: 2px;
                     stroke: #2e9e6b;
                     commands: root.eval-chart-commands;
+                }
+                for tick in root.eval-chart-x-labels: Rectangle {
+                    x: max(0px, min(parent.width * tick.frac - 14px, parent.width - 28px));
+                    y: parent.height - 12px;
+                    width: 28px;
+                    height: 12px;
+                    Text {
+                        x: 0px;
+                        y: 0px;
+                        width: 28px;
+                        text: tick.text;
+                        horizontal-alignment: center;
+                        color: #9a9a9a;
+                        font-size: 10px;
+                    }
                 }
             }
             }

@@ -1,6 +1,6 @@
-//! Spark SC: the single-core derivation of the Spark chess engine.
+//! Spark (single-core): the single-core derivation of the Spark chess engine.
 //!
-//! `id = "sparksc"`, `Author = "Muse Spark"`, `Name = Spark SC`
+//! `id = "sparksc"`, `Author = "Muse Spark"`, `Name = Spark`
 //! (`SparkScEngine`).
 //!
 //! Derived 2026-12-14 (owner request): `spark.rs` never had a
@@ -63,7 +63,7 @@ const MAX_PLY: usize = 64;
 pub fn info() -> EngineInfo {
     EngineInfo {
         id: "sparksc",
-        name: "Spark SC",
+        name: "Spark",
         author: "Muse Spark",
         version: "0.1.0",
         description_key: "engine.spark.desc",
@@ -1248,7 +1248,7 @@ mod tests {
         let e = create();
         let i = e.info();
         assert_eq!(i.id, "sparksc");
-        assert_eq!(i.name, "Spark SC");
+        assert_eq!(i.name, "Spark");
         assert!(!i.multicore);
         assert_eq!(i.description_key, "engine.spark.desc");
         assert_eq!(info().version, "0.1.0");

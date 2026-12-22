@@ -94,6 +94,7 @@ pub enum EngineEvent {
     Done { request_id: u64, depth: u32, nodes: u64, engine_id: EngineId, candidates: Vec<Candidate>, chosen_uci: String },
     MatchGameStarted { match_id: u64, game_index: u32, white: EngineId, black: EngineId, fen: String },
     MatchMove { match_id: u64, game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
+    MatchMoveEvaluated { match_id: u64, game_index: u32, ply: u32, score: Score },
     MatchSearchProgress { match_id: u64, engine_id: EngineId, depth: u32, nodes: u64, candidates: Vec<Candidate> },
     MatchGameEnded { match_id: u64, record: GameRecord },
     MatchEnded { match_id: u64, games: Vec<GameRecord> },
@@ -861,6 +862,9 @@ pub fn run_engine_thread(
                         }
                         MovePlayed { game_index, ply, uci, engine_id, nodes, score, book } => {
                             Some(EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, score, book })
+                        }
+                        MoveEvaluated { game_index, ply, score } => {
+                            Some(EngineEvent::MatchMoveEvaluated { match_id, game_index, ply, score })
                         }
                         SearchProgress { engine_id, depth, nodes, candidates } => {
                             Some(EngineEvent::MatchSearchProgress { match_id, engine_id, depth, nodes, candidates })

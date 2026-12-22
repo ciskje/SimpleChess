@@ -104,6 +104,18 @@ pub struct App {
     /// evaluator phase); feeds the Thinking panel's best-move/PV lines
     /// during engine-vs-engine play, where `candidates` stays empty.
     match_candidates: Vec<Candidate>,
+    /// Rank-1 move (UCI) of the pending opponent search's latest
+    /// progress report, whatever engine it is: feeds the yellow
+    /// thinking arrow only, never the displayed evaluation
+    /// (which follows the designated eval engine). Cleared on
+    /// every opponent launch.
+    opp_live_best: Option<String>,
+    /// Squares of the opponent move just played (set at Done,
+    /// before applying it): the dashed arrow stays on it until
+    /// the next ranking supersedes it (fast thinks may never be
+    /// sampled while running). Cleared on opponent relaunch
+    /// and cancels.
+    opp_last_arrow: Option<(Square, Square)>,
     /// Last move's search score during engine-vs-engine matches (match
     /// searches never feed `candidates`); drives the eval bar there.
     match_eval: Option<Score>,
@@ -112,6 +124,9 @@ pub struct App {
     /// Live eval trace of the current match game: searched-move scores
     /// (White perspective, clamped) per ply, book plies excluded.
     eval_trace: Vec<i32>,
+    /// Material balance (White perspective, cp, stored unclamped;
+    /// the chart clamps to its axis) parallel to `eval_trace`.
+    material_trace: Vec<i32>,
     search_depth: u32,
     thinking_engine: Option<EngineId>,
     thinking_nodes: u64,
@@ -184,12 +199,13 @@ impl Drop for App {
 
 /// Preset match lengths in the Engine-vs-Engine panel (all even, so the
 /// two engines get White equally often).
-pub const MATCH_GAME_PRESETS: [u32; 6] = [2, 4, 8, 16, 32, 64];
+pub const MATCH_GAME_PRESETS: [u32; 7] = [2, 4, 8, 16, 32, 64, 128];
 
 /// Preset match budgets in the Engine-vs-Engine panel: depth plies and
-/// time budgets in milliseconds (1s/2s/4s/8s).
+/// time budgets in milliseconds (shown in seconds:
+/// 0.25s/0.5s/1s/2s/4s/8s/16s).
 pub const MATCH_DEPTH_PRESETS: [u32; 4] = [1, 2, 4, 8];
-pub const MATCH_TIME_PRESETS_MS: [u64; 4] = [1000, 2000, 4000, 8000];
+pub const MATCH_TIME_PRESETS_MS: [u64; 7] = [250, 500, 1000, 2000, 4000, 8000, 16000];
 
 /// Persisted theme values in command-bar cycle order.
 pub const THEME_VALUES: [&str; 3] = ["system", "light", "dark"];
@@ -221,7 +237,16 @@ pub fn level_params(level: u8) -> (u32, u64) {
     }
 }
 
-fn static_engine_id(id: &str) -> EngineId {
+pub(crate) fn games_dir() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("SIMPLECHESS_GAMES_DIR") {
+        if !p.trim().is_empty() {
+            return Some(std::path::PathBuf::from(p));
+        }
+    }
+    Settings::data_dir().map(|d| d.join("games"))
+}
+
+pub(crate) fn static_engine_id(id: &str) -> EngineId {
     engines::all_engines()
         .into_iter()
         .find(|i| i.id == id)
@@ -230,7 +255,7 @@ fn static_engine_id(id: &str) -> EngineId {
 }
 
 /// Points total for display: integers bare, halves with one decimal.
-fn fmt_half(v: f64) -> String {
+pub(crate) fn fmt_half(v: f64) -> String {
     if (v - v.round()).abs() < 1e-9 {
         format!("{}", v.round() as i64)
     } else {
@@ -321,9 +346,12 @@ impl App {
             hint_move: None,
             candidates: Vec::new(),
             match_candidates: Vec::new(),
+            opp_live_best: None,
+            opp_last_arrow: None,
             match_eval: None,
             book_active: false,
             eval_trace: Vec::new(),
+            material_trace: Vec::new(),
             search_depth: 0,
             thinking_engine: None,
             thinking_nodes: 0,
@@ -384,7 +412,7 @@ impl App {
         let console_enabled = console_arg
             || std::env::var("SIMPLECHESS_CONSOLE").map(|v| v == "1").unwrap_or(false);
         let port_spec = if egui_ctx.is_some() {
-            Self::resolve_port_spec(port_override)
+            crate::feedback::resolve_port_spec(port_override)
         } else {
             None
         };
@@ -392,7 +420,7 @@ impl App {
             let (tx, rx) = std::sync::mpsc::channel::<crate::feedback::ConsoleMsg>();
             app.console_rx = Some(rx);
             if console_enabled {
-                Self::spawn_stdin_console(tx.clone());
+                crate::feedback::spawn_stdin_console(tx.clone());
                 println!("SimpleChess console ready. Type 'help'.");
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
@@ -673,15 +701,6 @@ impl App {
         out
     }
 
-    fn games_dir() -> Option<std::path::PathBuf> {
-        if let Ok(p) = std::env::var("SIMPLECHESS_GAMES_DIR") {
-            if !p.trim().is_empty() {
-                return Some(std::path::PathBuf::from(p));
-            }
-        }
-        Settings::data_dir().map(|d| d.join("games"))
-    }
-
     fn open_game_files(&mut self) {
         if self.game_file_name.is_empty() {
             self.game_file_name = format!("game-{}", crate::log::now_stamp());
@@ -700,7 +719,7 @@ impl App {
     }
 
     fn save_named(&self, raw_name: &str) -> Result<std::path::PathBuf, String> {
-        let dir = Self::games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
+        let dir = games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let name = sanitize_game_name(raw_name);
         let path = dir.join(format!("{name}.json"));
@@ -755,7 +774,7 @@ impl App {
     }
 
     fn load_named_inner(&mut self, raw_name: &str) -> Result<(), String> {
-        let dir = Self::games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
+        let dir = games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
         let name = sanitize_game_name(raw_name);
         let path = dir.join(format!("{name}.json"));
         let text = std::fs::read_to_string(&path)
@@ -850,38 +869,9 @@ impl App {
 
     /// (file stem, modified timestamp text, played plies) newest first.
     fn list_game_files(&self) -> Vec<(String, String, usize)> {
-        let Some(dir) = Self::games_dir() else {
-            return Vec::new();
-        };
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Vec::new();
-        };
-        let mut rows: Vec<(String, String, usize, u64)> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().map(|e| e != "json").unwrap_or(true) {
-                continue;
-            }
-            let modified = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let plies = std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|t| GameSave::parse(&t).ok())
-                .map(|g| g.history_uci.len())
-                .unwrap_or(0);
-            let stem = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            rows.push((stem, crate::log::format_timestamp(modified), plies, modified));
-        }
-        rows.sort_by(|a, b| b.3.cmp(&a.3));
-        rows.into_iter().map(|(s, d, p, _)| (s, d, p)).collect()
+        games_dir()
+            .map(|d| list_game_files(&d))
+            .unwrap_or_default()
     }
 
     fn log_text(&self) -> String {
@@ -937,6 +927,7 @@ impl App {
         self.last_opponent_id = 0;
         self.analysis_pending = false;
         self.opponent_pending = false;
+        self.opp_last_arrow = None;
         self.hint_pending = false;
         self.pending_coach = None;
         // Invalidate any in-flight match: its remaining events carry
@@ -987,6 +978,8 @@ impl App {
                 self.last_opponent_id = id;
                 self.latest_opponent_id.store(id, Ordering::Relaxed);
                 self.opponent_pending = true;
+                self.opp_live_best = None;
+                self.opp_last_arrow = None;
             }
         }
         let seed = SystemTime::now()
@@ -1368,7 +1361,7 @@ impl App {
             seed,
             delay_ms: self.match_delay_ms,
             pause,
-            eval_engine,
+            eval_engine: Some(eval_engine),
         };
         crate::log::add(&format!(
             "match start {} vs {} games={} budget={}",
@@ -1432,6 +1425,43 @@ impl App {
                 1.0 / (1.0 + (-cp / 500.0).exp())
             }
             None => 0.5,
+        }
+    }
+
+    /// Yellow thinking arrow (owner request 2026-12-14): the
+    /// thinking engine's rank-1 candidate for the shown position
+    /// (opponent live progress in human modes, else the latest
+    /// analysis ranking — running or just finished, so fast
+    /// searches like castling decisions don't blink it out —
+    /// else the latest match-progress ranking), drawn under the
+    /// green arrow so both show together. Gated by the Visual
+    /// hints toggle; the candidate must be legal now.
+    fn thinking_arrow_move(&self) -> Option<(Square, Square)> {
+        if !self.settings.show_hints {
+            return None;
+        }
+        let uci: &str = if self.mode == Mode::EngineMatch {
+            if !self.match_running || self.thinking_started.is_none() {
+                return None;
+            }
+            self.match_candidates.first()?.move_uci.as_str()
+        } else if self.opponent_pending {
+            self.opp_live_best.as_deref()?
+        } else {
+            self.candidates.first()?.move_uci.as_str()
+        };
+        let found = self
+            .board
+            .legal_moves()
+            .into_iter()
+            .find(|m| m.uci == uci)
+            .map(|m| (m.from, m.to));
+        match found {
+            Some(sq) => Some(sq),
+            None if self.mode != Mode::EngineMatch && !self.opponent_pending => {
+                self.opp_last_arrow
+            }
+            None => None,
         }
     }
 
@@ -1664,13 +1694,16 @@ impl App {
         }
     }
 
-    /// Live centipawn evaluation trace (White perspective) for the
-    /// current match game, under the cumulative points chart. The
-    /// y-axis is symmetric around 0 and rescales to the trace range
-    /// (min 100 cp, clamped at 1500 cp); mate scores saturate at the
-    /// clamp. Empty trace (book only / no searched move yet) still
-    /// renders the axes.
-    fn draw_eval_chart(&self, ui: &mut egui::Ui, trace: &[i32]) {
+    /// Live centipawn evaluation trace (White perspective, green)
+    /// for the current match game, under the cumulative points
+    /// chart, with the material balance (red, same scale) traced
+    /// point-aligned beside it. The y-axis is symmetric around 0
+    /// and rescales to the combined range (min 100 cp, clamped at
+    /// 1500 cp); mate scores saturate at the clamp. The x-axis
+    /// carries numbered ticks (1-based points, nice steps) with
+    /// faint gridlines. Empty trace (book only / no searched move
+    /// yet) still renders the axes.
+    fn draw_eval_chart(&self, ui: &mut egui::Ui, trace: &[i32], material: &[i32]) {
         let (rect, _) = ui.allocate_exact_size(
             egui::Vec2::new(ui.available_width(), 70.0),
             egui::Sense::hover(),
@@ -1683,9 +1716,19 @@ impl App {
         let bottom = rect.max.y - 14.0;
         let plot_w = (right - left).max(1.0);
         let plot_h = (bottom - top).max(1.0);
-        let max_abs = (trace.iter().map(|v| v.abs()).max().unwrap_or(100).max(100) + 99) / 100 * 100;
-        let max_abs = max_abs.min(1500);
-        let y_at = |v: i32| bottom - plot_h * ((v as f32 / max_abs as f32) * 0.5 + 0.5);
+        // One shared scale for evaluation + material (Slint parity).
+        let peak = trace
+            .iter()
+            .chain(material.iter())
+            .map(|v| v.abs())
+            .max()
+            .unwrap_or(100)
+            .max(100);
+        let max_abs = ((peak + 99) / 100 * 100).min(1500);
+        let y_at = |v: i32| {
+            let v = v.clamp(-max_abs, max_abs);
+            bottom - plot_h * ((v as f32 / max_abs as f32) * 0.5 + 0.5)
+        };
         let small = egui::FontId::proportional(10.0);
         let zero_y = y_at(0);
         for (label, y) in [
@@ -1717,6 +1760,7 @@ impl App {
         );
         if !trace.is_empty() {
             let green = egui::Color32::from_rgb(40, 180, 80);
+            let red = egui::Color32::from_rgb(224, 72, 62);
             let x_at = |i: usize| {
                 if trace.len() == 1 {
                     left
@@ -1724,6 +1768,56 @@ impl App {
                     left + plot_w * i as f32 / (trace.len() - 1) as f32
                 }
             };
+            // Horizontal ticks (1-based point numbers at a nice
+            // step, first/last always) with faint gridlines.
+            let span = trace.len() - 1;
+            let step = [1usize, 2, 5, 10, 20, 25, 50, 100, 200, 500]
+                .into_iter()
+                .find(|s| span / s <= 8)
+                .unwrap_or(500);
+            let mut ticks: Vec<usize> = (0..=span).step_by(step).collect();
+            if ticks.last() != Some(&span) {
+                ticks.push(span);
+            }
+            for &i in &ticks {
+                painter.line_segment(
+                    [
+                        egui::Pos2::new(x_at(i), top),
+                        egui::Pos2::new(x_at(i), bottom),
+                    ],
+                    faint,
+                );
+                painter.text(
+                    egui::Pos2::new(x_at(i), bottom + 7.0),
+                    egui::Align2::CENTER_CENTER,
+                    (i + 1).to_string(),
+                    small.clone(),
+                    egui::Color32::GRAY,
+                );
+            }
+            // Material balance (red), point-aligned with the eval
+            // trace (zipped: the two lengths never diverge).
+            if let Some((&m0, _)) = material.iter().zip(trace.iter()).next() {
+                let mut mprev = egui::Pos2::new(x_at(0), y_at(m0));
+                painter.circle_filled(mprev, 2.5_f32, red);
+                for (i, &v) in material.iter().enumerate().skip(1).take(trace.len() - 1) {
+                    let p = egui::Pos2::new(x_at(i), y_at(v));
+                    painter.line_segment([mprev, p], egui::Stroke::new(2.0_f32, red));
+                    painter.circle_filled(p, 2.5_f32, red);
+                    mprev = p;
+                }
+                painter.text(
+                    egui::Pos2::new(right, top + 2.0),
+                    egui::Align2::RIGHT_TOP,
+                    format!(
+                        "{} {:+.1}",
+                        self.tr("app.material", &[]),
+                        material.last().copied().unwrap_or(0) as f64 / 100.0
+                    ),
+                    small.clone(),
+                    red,
+                );
+            }
             let mut prev = egui::Pos2::new(x_at(0), y_at(trace[0]));
             painter.circle_filled(prev, 2.5_f32, green);
             for (i, &v) in trace.iter().enumerate().skip(1) {
@@ -1731,22 +1825,6 @@ impl App {
                 painter.line_segment([prev, p], egui::Stroke::new(2.0_f32, green));
                 painter.circle_filled(p, 2.5_f32, green);
                 prev = p;
-            }
-            painter.text(
-                egui::Pos2::new(x_at(0), bottom + 7.0),
-                egui::Align2::CENTER_CENTER,
-                "1",
-                small.clone(),
-                egui::Color32::GRAY,
-            );
-            if trace.len() > 1 {
-                painter.text(
-                    egui::Pos2::new(x_at(trace.len() - 1), bottom + 7.0),
-                    egui::Align2::CENTER_CENTER,
-                    trace.len().to_string(),
-                    small,
-                    egui::Color32::GRAY,
-                );
             }
         }
     }
@@ -1770,6 +1848,7 @@ impl App {
             }
             self.match_eval = None;
             self.eval_trace.clear();
+            self.material_trace.clear();
         } else {
             self.after_position_change();
         }
@@ -1790,6 +1869,15 @@ impl App {
                 if request_id == self.last_analysis_id || request_id == self.last_opponent_id {
                     self.thinking_engine = Some(engine_id);
                     self.thinking_nodes = nodes;
+                    // Yellow thinking-arrow source: the opponent's
+                    // live rank-1 move (display only; the displayed
+                    // evaluation below still follows only the eval
+                    // engine).
+                    if request_id == self.last_opponent_id {
+                        if let Some(best) = candidates.first() {
+                            self.opp_live_best = Some(best.move_uci.clone());
+                        }
+                    }
                     // Displayed evaluation comes only from the designated
                     // eval engine, never from the opponent's search.
                     if self.is_eval_engine(engine_id) {
@@ -1831,6 +1919,12 @@ impl App {
                     ));
                     self.finish_coach_from_candidates(&after_cands);
                     if self.mode == Mode::VsEngine {
+                        self.opp_last_arrow = self
+                            .board
+                            .legal_moves()
+                            .into_iter()
+                            .find(|m| m.uci == chosen_uci)
+                            .map(|m| (m.from, m.to));
                         self.apply_engine_uci(&chosen_uci);
                     }
                     if !self.is_game_over() && self.settings.analysis_on {
@@ -1959,6 +2053,7 @@ impl App {
                     self.match_candidates.clear();
                     self.book_active = false;
                     self.eval_trace.clear();
+                    self.material_trace.clear();
                     self.thinking_max_depth = if self.match_budget_time {
                         0
                     } else {
@@ -1989,14 +2084,27 @@ impl App {
                     self.thinking_nodes = nodes;
                     self.book_active = book;
                     self.match_candidates.clear();
-                    // Score already comes from the designated eval
-                    // engine (runner-side); book plies carry Cp(0).
+                    // Provisional (mover's) score: the board updates
+                    // with the move; the designated-evaluator score
+                    // and the trace point follow on MatchMoveEvaluated.
+                    // Book plies carry Cp(0) and never evaluate.
                     self.match_eval = Some(score);
-                    if !book {
-                        self.eval_trace
-                            .push(score.white_value().clamp(-1500, 1500));
-                    }
                     self.thinking_started = Some(Instant::now());
+                }
+            }
+            EngineEvent::MatchMoveEvaluated { match_id, game_index, ply, score } => {
+                if match_id == self.match_counter {
+                    crate::log::add(&format!(
+                        "match g{} ply{} evaluated {}",
+                        game_index + 1,
+                        ply,
+                        score.format()
+                    ));
+                    self.match_eval = Some(score);
+                    self.eval_trace
+                        .push(score.white_value().clamp(-1500, 1500));
+                    self.material_trace
+                        .push(crate::analysis::material_info(&self.board).diff_cp);
                 }
             }
             EngineEvent::MatchGameEnded { match_id, record, .. } => {
@@ -2448,42 +2556,21 @@ impl App {
 
     // — Feedback port: state.json snapshot + stdin console. —
 
-    fn snapshot_path() -> Option<std::path::PathBuf> {
-        static CACHE: std::sync::OnceLock<Option<std::path::PathBuf>> =
-            std::sync::OnceLock::new();
-        CACHE.get_or_init(Self::snapshot_path_uncached).clone()
-    }
-
-    fn snapshot_path_uncached() -> Option<std::path::PathBuf> {
-        match std::env::var("SIMPLECHESS_STATE_FILE") {
-            Ok(v) if v == "off" => None,
-            Ok(p) => Some(std::path::PathBuf::from(p)),
-            Err(_) => {
-                #[cfg(test)]
-                {
-                    None
-                }
-                #[cfg(not(test))]
-                {
-                    Settings::data_dir().map(|d| d.join("state.json"))
-                }
-            }
-        }
-    }
-
     fn state_signature(&self) -> String {
-        format!(
-            "{}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}",
-            self.board.to_fen(),
+        state_signature_of(
+            &self.board.to_fen(),
             self.mode,
             self.history.len(),
-            self.candidates.first().map(|c| c.move_uci.as_str()).unwrap_or(""),
+            self.candidates
+                .first()
+                .map(|c| c.move_uci.as_str())
+                .unwrap_or(""),
             self.search_depth,
             self.opponent_pending || self.analysis_pending,
             self.selected,
             self.match_records.len(),
             self.match_running,
-            self.engine_status,
+            &self.engine_status,
         )
     }
 
@@ -2494,147 +2581,59 @@ impl App {
             Mode::Analysis => "analysis",
             Mode::TwoPlayers => "two",
         };
-        let esc = |s: &str| json_escape(s);
-        let mut cands = String::new();
-        for c in &self.candidates {
-            let (kind, value) = match c.score {
-                Score::Cp(v) => ("cp", v),
-                Score::Mate(n) => ("mate", n),
-            };
-            if !cands.is_empty() {
-                cands.push(',');
-            }
-            cands.push_str(&format!(
-                "{{\"rank\":{},\"move\":\"{}\",\"score_kind\":\"{}\",\"score_value\":{},\"score_text\":\"{}\",\"white_value\":{},\"depth\":{},\"pv\":[{}]}}",
-                c.rank,
-                esc(&c.move_uci),
-                kind,
-                value,
-                esc(&c.score.format()),
-                c.score.white_value(),
-                c.depth,
-                c.pv.iter().map(|m| format!("\"{}\"", esc(m))).collect::<Vec<_>>().join(","),
-            ));
-        }
-        let history: Vec<String> = self
-            .history
-            .iter()
-            .map(|u| format!("\"{}\"", esc(u)))
-            .collect();
-        let standings: Vec<String> = crate::r#match::standings(&self.match_records)
-            .iter()
-            .map(|s| {
-                format!(
-                    "{{\"engine\":\"{}\",\"played\":{},\"wins\":{},\"draws\":{},\"losses\":{},\"points_x2\":{}}}",
-                    esc(s.engine_id), s.played, s.wins, s.draws, s.losses, s.points_x2
-                )
-            })
-            .collect();
-        let records: Vec<String> = self
-            .match_records
-            .iter()
-            .map(|r| {
-                format!(
-                    "{{\"game\":{},\"white\":\"{}\",\"black\":\"{}\",\"result\":\"{}\",\"reason\":\"{:?}\",\"plies\":{}}}",
-                    r.game_index,
-                    esc(r.white),
-                    esc(r.black),
-                    r.result,
-                    r.reason,
-                    r.moves_uci.len()
-                )
-            })
-            .collect();
-        let targets: Vec<String> = self
-            .targets
-            .iter()
-            .map(|m| format!("\"{}\"", esc(&m.uci)))
-            .collect();
-        format!(
-            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}, \"best_move\": {}, \"pv\": [{}]}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"theme\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-            crate::version::FULL,
+        let fen = self.board.to_fen();
+        let turn = format!("{:?}", self.board.turn());
+        let player_color = format!("{:?}", self.player_color);
+        let status = self.status_text();
+        let hanging: Vec<String> =
+            self.hanging.iter().map(|h| h.square.to_uci()).collect();
+        build_snapshot_json(&SnapshotData {
             mode,
-            esc(&self.board.to_fen()),
-            self.board.turn(),
-            self.board.is_check(),
-            self.board.is_checkmate(),
-            self.board.is_stalemate(),
-            self.board.is_draw(),
-            esc(&self.status_text()),
-            history.join(","),
-            self.san_history
-                .iter()
-                .map(|u| format!("\"{}\"", esc(u)))
-                .collect::<Vec<_>>()
-                .join(","),
-            self.last_move
-                .map(|(f, t)| format!("\"{}-{}\"", f.to_uci(), t.to_uci()))
-                .unwrap_or_else(|| "null".into()),
-            self.selected
-                .map(|s| format!("\"{}\"", s.to_uci()))
-                .unwrap_or_else(|| "null".into()),
-            targets.join(","),
-            self.hint_move
-                .as_ref()
-                .map(|h| format!("\"{}\"", esc(h)))
-                .unwrap_or_else(|| "null".into()),
-            self.search_depth,
-            self.opponent_pending,
-            self.analysis_pending,
-            self.player_color,
-            self.settings.flipped,
-            cands,
-            self.thinking_engine
-                .map(|e| format!("\"{}\"", esc(e)))
-                .unwrap_or_else(|| "null".into()),
-            self.thinking_nodes,
-            self.thinking_max_depth,
-            self.thinking_started.is_some(),
-            self.thinking_best()
-                .map(|c| format!("\"{}\"", esc(&c.move_uci)))
-                .unwrap_or_else(|| "null".into()),
-            self.thinking_best()
-                .map(|c| {
-                    c.pv.iter()
-                        .map(|m| format!("\"{}\"", esc(m)))
-                        .collect::<Vec<_>>()
-                        .join(",")
-                })
-                .unwrap_or_default(),
-            self.coach_message
-                .as_ref()
-                .map(|m| format!("\"{}\"", esc(m)))
-                .unwrap_or_else(|| "null".into()),
-            self.hanging
-                .iter()
-                .map(|h| format!("\"{}\"", h.square.to_uci()))
-                .collect::<Vec<_>>()
-                .join(","),
-            esc(&self.engine_status),
-            self.settings.level,
-            esc(&self.settings.language),
-            esc(&self.settings.theme),
-            esc(&self.settings.opponent_engine),
-            esc(&self.settings.analysis_engine),
-            self.settings.analysis_on,
-            self.settings.coach_on,
-            self.settings.show_hints,
-            esc(&self.settings.match_white),
-            esc(&self.settings.match_black),
-            self.match_running,
-            self.match_current,
-            self.match_total,
-            records.join(","),
-            standings.join(","),
-            match crate::log::file_path() {
-                Some(p) => format!("\"{}\"", esc(&p)),
-                None => "null".into(),
-            },
-        )
+            fen: &fen,
+            turn: &turn,
+            is_check: self.board.is_check(),
+            is_checkmate: self.board.is_checkmate(),
+            is_stalemate: self.board.is_stalemate(),
+            is_draw: self.board.is_draw(),
+            status_text: &status,
+            history: &self.history,
+            san_history: &self.san_history,
+            last_move: self.last_move.map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci())),
+            selected: self.selected.map(|s| s.to_uci()),
+            targets: &self.targets,
+            hint_move: self.hint_move.as_deref(),
+            search_depth: self.search_depth,
+            opponent_pending: self.opponent_pending,
+            analysis_pending: self.analysis_pending,
+            player_color: &player_color,
+            flipped: self.settings.flipped,
+            candidates: &self.candidates,
+            thinking_engine: self.thinking_engine,
+            thinking_nodes: self.thinking_nodes,
+            thinking_max_depth: self.thinking_max_depth,
+            thinking_running: self.thinking_started.is_some(),
+            thinking_best: self.thinking_best(),
+            thinking_arrow: self
+                .thinking_arrow_move()
+                .map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci())),
+            coach_message: self.coach_message.as_deref(),
+            hanging: &hanging,
+            engine_status: &self.engine_status,
+            level: self.settings.level,
+            language: &self.settings.language,
+            theme: &self.settings.theme,
+            opponent_engine: &self.settings.opponent_engine,
+            analysis_engine: &self.settings.analysis_engine,
+            analysis_on: self.settings.analysis_on,
+            coach_on: self.settings.coach_on,
+            show_hints: self.settings.show_hints,
+            match_white: &self.settings.match_white,
+            match_black: &self.settings.match_black,
+            match_running: self.match_running,
+            match_current: self.match_current,
+            match_total: self.match_total,
+            records: &self.match_records,
+        })
     }
 
     fn write_state_if_changed(&mut self) {
@@ -2646,84 +2645,14 @@ impl App {
             }
         }
         self.last_snapshot_check = Some(Instant::now());
-        let Some(path) = Self::snapshot_path() else { return };
+        let Some(path) = snapshot_path() else { return };
         let sig = self.state_signature();
         if sig == self.snapshot_sig_stored {
             return;
         }
         self.snapshot_sig_stored = sig;
         let json = self.snapshot_json();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
-    }
-
-    /// Bind address for the TCP feedback port: `--port` override wins,
-    /// then `SIMPLECHESS_BIND` (full addr), then `SIMPLECHESS_PORT`
-    /// (number → `0.0.0.0:N`, or full addr, or `off`), else localhost
-    /// `127.0.0.1:8765` (LAN exposure is explicit opt-in). GUI only.
-    fn resolve_port_spec(override_arg: Option<String>) -> Option<String> {
-        if let Some(v) = override_arg {
-            return if v == "off" { None } else { Some(v) };
-        }
-        if let Ok(v) = std::env::var("SIMPLECHESS_BIND") {
-            return if v == "off" { None } else { Some(v) };
-        }
-        if let Ok(v) = std::env::var("SIMPLECHESS_PORT") {
-            if v == "off" {
-                return None;
-            }
-            return if v.contains(':') {
-                Some(v)
-            } else {
-                Some(format!("0.0.0.0:{v}"))
-            };
-        }
-        // Localhost by default: LAN exposure is an explicit opt-in
-        // (`--port 0.0.0.0:8765`), never the silent default.
-        Some("127.0.0.1:8765".to_string())
-    }
-
-    fn spawn_stdin_console(tx: std::sync::mpsc::Sender<crate::feedback::ConsoleMsg>) {
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let stdin = std::io::stdin();
-            for line in stdin.lock().lines() {
-                match line {
-                    Ok(l) => {
-                        if tx.send(crate::feedback::ConsoleMsg::Line(l)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-    }
-
-    fn board_ascii(&self) -> String {
-        let mut out = String::new();
-        for rank in (0..8u8).rev() {
-            out.push_str(&format!("{} ", rank + 1));
-            for file in 0..8u8 {
-                let sq = Square::from_coords(file, rank);
-                match self.board.piece_at(sq) {
-                    Some((Color::White, kind)) => out.push(kind.letter()),
-                    Some((Color::Black, kind)) => {
-                        out.push_str(&kind.letter().to_lowercase().to_string())
-                    }
-                    None => out.push('.'),
-                }
-                out.push(' ');
-            }
-            out.push('\n');
-        }
-        out.push_str("  a b c d e f g h");
-        out
+        let _ = crate::settings::write_atomic(&path, &json);
     }
 
     fn poll_console(&mut self, ctx: &egui::Context) {
@@ -2731,8 +2660,13 @@ impl App {
         use std::io::Write;
         let mut msgs = Vec::new();
         if let Some(rx) = &self.console_rx {
-            while let Ok(msg) = rx.try_recv() {
-                msgs.push(msg);
+            // Cap commands handled per frame: the queue drains over
+            // following frames instead of blocking the UI on a flood.
+            while msgs.len() < 16 {
+                match rx.try_recv() {
+                    Ok(msg) => msgs.push(msg),
+                    Err(_) => break,
+                }
             }
         }
         for msg in msgs {
@@ -2751,138 +2685,9 @@ impl App {
     }
 
     fn execute_console(&mut self, raw: &str, ctx: &egui::Context) -> String {
-        let line = raw.trim();
-        if line.is_empty() {
-            return String::new();
-        }
-        crate::log::add(&format!("console: {line}"));
-        let (cmd, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-        let rest = rest.trim();
-        let mut out = String::new();
-        match cmd {
-            "help" => out.push_str(
-                "commands: ping | state | fen | board | moves | eval | engines | settings | log [N] | new [white|black|random] | undo | hint | mode <vs|match|analysis|two> | load <FEN> | matchengines <white> <black> | startmatch | stopmatch | quit\n",
-            ),
-            "ping" => out.push_str("pong\n"),
-            "state" => {
-                out.push_str(&self.snapshot_json());
-                if !out.ends_with('\n') {
-                    out.push('\n');
-                }
-            }
-            "fen" => out.push_str(&format!("{}\n", self.board.to_fen())),
-            "board" => out.push_str(&format!("{}\n", self.board_ascii())),
-            "moves" => out.push_str(&format!(
-                "{}\n",
-                if self.history.is_empty() {
-                    "(none)".to_string()
-                } else {
-                    self.history.join(" ")
-                }
-            )),
-            "eval" => {
-                if self.candidates.is_empty() {
-                    out.push_str(&format!(
-                        "no candidates yet (pending: opponent={} analysis={})\n",
-                        self.opponent_pending, self.analysis_pending
-                    ));
-                } else {
-                    for c in &self.candidates {
-                        out.push_str(&format!(
-                            "{}. {} {} (depth {}) pv: {}\n",
-                            c.rank,
-                            c.move_uci,
-                            c.score.format(),
-                            c.depth,
-                            c.pv.join(" ")
-                        ));
-                    }
-                }
-            }
-            "engines" => {
-                for info in engines::all_engines() {
-                    out.push_str(&format!(
-                        "{} {} — {} {} ({})\n",
-                        info.id,
-                        info.version,
-                        engines::display_name(&info),
-                        info.author,
-                        self.tr(info.description_key, &[])
-                    ));
-                }
-            }
-            "settings" => out.push_str(&format!("{}\n", self.settings.to_json().trim())),
-            "log" => {
-                let n: usize = rest.parse().unwrap_or(20);
-                let lines = crate::log::lines();
-                for l in lines.iter().rev().take(n.max(1)).rev() {
-                    out.push_str(&format!("{l}\n"));
-                }
-            }
-            "new" => match rest {
-                "white" | "black" | "random" => self.new_game_as(rest),
-                _ => self.new_game(),
-            },
-            "undo" => self.undo(),
-            "hint" => {
-                let before = self.hint_move.clone();
-                self.request_hint();
-                out.push_str(&format!(
-                    "hint: {}\n",
-                    self.hint_move.clone().or(before).unwrap_or_else(|| "(searching)".into())
-                ));
-            }
-            "mode" => match rest {
-                "vs" => self.set_mode(Mode::VsEngine),
-                "match" => self.set_mode(Mode::EngineMatch),
-                "analysis" => self.set_mode(Mode::Analysis),
-                "two" => self.set_mode(Mode::TwoPlayers),
-                _ => out.push_str("usage: mode <vs|match|analysis|two>\n"),
-            },
-            "load" => {
-                self.fen_input = rest.to_string();
-                self.load_fen_from_input();
-                if self.engine_status.is_empty() {
-                    out.push_str(&format!("loaded {}\n", self.board.to_fen()));
-                } else {
-                    out.push_str(&format!("error: {}\n", self.engine_status.clone()));
-                }
-            }
-            "matchengines" => {
-                let parts: Vec<&str> = rest.split_whitespace().collect();
-                let ids = engines::engine_ids();
-                if parts.len() == 2
-                    && ids.contains(&parts[0])
-                    && ids.contains(&parts[1])
-                {
-                    self.settings.match_white = parts[0].to_string();
-                    self.settings.match_black = parts[1].to_string();
-                    self.save_settings();
-                    out.push_str(&format!(
-                        "match engines: white={} black={}\n",
-                        self.settings.match_white, self.settings.match_black
-                    ));
-                } else {
-                    out.push_str("error: usage: matchengines <white-id> <black-id> (two registered engines)\n");
-                }
-            }
-            "startmatch" => {
-                self.set_mode(Mode::EngineMatch);
-                self.start_match();
-                out.push_str(&format!(
-                    "match started: {} vs {} games={}\n",
-                    self.settings.match_white, self.settings.match_black, self.match_games
-                ));
-            }
-            "stopmatch" => {
-                self.stop_match();
-                out.push_str("match stopped\n");
-            }
-            "quit" | "exit" => {
-                out.push_str("bye\n");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            other => out.push_str(&format!("unknown command '{other}' — type 'help'\n")),
+        let (out, quit) = execute_console_shared(self, raw);
+        if quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         out
     }
@@ -2959,7 +2764,7 @@ impl App {
             if do_save_now {
                 let name = self.game_file_name.clone();
                 let sanitized = sanitize_game_name(&name);
-                let exists = Self::games_dir()
+                let exists = games_dir()
                     .map(|d| d.join(format!("{sanitized}.json")).exists())
                     .unwrap_or(false);
                 if exists && !do_overwrite && self.pending_overwrite.as_deref() != Some(sanitized.as_str()) {
@@ -2987,7 +2792,7 @@ impl App {
                 }
             }
             if let Some(name) = delete_name {
-                if let Some(dir) = Self::games_dir() {
+                if let Some(dir) = games_dir() {
                     let path = dir.join(format!("{}.json", sanitize_game_name(&name)));
                     let _ = std::fs::remove_file(&path);
                     crate::log::add(&format!("deleted saved game {name}"));
@@ -3175,6 +2980,485 @@ fn display_square(col: usize, row: usize, flipped: bool) -> Square {
     Square::from_coords(file, rank)
 }
 
+pub(crate) fn snapshot_path() -> Option<std::path::PathBuf> {
+    static CACHE: std::sync::OnceLock<Option<std::path::PathBuf>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(snapshot_path_uncached).clone()
+}
+
+fn snapshot_path_uncached() -> Option<std::path::PathBuf> {
+    match std::env::var("SIMPLECHESS_STATE_FILE") {
+        Ok(v) if v == "off" => None,
+        Ok(p) => Some(std::path::PathBuf::from(p)),
+        Err(_) => {
+            #[cfg(test)]
+            {
+                None
+            }
+            #[cfg(not(test))]
+            {
+                Settings::data_dir().map(|d| d.join("state.json"))
+            }
+        }
+    }
+}
+
+/// Shared state-signature format for the feedback snapshot
+/// (both UIs delegate here; only the pending expression differs).
+pub(crate) fn state_signature_of(
+    fen: &str,
+    mode: Mode,
+    history_len: usize,
+    first_move: &str,
+    depth: u32,
+    pending: bool,
+    selected: Option<Square>,
+    records_len: usize,
+    running: bool,
+    engine_status: &str,
+) -> String {
+    format!(
+        "{}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}",
+        fen, mode, history_len, first_move, depth, pending, selected, records_len, running,
+        engine_status,
+    )
+}
+
+/// Snapshot data assembled by each UI from its own state; rendering
+/// (JSON shape, escaping, standings) lives only in
+/// `build_snapshot_json`.
+pub(crate) struct SnapshotData<'a> {
+    pub mode: &'a str,
+    pub fen: &'a str,
+    pub turn: &'a str,
+    pub is_check: bool,
+    pub is_checkmate: bool,
+    pub is_stalemate: bool,
+    pub is_draw: bool,
+    pub status_text: &'a str,
+    pub history: &'a [String],
+    pub san_history: &'a [String],
+    pub last_move: Option<String>,
+    pub selected: Option<String>,
+    pub targets: &'a [Move],
+    pub hint_move: Option<&'a str>,
+    pub search_depth: u32,
+    pub opponent_pending: bool,
+    pub analysis_pending: bool,
+    pub player_color: &'a str,
+    pub flipped: bool,
+    pub candidates: &'a [Candidate],
+    pub thinking_engine: Option<&'a str>,
+    pub thinking_nodes: u64,
+    pub thinking_max_depth: u32,
+    pub thinking_running: bool,
+    pub thinking_best: Option<&'a Candidate>,
+    pub thinking_arrow: Option<String>,
+    pub coach_message: Option<&'a str>,
+    pub hanging: &'a [String],
+    pub engine_status: &'a str,
+    pub level: u8,
+    pub language: &'a str,
+    pub theme: &'a str,
+    pub opponent_engine: &'a str,
+    pub analysis_engine: &'a str,
+    pub analysis_on: bool,
+    pub coach_on: bool,
+    pub show_hints: bool,
+    pub match_white: &'a str,
+    pub match_black: &'a str,
+    pub match_running: bool,
+    pub match_current: u32,
+    pub match_total: u32,
+    pub records: &'a [crate::r#match::GameRecord],
+}
+
+pub(crate) fn build_snapshot_json(d: &SnapshotData) -> String {
+    let esc = json_escape;
+    let mut cands = String::new();
+    for c in d.candidates {
+        let (kind, value) = match c.score {
+            Score::Cp(v) => ("cp", v),
+            Score::Mate(n) => ("mate", n),
+        };
+        if !cands.is_empty() {
+            cands.push(',');
+        }
+        cands.push_str(&format!(
+            "{{\"rank\":{},\"move\":\"{}\",\"score_kind\":\"{}\",\"score_value\":{},\"score_text\":\"{}\",\"white_value\":{},\"depth\":{},\"pv\":[{}]}}",
+            c.rank,
+            esc(&c.move_uci),
+            kind,
+            value,
+            esc(&c.score.format()),
+            c.score.white_value(),
+            c.depth,
+            c.pv.iter().map(|m| format!("\"{}\"", esc(m))).collect::<Vec<_>>().join(","),
+        ));
+    }
+    let history: Vec<String> = d
+        .history
+        .iter()
+        .map(|u| format!("\"{}\"", esc(u)))
+        .collect();
+    let san_history: Vec<String> = d
+        .san_history
+        .iter()
+        .map(|u| format!("\"{}\"", esc(u)))
+        .collect();
+    let standings: Vec<String> = crate::r#match::standings(d.records)
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"engine\":\"{}\",\"played\":{},\"wins\":{},\"draws\":{},\"losses\":{},\"points_x2\":{}}}",
+                esc(s.engine_id), s.played, s.wins, s.draws, s.losses, s.points_x2
+            )
+        })
+        .collect();
+    let records: Vec<String> = d
+        .records
+        .iter()
+        .map(|r| {
+            format!(
+                "{{\"game\":{},\"white\":\"{}\",\"black\":\"{}\",\"result\":\"{}\",\"reason\":\"{:?}\",\"plies\":{}}}",
+                r.game_index,
+                esc(r.white),
+                esc(r.black),
+                r.result,
+                r.reason,
+                r.moves_uci.len()
+            )
+        })
+        .collect();
+    let targets: Vec<String> = d
+        .targets
+        .iter()
+        .map(|m| format!("\"{}\"", esc(&m.uci)))
+        .collect();
+    let quoted = |v: &Option<String>| match v {
+        Some(s) => format!("\"{s}\""),
+        None => "null".to_string(),
+    };
+    let quoted_str = |v: &Option<&str>| match v {
+        Some(s) => format!("\"{}\"", esc(s)),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}, \"best_move\": {}, \"arrow\": {}, \"pv\": [{}]}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"theme\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|ts| ts.as_secs())
+            .unwrap_or(0),
+        crate::version::FULL,
+        d.mode,
+        esc(d.fen),
+        d.turn,
+        d.is_check,
+        d.is_checkmate,
+        d.is_stalemate,
+        d.is_draw,
+        esc(d.status_text),
+        history.join(","),
+        san_history.join(","),
+        quoted(&d.last_move),
+        quoted(&d.selected),
+        targets.join(","),
+        quoted_str(&d.hint_move),
+        d.search_depth,
+        d.opponent_pending,
+        d.analysis_pending,
+        d.player_color,
+        d.flipped,
+        cands,
+        quoted_str(&d.thinking_engine),
+        d.thinking_nodes,
+        d.thinking_max_depth,
+        d.thinking_running,
+        match d.thinking_best {
+            Some(c) => format!("\"{}\"", esc(&c.move_uci)),
+            None => "null".to_string(),
+        },
+        quoted(&d.thinking_arrow),
+        match d.thinking_best {
+            Some(c) => c
+                .pv
+                .iter()
+                .map(|m| format!("\"{}\"", esc(m)))
+                .collect::<Vec<_>>()
+                .join(","),
+            None => String::new(),
+        },
+        quoted_str(&d.coach_message),
+        d.hanging
+            .iter()
+            .map(|h| format!("\"{}\"", esc(h)))
+            .collect::<Vec<_>>()
+            .join(","),
+        esc(d.engine_status),
+        d.level,
+        esc(d.language),
+        esc(d.theme),
+        esc(d.opponent_engine),
+        esc(d.analysis_engine),
+        d.analysis_on,
+        d.coach_on,
+        d.show_hints,
+        esc(d.match_white),
+        esc(d.match_black),
+        d.match_running,
+        d.match_current,
+        d.match_total,
+        records.join(","),
+        standings.join(","),
+        match crate::log::file_path() {
+            Some(p) => format!("\"{}\"", esc(&p)),
+            None => "null".to_string(),
+        },
+    )
+}
+
+/// UI-free surface the shared console dispatch needs from either
+/// window's state. Each UI implements it by delegating to its own
+/// fields/methods; the command logic itself lives only in
+/// `execute_console_shared`.
+pub(crate) trait ConsoleHost {
+    fn console_snapshot_json(&self) -> String;
+    fn console_board(&self) -> &Board;
+    fn console_history(&self) -> &[String];
+    fn console_candidates(&self) -> &[Candidate];
+    fn console_pending(&self) -> (bool, bool);
+    fn console_tr(&self, key: &str, args: &[&str]) -> String;
+    fn console_settings(&self) -> &Settings;
+    fn console_settings_mut(&mut self) -> &mut Settings;
+    fn console_save_settings(&mut self);
+    fn console_new_game_as(&mut self, color: &str);
+    fn console_new_game(&mut self);
+    fn console_undo(&mut self);
+    fn console_request_hint(&mut self);
+    fn console_hint_move(&self) -> Option<String>;
+    fn console_set_mode(&mut self, mode: Mode);
+    fn console_load(&mut self, fen: &str);
+    fn console_engine_status(&self) -> &str;
+    fn console_start_match(&mut self);
+    fn console_stop_match(&mut self);
+    fn console_match_running(&self) -> bool;
+    fn console_match_games(&self) -> u32;
+}
+
+/// Shared console/feedback command dispatch (both UIs). Returns
+/// (reply, quit-requested); each window applies quit its own way.
+pub(crate) fn execute_console_shared<H: ConsoleHost>(host: &mut H, raw: &str) -> (String, bool) {
+    let line = raw.trim();
+    if line.is_empty() {
+        return (String::new(), false);
+    }
+    crate::log::add(&format!("console: {line}"));
+    let (cmd, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let rest = rest.trim();
+    let mut out = String::new();
+    let mut quit = false;
+    match cmd {
+        "help" => out.push_str(
+            "commands: ping | state | fen | board | moves | eval | engines | settings | log [N] | new [white|black|random] | undo | hint | mode <vs|match|analysis|two> | load <FEN> | matchengines <white> <black> | startmatch | stopmatch | quit\n",
+        ),
+        "ping" => out.push_str("pong\n"),
+        "state" => {
+            out.push_str(&host.console_snapshot_json());
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        "fen" => out.push_str(&format!("{}\n", host.console_board().to_fen())),
+        "board" => out.push_str(&format!("{}\n", crate::board::ascii(host.console_board()))),
+        "moves" => {
+            let history = host.console_history();
+            out.push_str(&format!(
+                "{}\n",
+                if history.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    history.join(" ")
+                }
+            ))
+        }
+        "eval" => {
+            let candidates = host.console_candidates();
+            if candidates.is_empty() {
+                let (opp, ana) = host.console_pending();
+                out.push_str(&format!(
+                    "no candidates yet (pending: opponent={} analysis={})\n",
+                    opp, ana
+                ));
+            } else {
+                for c in candidates {
+                    out.push_str(&format!(
+                        "{}. {} {} (depth {}) pv: {}\n",
+                        c.rank,
+                        c.move_uci,
+                        c.score.format(),
+                        c.depth,
+                        c.pv.join(" ")
+                    ));
+                }
+            }
+        }
+        "engines" => {
+            for info in engines::all_engines() {
+                out.push_str(&format!(
+                    "{} {} — {} {} ({})\n",
+                    info.id,
+                    info.version,
+                    engines::display_name(&info),
+                    info.author,
+                    host.console_tr(info.description_key, &[])
+                ));
+            }
+        }
+        "settings" => out.push_str(&format!("{}\n", host.console_settings().to_json().trim())),
+        "log" => {
+            let n: usize = rest.parse().unwrap_or(20);
+            let lines = crate::log::lines();
+            for l in lines.iter().rev().take(n.max(1)).rev() {
+                out.push_str(&format!("{l}\n"));
+            }
+        }
+        "new" => match rest {
+            "white" | "black" | "random" => host.console_new_game_as(rest),
+            _ => host.console_new_game(),
+        },
+        "undo" => host.console_undo(),
+        "hint" => {
+            let before = host.console_hint_move();
+            host.console_request_hint();
+            out.push_str(&format!(
+                "hint: {}\n",
+                host.console_hint_move().or(before).unwrap_or_else(|| "(searching)".into())
+            ));
+        }
+        "mode" => match rest {
+            "vs" => host.console_set_mode(Mode::VsEngine),
+            "match" => host.console_set_mode(Mode::EngineMatch),
+            "analysis" => host.console_set_mode(Mode::Analysis),
+            "two" => host.console_set_mode(Mode::TwoPlayers),
+            _ => out.push_str("usage: mode <vs|match|analysis|two>\n"),
+        },
+        "load" => {
+            host.console_load(rest);
+            let status = host.console_engine_status().to_owned();
+            if status.is_empty() {
+                out.push_str(&format!("loaded {}\n", host.console_board().to_fen()));
+            } else {
+                out.push_str(&format!("error: {status}\n"));
+            }
+        }
+        "matchengines" => {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let ids = engines::engine_ids();
+            if parts.len() == 2 && ids.contains(&parts[0]) && ids.contains(&parts[1]) {
+                host.console_settings_mut().match_white = parts[0].to_string();
+                host.console_settings_mut().match_black = parts[1].to_string();
+                host.console_save_settings();
+                out.push_str(&format!(
+                    "match engines: white={} black={}\n",
+                    host.console_settings().match_white,
+                    host.console_settings().match_black
+                ));
+            } else {
+                out.push_str("error: usage: matchengines <white-id> <black-id> (two registered engines)\n");
+            }
+        }
+        "startmatch" => {
+            host.console_set_mode(Mode::EngineMatch);
+            host.console_start_match();
+            if host.console_match_running() {
+                out.push_str(&format!(
+                    "match started: {} vs {} games={}\n",
+                    host.console_settings().match_white,
+                    host.console_settings().match_black,
+                    host.console_match_games()
+                ));
+            }
+        }
+        "stopmatch" => {
+            host.console_stop_match();
+            out.push_str("match stopped\n");
+        }
+        "quit" | "exit" => {
+            out.push_str("bye\n");
+            quit = true;
+        }
+        other => out.push_str(&format!("unknown command '{other}' — type 'help'\n")),
+    }
+    (out, quit)
+}
+
+impl ConsoleHost for App {
+    fn console_snapshot_json(&self) -> String {
+        self.snapshot_json()
+    }
+    fn console_board(&self) -> &Board {
+        &self.board
+    }
+    fn console_history(&self) -> &[String] {
+        &self.history
+    }
+    fn console_candidates(&self) -> &[Candidate] {
+        &self.candidates
+    }
+    fn console_pending(&self) -> (bool, bool) {
+        (self.opponent_pending, self.analysis_pending)
+    }
+    fn console_tr(&self, key: &str, args: &[&str]) -> String {
+        self.tr(key, args)
+    }
+    fn console_settings(&self) -> &Settings {
+        &self.settings
+    }
+    fn console_settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
+    }
+    fn console_save_settings(&mut self) {
+        self.save_settings()
+    }
+    fn console_new_game_as(&mut self, color: &str) {
+        self.new_game_as(color)
+    }
+    fn console_new_game(&mut self) {
+        self.new_game()
+    }
+    fn console_undo(&mut self) {
+        self.undo()
+    }
+    fn console_request_hint(&mut self) {
+        self.request_hint()
+    }
+    fn console_hint_move(&self) -> Option<String> {
+        self.hint_move.clone()
+    }
+    fn console_set_mode(&mut self, mode: Mode) {
+        self.set_mode(mode)
+    }
+    fn console_load(&mut self, fen: &str) {
+        self.fen_input = fen.to_string();
+        self.load_fen_from_input()
+    }
+    fn console_engine_status(&self) -> &str {
+        &self.engine_status
+    }
+    fn console_start_match(&mut self) {
+        self.start_match()
+    }
+    fn console_stop_match(&mut self) {
+        self.stop_match()
+    }
+    fn console_match_running(&self) -> bool {
+        self.match_running
+    }
+    fn console_match_games(&self) -> u32 {
+        self.match_games
+    }
+}
+
 pub(crate) fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -3275,6 +3559,62 @@ impl GameSave {
             match_black: crate::settings::get_str(text, "match_black").unwrap_or_else(|| "random".into()),
         })
     }
+}
+
+/// Ply count of a saved game without full parsing (dialog listing):
+/// count the quoted strings in the history_uci array.
+pub(crate) fn saved_plies(text: &str) -> usize {
+    let needle = "\"history_uci\"";
+    let Some(pos) = text.find(needle) else { return 0 };
+    let rest = &text[pos + needle.len()..];
+    let Some(start) = rest.find('[') else { return 0 };
+    let rest = &rest[start + 1..];
+    let Some(end) = rest.find(']') else { return 0 };
+    let mut quotes = 0usize;
+    let mut escaped = false;
+    for c in rest[..end].chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quotes += 1;
+        }
+    }
+    quotes / 2
+}
+
+/// Saved-game listing rows (file stem, modified text, plies), newest
+/// first — shared by both UIs' game-files dialogs.
+pub(crate) fn list_game_files(dir: &std::path::Path) -> Vec<(String, String, usize)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(String, String, usize, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().map(|e| e != "json").unwrap_or(true) {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let plies = std::fs::read_to_string(&path)
+            .ok()
+            .map(|t| saved_plies(&t))
+            .unwrap_or(0);
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        rows.push((stem, crate::log::format_timestamp(modified), plies, modified));
+    }
+    rows.sort_by(|a, b| b.3.cmp(&a.3));
+    rows.into_iter().map(|(s, d, p, _)| (s, d, p)).collect()
 }
 
 fn save_get_str_array(text: &str, key: &str) -> Option<Vec<String>> {
@@ -3774,7 +4114,7 @@ impl eframe::App for App {
                     self.draw_score_chart(ui, &series);
                     ui.separator();
                     ui.heading(self.tr("app.eval_chart", &[]));
-                    self.draw_eval_chart(ui, &self.eval_trace);
+                    self.draw_eval_chart(ui, &self.eval_trace, &self.material_trace);
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(key) = crate::analysis::opening_key(&self.history) {
@@ -3955,11 +4295,10 @@ impl eframe::App for App {
                         }
                         for ms in MATCH_TIME_PRESETS_MS {
                             let mark = if self.match_budget_time && self.match_time_ms == ms { "✓ " } else { "" };
-                            let label = if ms >= 1000 {
-                                format!("{mark}{}s", ms / 1000)
-                            } else {
-                                format!("{mark}{ms}ms")
-                            };
+                            let label = format!(
+                                "{mark}{}",
+                                crate::r#match::format_time_budget(ms)
+                            );
                             if ui.button(label).clicked() {
                                 self.match_budget_time = true;
                                 self.match_time_ms = ms;
@@ -4105,8 +4444,11 @@ impl eframe::App for App {
                 );
             }
 
-            // Green arrow (Hint, or last match move) drawn after the squares.
+            // Board arrows (drawn after the squares): dashed yellow
+            // for the thinking engine's first move, solid green for
+            // the Hint or last match move — both may show at once.
             let arrow_from_to = self.arrow_move();
+            let think_from_to = self.thinking_arrow_move();
 
             for row in 0..8 {
                 for col in 0..8 {
@@ -4228,7 +4570,7 @@ impl eframe::App for App {
                 }
             }
 
-            if let Some((from, to)) = arrow_from_to {
+            {
                 let square_center = |sq: Square| {
                     let flipped = self.settings.flipped;
                     let col = if flipped { 7 - sq.file() as usize } else { sq.file() as usize };
@@ -4238,26 +4580,60 @@ impl eframe::App for App {
                         board_origin.y + (row as f32 + 0.5) * cell,
                     )
                 };
-                let a = square_center(from);
-                let b = square_center(to);
-                let dir = b - a;
-                let len = dir.length().max(1.0_f32);
-                let unit = dir / len;
-                let tip = b - unit * cell * 0.18;
-                let tail = a + unit * cell * 0.18;
-                let green = Color32::from_rgba_unmultiplied(40, 180, 80, 200);
-                painter.line_segment([tail, tip], Stroke::new(5.0_f32, green));
-                let perp = Vec2::new(-unit.y, unit.x);
-                painter.add(egui::Shape::convex_polygon(
-                    vec![tip, tip - unit * cell * 0.22 + perp * cell * 0.13, tip - unit * cell * 0.22 - perp * cell * 0.13],
-                    green,
-                    Stroke::NONE,
-                ));
+                // egui strokes have no dash pattern: walk the
+                // segment drawing dash sub-segments when asked.
+                let draw_arrow = |from: Square, to: Square, color: Color32, dashed: bool| {
+                    let a = square_center(from);
+                    let b = square_center(to);
+                    let dir = b - a;
+                    let len = dir.length().max(1.0_f32);
+                    let unit = dir / len;
+                    let tip = b - unit * cell * 0.18;
+                    let tail = a + unit * cell * 0.18;
+                    if dashed {
+                        let seg_len = (tip - tail).length();
+                        let mut d = 0.0_f32;
+                        while d < seg_len {
+                            let e = (d + cell * 0.30).min(seg_len);
+                            painter.line_segment(
+                                [tail + unit * d, tail + unit * e],
+                                Stroke::new(5.0_f32, color),
+                            );
+                            d = e + cell * 0.22;
+                        }
+                    } else {
+                        painter.line_segment([tail, tip], Stroke::new(5.0_f32, color));
+                    }
+                    let perp = Vec2::new(-unit.y, unit.x);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![tip, tip - unit * cell * 0.22 + perp * cell * 0.13, tip - unit * cell * 0.22 - perp * cell * 0.13],
+                        color,
+                        Stroke::NONE,
+                    ));
+                };
+                if let Some((from, to)) = think_from_to {
+                    draw_arrow(
+                        from,
+                        to,
+                        Color32::from_rgba_unmultiplied(234, 179, 8, 215),
+                        true,
+                    );
+                }
+                if let Some((from, to)) = arrow_from_to {
+                    draw_arrow(
+                        from,
+                        to,
+                        Color32::from_rgba_unmultiplied(40, 180, 80, 200),
+                        false,
+                    );
+                }
             }
 
-            // No on-board thinking overlay (owner feedback): thinking is
-            // shown only by the spinners in the bars outside the board
-            // plus the side-panel thinking section.
+            // Thinking feedback otherwise stays off the board
+            // (owner feedback): the spinners in the bars outside
+            // the board plus the side-panel thinking section. The
+            // dashed yellow best-move arrow above is the
+            // owner-requested exception (2026-12-14).
 
             // Board input from the raw pointer (not per-square widgets):
             // select on press, move on second press or on drag-release.
@@ -4306,7 +4682,10 @@ impl eframe::App for App {
         self.show_dialogs(ctx);
         self.write_state_if_changed();
         if self.thinking_active() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            // 10 ms (was 50 ms): fast searches finish inside a
+            // 50 ms tick and the yellow thinking arrow is never
+            // sampled (owner report 2026-12-14, second round).
+            ctx.request_repaint_after(std::time::Duration::from_millis(10));
         }
     }
 }
@@ -4722,6 +5101,92 @@ mod tests {
     }
 
     #[test]
+    fn thinking_arrow_shows_pending_best_move() {
+        let cand = |uci: &str| Candidate {
+            rank: 1,
+            score: Score::Cp(25),
+            depth: 2,
+            move_uci: uci.into(),
+            pv: vec![uci.into()],
+        };
+        let mut app = App::new_headless();
+        app.set_mode(Mode::VsEngine);
+        app.settings.show_hints = true;
+        assert_eq!(app.thinking_arrow_move(), None, "idle: no search, no arrow");
+        // Opponent (non-eval engine) Info feeds only the arrow
+        // source; the displayed evaluation stays untouched.
+        app.last_opponent_id = 7;
+        app.opponent_pending = true;
+        app.on_engine_event(EngineEvent::Info {
+            request_id: 7,
+            depth: 2,
+            nodes: 100,
+            engine_id: "random",
+            candidates: vec![cand("e2e4")],
+        });
+        assert!(app.candidates.is_empty(), "opponent progress never feeds the evaluation");
+        assert_eq!(
+            app.thinking_arrow_move(),
+            Some((Square::from_uci("e2").unwrap(), Square::from_uci("e4").unwrap())),
+            "thinking opponent's first move gets the yellow arrow"
+        );
+        app.opponent_pending = false;
+        assert_eq!(app.thinking_arrow_move(), None, "search done: arrow gone");
+        // Analysis pending: the analysis best shows instead.
+        app.analysis_pending = true;
+        app.candidates = vec![cand("d2d4")];
+        assert_eq!(
+            app.thinking_arrow_move(),
+            Some((Square::from_uci("d2").unwrap(), Square::from_uci("d4").unwrap()))
+        );
+        // Finished search (pending cleared): latest ranking still shows.
+        app.analysis_pending = false;
+        assert_eq!(
+            app.thinking_arrow_move(),
+            Some((Square::from_uci("d2").unwrap(), Square::from_uci("d4").unwrap())),
+            "finished search still shows its best move"
+        );
+        app.board = Board::from_fen(
+            "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+        )
+        .unwrap();
+        app.candidates = vec![cand("e1g1")];
+        assert_eq!(
+            app.thinking_arrow_move(),
+            Some((Square::from_uci("e1").unwrap(), Square::from_uci("g1").unwrap())),
+            "castling best move gets the arrow"
+        );
+        app.candidates = vec![cand("e2e5")];
+        assert_eq!(app.thinking_arrow_move(), None, "illegal candidate never drawn");
+        app.settings.show_hints = false;
+        app.candidates = vec![cand("d2d4")];
+        assert_eq!(app.thinking_arrow_move(), None, "hidden with visual hints off");
+        // Just-played opponent move persists while no current
+        // ranking exists; a current legal ranking supersedes it.
+        app.settings.show_hints = true;
+        app.board = Board::from_fen(
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        )
+        .unwrap();
+        app.candidates = vec![cand("e7e5")];
+        app.opp_last_arrow = Some((
+            Square::from_uci("e7").unwrap(),
+            Square::from_uci("e5").unwrap(),
+        ));
+        assert_eq!(
+            app.thinking_arrow_move(),
+            Some((Square::from_uci("e7").unwrap(), Square::from_uci("e5").unwrap())),
+            "just-played opponent move stays dashed"
+        );
+        app.candidates = vec![cand("d2d4")];
+        assert_eq!(
+            app.thinking_arrow_move(),
+            Some((Square::from_uci("d2").unwrap(), Square::from_uci("d4").unwrap())),
+            "current ranking supersedes the just-played arrow"
+        );
+    }
+
+    #[test]
     fn match_game_started_tracks_swapped_colors() {
         let mut app = App::new_headless();
         app.set_mode(Mode::EngineMatch);
@@ -4974,6 +5439,16 @@ mod tests {
             score: Score::Cp(150),
             book: false,
         });
+        // Move reported first (board updated, provisional score):
+        // the trace point lands only with the evaluated update.
+        assert!(app.eval_trace.is_empty(), "no trace point before evaluation");
+        assert_eq!(app.match_eval, Some(Score::Cp(150)), "provisional mover score");
+        app.on_engine_event(EngineEvent::MatchMoveEvaluated {
+            match_id: 3,
+            game_index: 0,
+            ply: 2,
+            score: Score::Cp(150),
+        });
         app.on_engine_event(EngineEvent::MatchMove {
             match_id: 3,
             game_index: 0,
@@ -4984,9 +5459,35 @@ mod tests {
             score: Score::Mate(1),
             book: false,
         });
+        app.on_engine_event(EngineEvent::MatchMoveEvaluated {
+            match_id: 3,
+            game_index: 0,
+            ply: 3,
+            score: Score::Mate(1),
+        });
         assert_eq!(app.eval_trace, vec![150, 1500], "mate saturates at the clamp");
+        assert_eq!(app.material_trace, vec![0, 0], "material stays level without captures");
+        // exd4: Black wins a pawn, the red series drops with it.
+        app.on_engine_event(EngineEvent::MatchMove {
+            match_id: 3,
+            game_index: 0,
+            ply: 4,
+            uci: "e5d4".into(),
+            engine_id: "random",
+            nodes: 10,
+            score: Score::Cp(-100),
+            book: false,
+        });
+        app.on_engine_event(EngineEvent::MatchMoveEvaluated {
+            match_id: 3,
+            game_index: 0,
+            ply: 4,
+            score: Score::Cp(-100),
+        });
+        assert_eq!(app.material_trace, vec![0, 0, -100], "red line tracks the capture");
         started(&mut app, 1);
         assert!(app.eval_trace.is_empty(), "a new game resets the trace");
+        assert!(app.material_trace.is_empty(), "a new game resets the material trace");
     }
 
     #[test]
@@ -5324,7 +5825,7 @@ mod tests {
 
     #[test]
     fn match_game_presets_are_even() {
-        assert_eq!(MATCH_GAME_PRESETS, [2, 4, 8, 16, 32, 64]);
+        assert_eq!(MATCH_GAME_PRESETS, [2, 4, 8, 16, 32, 64, 128]);
         assert!(
             MATCH_GAME_PRESETS.iter().all(|n| n % 2 == 0),
             "even lengths give each engine White equally often"
@@ -5339,7 +5840,33 @@ mod tests {
     #[test]
     fn match_budget_presets_are_powers_of_two() {
         assert_eq!(MATCH_DEPTH_PRESETS, [1, 2, 4, 8]);
-        assert_eq!(MATCH_TIME_PRESETS_MS, [1000, 2000, 4000, 8000]);
+        assert_eq!(
+            MATCH_TIME_PRESETS_MS,
+            [250, 500, 1000, 2000, 4000, 8000, 16000]
+        );
+        // Budget labels speak seconds (owner request): whole
+        // seconds read "2s", tenths read "0.5s"/"1.5s", other
+        // values keep the exact millisecond figure.
+        assert_eq!(
+            crate::r#match::MatchBudget::FixedTimeMs(500).label(),
+            "time 0.5s per move"
+        );
+        assert_eq!(
+            crate::r#match::MatchBudget::FixedTimeMs(2000).label(),
+            "time 2s per move"
+        );
+        assert_eq!(
+            crate::r#match::MatchBudget::FixedTimeMs(16000).label(),
+            "time 16s per move"
+        );
+        assert_eq!(
+            crate::r#match::MatchBudget::FixedTimeMs(1500).label(),
+            "time 1.5s per move"
+        );
+        assert_eq!(
+            crate::r#match::MatchBudget::FixedTimeMs(250).label(),
+            "time 0.25s per move"
+        );
         let app = App::new_headless();
         assert!(
             MATCH_DEPTH_PRESETS.contains(&app.match_depth),
@@ -5383,5 +5910,13 @@ mod tests {
             "1-game depth-1 match must finish"
         );
         assert!(app.match_records[0].moves_uci.len() <= 12);
+    }
+
+    #[test]
+    fn saved_plies_counts_history_moves() {
+        let text = "{\"history_uci\": [\"e2e4\", \"e7e5\", \"g1f3\"]}";
+        assert_eq!(saved_plies(text), 3);
+        assert_eq!(saved_plies("{}"), 0);
+        assert_eq!(saved_plies("{\"history_uci\": []}"), 0);
     }
 }

@@ -145,6 +145,11 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
+        if let Some(path) = Self::path() {
+            if let Some(dir) = path.parent() {
+                cleanup_tmp_files(dir);
+            }
+        }
         match Self::path().and_then(|p| std::fs::read_to_string(p).ok()) {
             Some(text) => Settings::from_json(&text),
             None => Settings::default(),
@@ -198,6 +203,17 @@ impl Settings {
             p.push(".simplechess");
         }
         Some(p)
+    }
+}
+
+/// Remove leftover `*.tmp<PID>` files from interrupted atomic writes
+/// in the data dir (best effort; called on settings load).
+pub(crate) fn cleanup_tmp_files(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().contains(".tmp") {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -296,5 +312,19 @@ mod tests {
             Settings::from_json("{\"MatchWhite\": \"ember\", \"MatchBlack\": \"ember\"}");
         assert_eq!(same_pair.match_white, "ember");
         assert_eq!(same_pair.match_black, "ember", "same-engine pair is preserved");
+    }
+
+    #[test]
+    fn cleanup_tmp_files_removes_only_tmp_leftovers() {
+        let dir = std::env::temp_dir()
+            .join(format!("simplechess-tmp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("state.tmp7"), "x").unwrap();
+        std::fs::write(dir.join("state.json"), "{}").unwrap();
+        cleanup_tmp_files(&dir);
+        assert!(!dir.join("state.tmp7").exists());
+        assert!(dir.join("state.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

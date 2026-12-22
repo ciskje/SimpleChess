@@ -13,16 +13,18 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_LINES: usize = 200;
 
+#[allow(dead_code)] // LogsDir is constructed only in non-test builds
 enum Dest {
     Off,
     Stderr,
-    File(PathBuf),
+    Custom(PathBuf),
+    LogsDir(PathBuf),
 }
 
 fn dest() -> &'static Dest {
@@ -30,7 +32,7 @@ fn dest() -> &'static Dest {
     DEST.get_or_init(|| match std::env::var("SIMPLECHESS_LOG") {
         Ok(v) if v == "off" => Dest::Off,
         Ok(v) if v == "stderr" => Dest::Stderr,
-        Ok(path) => Dest::File(PathBuf::from(path)),
+        Ok(path) => Dest::Custom(PathBuf::from(path)),
         Err(_) => {
             #[cfg(test)]
             {
@@ -41,8 +43,7 @@ fn dest() -> &'static Dest {
                 match crate::settings::Settings::data_dir() {
                     Some(mut dir) => {
                         dir.push("logs");
-                        dir.push(format!("simplechess-{}.log", today_utc()));
-                        Dest::File(dir)
+                        Dest::LogsDir(dir)
                     }
                     None => Dest::Off,
                 }
@@ -118,18 +119,65 @@ pub fn add(msg: &str) {
     match dest() {
         Dest::Off => {}
         Dest::Stderr => eprintln!("{line}"),
-        Dest::File(path) => {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
-                let _ = writeln!(f, "{line}");
-            }
+        Dest::Custom(path) => write_log_line(path, None, &line),
+        Dest::LogsDir(dir) => {
+            let path = dir.join(format!("simplechess-{}.log", today_utc()));
+            write_log_line(&path, Some(dir), &line);
         }
+    }
+}
+
+static LOG_FILE: Mutex<Option<(String, std::fs::File)>> = Mutex::new(None);
+
+fn open_log_file(path: &Path) -> Option<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+}
+
+/// Delete daily logs older than 30 days (default log dir only).
+fn prune_old_logs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("simplechess-") || !name.ends_with(".log") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .map_or(false, |age| age > std::time::Duration::from_secs(30 * 86_400));
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Append one line to the cached log file handle, reopening when the
+/// target path changes (daily rollover in the default log dir).
+fn write_log_line(path: &Path, prune_dir: Option<&Path>, line: &str) {
+    let key = path.display().to_string();
+    let mut guard = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let reopen = match &*guard {
+        None => true,
+        Some((existing, _)) => *existing != key,
+    };
+    if reopen {
+        if let Some(dir) = prune_dir {
+            prune_old_logs(dir);
+        }
+        *guard = open_log_file(path).map(|f| (key, f));
+    }
+    if let Some((_, f)) = guard.as_mut() {
+        let _ = writeln!(f, "{line}");
     }
 }
 
@@ -143,7 +191,12 @@ pub fn lines() -> Vec<String> {
 /// Where the file mirror goes (for `--diag`/docs), if anywhere.
 pub fn file_path() -> Option<String> {
     match dest() {
-        Dest::File(p) => Some(p.display().to_string()),
+        Dest::Custom(p) => Some(p.display().to_string()),
+        Dest::LogsDir(d) => Some(
+            d.join(format!("simplechess-{}.log", today_utc()))
+                .display()
+                .to_string(),
+        ),
         _ => None,
     }
 }

@@ -60,7 +60,7 @@ const ENDGAME_MATERIAL: i32 = 2_500;
 pub fn info() -> EngineInfo {
     EngineInfo {
         id: "qwen4sc",
-        name: "Qwen4 SC",
+        name: "Qwen4",
         author: "Qwen4",
         version: "0.1.1",
         description_key: "engine.qwen4.desc",
@@ -762,7 +762,7 @@ mod tests {
     fn engine_info_is_coherent() {
         let i = info();
         assert_eq!(i.id, "qwen4sc");
-        assert_eq!(i.name, "Qwen4 SC");
+        assert_eq!(i.name, "Qwen4");
         assert!(!i.multicore);
         assert_eq!(i.author, "Qwen4");
         assert_eq!(i.description_key, "engine.qwen4.desc");

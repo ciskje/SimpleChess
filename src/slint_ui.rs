@@ -1,15 +1,16 @@
 //! Slint UI (PLAN.md section 12): the default window since the
 //! 0.9.0 flip (increments 1–3 reached egui parity); the egui window
 //! remains available behind `--egui`.
-//! Searches and the match runner run on worker threads; a Slint
-//! `Timer` drains their channels, the feedback console channel and
-//! refreshes the view (mirrors egui's poll_console pattern).
+//! Searches and the match runner run on the shared engine thread
+//! (`crate::engine::run_engine_thread`, same as egui); a Slint
+//! `Timer` drains its event channel, the feedback console channel
+//! and refreshes the view (mirrors egui's poll pattern).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,21 +23,19 @@ use crate::app::{
 };
 use crate::board::{Board as AppBoard, Color as PieceColor, Move, PieceKind, Square as AppSquare};
 use crate::engine::{
-    choose_candidate, validate_ranked, Candidate, EngineId, Score, SearchContext, SearchPurpose,
-    SearchRequest, SearchOutput,
+    Candidate, EngineCmd, EngineEvent, EngineId, Score, SearchPurpose, SearchRequest,
 };
 use crate::engines;
 use crate::l10n;
 use crate::log;
 use crate::pieces;
-use crate::r#match::{self as match_mod, GameRecord, MatchBudget, MatchProgress, MatchRequest};
+use crate::r#match::{self as match_mod, GameRecord, MatchBudget, MatchRequest};
 use crate::settings::Settings;
 
 slint::include_modules!();
 
 #[derive(Debug, Clone)]
 struct DoneData {
-    ranked: Vec<Candidate>,
     top: Vec<Candidate>,
     depth: u32,
     nodes: u64,
@@ -47,19 +46,10 @@ struct DoneData {
 enum MatchEventMsg {
     GameStarted { match_id: u64, game_index: u32, white: EngineId, black: EngineId, fen: String },
     MovePlayed { match_id: u64, game_index: u32, ply: u32, uci: String, engine_id: EngineId, nodes: u64, score: Score, book: bool },
+    MoveEvaluated { match_id: u64, game_index: u32, ply: u32, score: Score },
     SearchProgress { match_id: u64, engine_id: EngineId, depth: u32, nodes: u64, candidates: Vec<Candidate> },
     GameEnded { match_id: u64, record: GameRecord },
     Ended { match_id: u64, games: Vec<GameRecord> },
-}
-
-#[derive(Debug, Clone)]
-enum UiEvent {
-    SearchDone {
-        id: u64,
-        kind: JobKind,
-        data: Option<DoneData>,
-    },
-    Match(MatchEventMsg),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +70,7 @@ struct ProgressSnap {
 struct PendingSearch {
     id: u64,
     engine_id: EngineId,
+    hint: bool,
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<ProgressSnap>>,
 }
@@ -118,15 +109,6 @@ fn copy_to_clipboard(text: &str) {
     }
 }
 
-fn games_dir() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("SIMPLECHESS_GAMES_DIR") {
-        if !p.trim().is_empty() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    Settings::data_dir().map(|d| d.join("games"))
-}
-
 struct PendingCoach {
     before: Score,
     mover: PieceColor,
@@ -156,9 +138,26 @@ struct UiState {
     view_last: Option<(AppSquare, AppSquare)>,
     candidates: Vec<Candidate>,
     match_candidates: Vec<Candidate>,
+    /// Latest rank-1..n list published by the pending opponent
+    /// search (cleared on every opponent launch/cancel): feeds
+    /// the yellow thinking arrow only, never the displayed
+    /// evaluation (which follows the designated eval engine).
+    opp_live_top: Vec<Candidate>,
+    /// Squares of the opponent move just played (set at Done,
+    /// before applying it): the dashed arrow stays on it until
+    /// the next ranking supersedes it, so fast thinks (castling
+    /// decisions, Depth-2 openings) still show the arrow around
+    /// the move instead of never sampling it (owner report,
+    /// third round). Cleared on opponent relaunch and cancels.
+    opp_last_arrow: Option<(AppSquare, AppSquare)>,
     match_eval: Option<Score>,
     eval_trace: Vec<i32>,
+    /// Material balance (White perspective, cp) parallel to
+    /// `eval_trace` in match mode (pushed at the same points).
+    material_trace: Vec<i32>,
     human_eval: Vec<i32>,
+    /// Material balance parallel to `human_eval` (same ply indices).
+    human_material: Vec<i32>,
     book_active: bool,
     analysis_pending: Option<PendingSearch>,
     opponent_pending: Option<PendingSearch>,
@@ -174,8 +173,11 @@ struct UiState {
     engine_status: String,
     forfeited: Option<String>,
     fen_input: String,
-    event_tx: mpsc::Sender<UiEvent>,
-    event_rx: mpsc::Receiver<UiEvent>,
+    engine_tx: mpsc::Sender<EngineCmd>,
+    engine_rx: mpsc::Receiver<EngineEvent>,
+    engine_cancel: Arc<AtomicBool>,
+    latest_analysis: Arc<AtomicU64>,
+    latest_opponent: Arc<AtomicU64>,
     console_rx: Option<Arc<Mutex<mpsc::Receiver<crate::feedback::ConsoleMsg>>>>,
     snapshot_sig_stored: String,
     last_snapshot_check: Option<Instant>,
@@ -185,7 +187,8 @@ struct UiState {
     thinking_depth: RefCell<u32>,
     promo_sig: RefCell<String>,
     about_open: std::cell::Cell<bool>,
-    last_bounds_check: Option<Instant>,
+    pending_bounds: Option<(i32, i32, i32, i32)>,
+    pending_bounds_since: Option<Instant>,
     images: HashMap<(Color, Role), slint::Image>,
     match_games: u32,
     match_delay_ms: u64,
@@ -221,8 +224,6 @@ struct UiState {
     fen_win: slint::Weak<FenDialogWindow>,
 }
 
-/// Display-order square index from board-overlay pixel coords
-/// (64 px cells on a 512 px board), `None` outside the board.
 /// Replay `history[..plies]` from `start_fen`: board + last move.
 fn board_after_ply(
     start_fen: &str,
@@ -241,19 +242,32 @@ fn board_after_ply(
     (board, last)
 }
 
-fn square_idx_at(x: f32, y: f32) -> Option<i32> {
-    if x < 0.0 || y < 0.0 || x >= 512.0 || y >= 512.0 {
-        return None;
-    }
-    Some(((y / 64.0) as i32) * 8 + (x / 64.0) as i32)
+/// Board side in logical px for a Slint client area (owner request
+/// 2026-12-16): the bottom charts bar is fixed height and the
+/// board row takes the remaining height, so the board scales square
+/// to the row. Vertical budget outside the board: root padding 24
+/// + root spacing 30 + command row 38 + mode row 36 + charts bar
+/// 134 (20 title + 4 + 110 plot) + board label rows and gaps 60 =
+/// 322; the promotion picker adds 60. Horizontal budget: padding
+/// 24 + column gap 12 + label-row overhang 60 + right panel
+/// minimum 320 = 416. Minimum 250px.
+fn board_size_for(width: f32, height: f32, show_promotion: bool) -> f32 {
+    let promotion = if show_promotion { 60.0 } else { 0.0 };
+    let by_height = height - 322.0 - promotion;
+    let by_width = width - 416.0;
+    by_height.min(by_width).max(250.0)
 }
 
-fn static_id(id: &str) -> EngineId {
-    engines::all_engines()
-        .into_iter()
-        .find(|i| i.id == id)
-        .map(|i| i.id)
-        .unwrap_or(engines::DEFAULT_ENGINE)
+/// Display-order square index from board-overlay pixel coords on a
+/// `size` px square board (cells `size / 8`), `None` outside the
+/// board. The board scales with the window (owner request
+/// 2026-12-16), so the Slint TouchArea passes its own width.
+fn square_idx_at(x: f32, y: f32, size: f32) -> Option<i32> {
+    if !(size > 0.0) || x < 0.0 || y < 0.0 || x >= size || y >= size {
+        return None;
+    }
+    let cell = size / 8.0;
+    Some(((y / cell) as i32) * 8 + (x / cell) as i32)
 }
 
 fn engine_name_of(id: &str) -> String {
@@ -280,14 +294,6 @@ fn piece_l10n_key(kind: PieceKind) -> &'static str {
         PieceKind::Rook => "piece.rook",
         PieceKind::Queen => "piece.queen",
         PieceKind::King => "app.none",
-    }
-}
-
-fn fmt_half(v: f64) -> String {
-    if (v - v.round()).abs() < 1e-9 {
-        format!("{}", v.round() as i64)
-    } else {
-        format!("{v:.1}")
     }
 }
 
@@ -346,6 +352,13 @@ fn initial_mode(persisted: &str) -> Mode {
     }
 }
 
+impl Drop for UiState {
+    fn drop(&mut self) {
+        self.engine_cancel.store(true, Ordering::Relaxed);
+        let _ = self.engine_tx.send(EngineCmd::Quit);
+    }
+}
+
 impl UiState {
     fn new() -> Self {
         let settings = Settings::load();
@@ -356,7 +369,25 @@ impl UiState {
         } else {
             PieceColor::White
         };
-        let (event_tx, event_rx) = mpsc::channel();
+        let (engine_tx, engine_cmd_rx) = mpsc::channel();
+        let (engine_event_tx, engine_rx) = mpsc::channel();
+        let engine_cancel = Arc::new(AtomicBool::new(false));
+        let latest_analysis = Arc::new(AtomicU64::new(0));
+        let latest_opponent = Arc::new(AtomicU64::new(0));
+        {
+            let cancel = engine_cancel.clone();
+            let la = latest_analysis.clone();
+            let lo = latest_opponent.clone();
+            std::thread::spawn(move || {
+                crate::engine::run_engine_thread(
+                    engine_cmd_rx,
+                    engine_event_tx,
+                    cancel,
+                    la,
+                    lo,
+                );
+            });
+        }
         let mut state = UiState {
             settings,
             lang,
@@ -378,9 +409,13 @@ impl UiState {
             view_last: None,
             candidates: Vec::new(),
             match_candidates: Vec::new(),
+            opp_live_top: Vec::new(),
+            opp_last_arrow: None,
             match_eval: None,
             eval_trace: Vec::new(),
+            material_trace: Vec::new(),
             human_eval: Vec::new(),
+            human_material: Vec::new(),
             book_active: false,
             analysis_pending: None,
             opponent_pending: None,
@@ -396,8 +431,11 @@ impl UiState {
             engine_status: String::new(),
             forfeited: None,
             fen_input: String::new(),
-            event_tx,
-            event_rx,
+            engine_tx,
+            engine_rx,
+            engine_cancel,
+            latest_analysis,
+            latest_opponent,
             console_rx: None,
             snapshot_sig_stored: String::new(),
             last_snapshot_check: None,
@@ -407,7 +445,8 @@ impl UiState {
             thinking_depth: RefCell::new(0),
             promo_sig: RefCell::new(String::new()),
             about_open: std::cell::Cell::new(false),
-            last_bounds_check: None,
+            pending_bounds: None,
+            pending_bounds_since: None,
             images: load_piece_images(),
             match_games: 2,
             match_delay_ms: 0,
@@ -709,6 +748,8 @@ impl UiState {
         }
         self.analysis_pending = None;
         self.opponent_pending = None;
+        self.opp_live_top.clear();
+        self.opp_last_arrow = None;
         self.thinking_started = None;
         self.pending_coach = None;
     }
@@ -729,9 +770,13 @@ impl UiState {
         if let Some(old) = slot.take() {
             old.cancel.store(true, Ordering::Relaxed);
         }
+        if kind == JobKind::Opponent {
+            self.opp_live_top.clear();
+            self.opp_last_arrow = None;
+        }
         self.request_counter += 1;
         let id = self.request_counter;
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = self.engine_cancel.clone();
         let progress = Arc::new(Mutex::new(ProgressSnap {
             depth: 0,
             nodes: 0,
@@ -745,6 +790,7 @@ impl UiState {
         let pending = PendingSearch {
             id,
             engine_id,
+            hint: matches!(kind, JobKind::Analysis { hint: true }),
             cancel: cancel.clone(),
             progress: progress.clone(),
         };
@@ -754,15 +800,20 @@ impl UiState {
         }
         let fen = self.board.to_fen();
         let seed = seed_now(id);
-        let tx = self.event_tx.clone();
-        std::thread::spawn(move || {
-            let data = blocking_search(fen, engine_id, purpose, multipv, depth, time_ms, seed, cancel, progress);
-            let _ = tx.send(UiEvent::SearchDone {
-                id,
-                kind,
-                data,
-            });
-        });
+        match kind {
+            JobKind::Opponent => self.latest_opponent.store(id, Ordering::Relaxed),
+            JobKind::Analysis { .. } => self.latest_analysis.store(id, Ordering::Relaxed),
+        }
+        let _ = self.engine_tx.send(EngineCmd::Search(SearchRequest {
+            engine_id,
+            fen,
+            request_id: id,
+            purpose,
+            multipv,
+            max_depth: depth,
+            time_ms,
+            seed,
+        }));
     }
 
     /// The one header budget as a runner budget: single source
@@ -787,7 +838,7 @@ impl UiState {
     }
 
     fn start_analysis(&mut self, hint: bool) {
-        let engine_id = static_id(&self.settings.analysis_engine.clone());
+        let engine_id = crate::app::static_engine_id(&self.settings.analysis_engine.clone());
         if self.mode == Mode::Analysis && !hint {
             // Continuous analysis: effectively unbounded (1h
             // deadline, depth cap 64), cancelled by any position
@@ -809,7 +860,7 @@ impl UiState {
     }
 
     fn start_opponent(&mut self, merged_analysis: bool) {
-        let engine_id = static_id(&self.settings.opponent_engine.clone());
+        let engine_id = crate::app::static_engine_id(&self.settings.opponent_engine.clone());
         // Direct budget like a tournament (Depth/Time chosen in the
         // panel): best-move policy, depth/time from the budget.
         let budget = self.budget();
@@ -1113,6 +1164,7 @@ impl UiState {
         self.san_history.truncate(n);
         self.fen_stack.truncate(n);
         self.human_eval.truncate(n);
+        self.human_material.truncate(n);
         self.last_move = self.view_last.take();
         self.view_ply = None;
         self.candidates.clear();
@@ -1233,6 +1285,7 @@ impl UiState {
         self.search_depth = 0;
         self.hint_move = None;
         self.human_eval.clear();
+        self.human_material.clear();
         self.refresh_hanging();
     }
 
@@ -1310,6 +1363,7 @@ impl UiState {
             }
         }
         self.human_eval.truncate(self.history.len());
+        self.human_material.truncate(self.history.len());
         self.selected = None;
         self.targets.clear();
         self.candidates.clear();
@@ -1373,6 +1427,7 @@ impl UiState {
                 self.engine_status.clear();
                 self.clear_view();
                 self.human_eval.clear();
+                self.human_material.clear();
                 self.coach_message = None;
                 self.refresh_hanging();
                 log::add("loaded position from FEN");
@@ -1607,38 +1662,9 @@ impl UiState {
 
     /// (file stem, modified timestamp text, played plies) newest first.
     fn list_game_files(&self) -> Vec<(String, String, usize)> {
-        let Some(dir) = games_dir() else {
-            return Vec::new();
-        };
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Vec::new();
-        };
-        let mut rows: Vec<(String, String, usize, u64)> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().map(|e| e != "json").unwrap_or(true) {
-                continue;
-            }
-            let modified = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let plies = std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|t| GameSave::parse(&t).ok())
-                .map(|g| g.history_uci.len())
-                .unwrap_or(0);
-            let stem = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            rows.push((stem, log::format_timestamp(modified), plies, modified));
-        }
-        rows.sort_by(|a, b| b.3.cmp(&a.3));
-        rows.into_iter().map(|(s, d, p, _)| (s, d, p)).collect()
+        crate::app::games_dir()
+            .map(|d| crate::app::list_game_files(&d))
+            .unwrap_or_default()
     }
 
     fn open_game_files(&mut self) {
@@ -1692,7 +1718,7 @@ impl UiState {
     }
 
     fn save_named(&self, raw_name: &str) -> Result<PathBuf, String> {
-        let dir = games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
+        let dir = crate::app::games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let name = sanitize_game_name(raw_name);
         let path = dir.join(format!("{name}.json"));
@@ -1735,7 +1761,7 @@ impl UiState {
     /// for overwrite confirmation inside the same dialog.
     fn save_game_flow(&mut self) {
         let sanitized = sanitize_game_name(&self.game_name.clone());
-        let exists = games_dir()
+        let exists = crate::app::games_dir()
             .map(|d| d.join(format!("{sanitized}.json")).exists())
             .unwrap_or(false);
         if exists && self.pending_overwrite.as_deref() != Some(sanitized.as_str()) {
@@ -1788,7 +1814,7 @@ impl UiState {
     }
 
     fn load_named_inner(&mut self, raw_name: &str) -> Result<(), String> {
-        let dir = games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
+        let dir = crate::app::games_dir().ok_or_else(|| "data directory unavailable".to_string())?;
         let name = sanitize_game_name(raw_name);
         let path = dir.join(format!("{name}.json"));
         let text = std::fs::read_to_string(&path)
@@ -1833,6 +1859,7 @@ impl UiState {
         self.forfeited = None;
         self.clear_view();
         self.human_eval.clear();
+        self.human_material.clear();
 
         let ids = engines::engine_ids();
         let valid_engine = |id: &str, fallback: &str| -> String {
@@ -1885,7 +1912,7 @@ impl UiState {
     }
 
     fn delete_game_named(&mut self, stem: &str) {
-        if let Some(dir) = games_dir() {
+        if let Some(dir) = crate::app::games_dir() {
             let path = dir.join(format!("{}.json", sanitize_game_name(stem)));
             let _ = std::fs::remove_file(&path);
             log::add(&format!("deleted saved game {stem}"));
@@ -1915,9 +1942,56 @@ impl UiState {
         }
     }
 
+    /// Yellow thinking arrow (owner request 2026-12-14): the
+    /// thinking engine's rank-1 candidate for the shown position
+    /// — the opponent's live progress top in human modes when the
+    /// opponent is the one thinking, else the latest analysis
+    /// ranking, else (matches) the latest match-progress ranking.
+    /// The analysis ranking counts whether its search is still
+    /// running or just finished (fast searches — castling
+    /// decisions, mate early-exits — must not blink the arrow
+    /// out; candidates are cleared on position changes and the
+    /// legality guard below hides any stale leftover). Drawn
+    /// under the green arrow so both show together. Gated by the
+    /// Visual hints toggle and history browsing.
+    fn thinking_arrow_move(&self) -> Option<(AppSquare, AppSquare)> {
+        if !self.settings.show_hints || self.view_ply.is_some() {
+            return None;
+        }
+        let uci: &str = if self.mode == Mode::EngineMatch {
+            if !self.match_running || self.thinking_started.is_none() {
+                return None;
+            }
+            self.match_candidates.first()?.move_uci.as_str()
+        } else if self.opponent_pending.is_some() {
+            self.opp_live_top.first()?.move_uci.as_str()
+        } else {
+            self.candidates.first()?.move_uci.as_str()
+        };
+        let found = self
+            .board
+            .legal_moves()
+            .into_iter()
+            .find(|m| m.uci == uci)
+            .map(|m| (m.from, m.to));
+        match found {
+            Some(sq) => Some(sq),
+            // No current ranking sampled (fast think already
+            // played): keep the dashed arrow on the opponent's
+            // just-played move until the next ranking lands.
+            None if self.mode != Mode::EngineMatch && self.opponent_pending.is_none() => {
+                self.opp_last_arrow
+            }
+            None => None,
+        }
+    }
+
     /// Record the analyzed evaluation for the current ply (human
     /// modes): pads with the last value when analysis was off for
     /// some positions, replaces on re-analysis of the same ply.
+    /// The material series records at the same ply indices; padded
+    /// plies replay the real material (known without a search), so
+    /// the red line stays point-aligned with the evaluation.
     fn record_human_eval(&mut self, score: Score) {
         if self.mode == Mode::EngineMatch {
             return;
@@ -1932,6 +2006,32 @@ impl UiState {
             self.human_eval.push(v);
         } else {
             self.human_eval[ply] = v;
+        }
+        while self.human_material.len() < ply {
+            let k = self.human_material.len();
+            let m = self.material_at_ply(k);
+            self.human_material.push(m);
+        }
+        let mat = board_material_cp(&self.board);
+        if self.human_material.len() == ply {
+            self.human_material.push(mat);
+        } else {
+            self.human_material[ply] = mat;
+        }
+    }
+
+    /// Material balance after `ply` plies of the current game,
+    /// replayed from the game-start position (padding helper).
+    fn material_at_ply(&self, ply: usize) -> i32 {
+        let (b, _) = board_after_ply(&self.game_start_fen, &self.history, ply);
+        board_material_cp(&b)
+    }
+
+    fn current_material_trace(&self) -> &[i32] {
+        if self.mode == Mode::EngineMatch {
+            &self.material_trace
+        } else {
+            &self.human_material
         }
     }
 
@@ -1989,7 +2089,15 @@ impl UiState {
     }
 
     fn eval_chart_commands(&self) -> String {
-        eval_commands(self.current_eval_trace(), 328.0, 110.0)
+        let max = eval_chart_max(self.current_eval_trace(), self.current_material_trace());
+        eval_commands(self.current_eval_trace(), 328.0, 110.0, max)
+    }
+
+    /// Red material-balance path, same shared scale as the
+    /// evaluation path so the two lines are directly comparable.
+    fn material_chart_commands(&self) -> String {
+        let max = eval_chart_max(self.current_eval_trace(), self.current_material_trace());
+        eval_commands(self.current_material_trace(), 328.0, 110.0, max)
     }
 
     fn pick_promotion(&mut self, idx: i32) {
@@ -2036,13 +2144,6 @@ impl UiState {
     /// Persist logical window size/position, throttled to one check
     /// per second and only written when changed (Slint-only bounds).
     fn persist_window_bounds(&mut self, ui: &AppWindow) {
-        let now = Instant::now();
-        if let Some(t) = self.last_bounds_check {
-            if now.duration_since(t) < Duration::from_secs(1) {
-                return;
-            }
-        }
-        self.last_bounds_check = Some(now);
         let win = ui.window();
         if win.is_maximized() || win.is_minimized() {
             return;
@@ -2057,35 +2158,55 @@ impl UiState {
         if w < 200 || h < 200 {
             return;
         }
-        if (w, h, x, y)
-            != (
-                self.settings.window_width,
-                self.settings.window_height,
-                self.settings.window_x,
-                self.settings.window_y,
-            )
+        let cur = (w, h, x, y);
+        let saved = (
+            self.settings.window_width,
+            self.settings.window_height,
+            self.settings.window_x,
+            self.settings.window_y,
+        );
+        if cur == saved {
+            self.pending_bounds = None;
+            self.pending_bounds_since = None;
+            return;
+        }
+        // Save only once the bounds have settled (unchanged for 1s),
+        // so a resize drag does not write settings on every tick.
+        let now = Instant::now();
+        if self.pending_bounds != Some(cur) {
+            self.pending_bounds = Some(cur);
+            self.pending_bounds_since = Some(now);
+            return;
+        }
+        if self
+            .pending_bounds_since
+            .map_or(false, |t| now.duration_since(t) >= Duration::from_secs(1))
         {
             self.settings.window_width = w;
             self.settings.window_height = h;
             self.settings.window_x = x;
             self.settings.window_y = y;
             self.save_settings();
+            self.pending_bounds = None;
+            self.pending_bounds_since = None;
         }
     }
 
     fn state_signature(&self) -> String {
-        format!(
-            "{}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}",
-            self.board.to_fen(),
+        crate::app::state_signature_of(
+            &self.board.to_fen(),
             self.mode,
             self.history.len(),
-            self.candidates.first().map(|c| c.move_uci.as_str()).unwrap_or(""),
+            self.candidates
+                .first()
+                .map(|c| c.move_uci.as_str())
+                .unwrap_or(""),
             self.search_depth,
             self.opponent_pending.is_some() || self.analysis_pending.is_some(),
             self.selected,
             self.match_records.len(),
             self.match_running,
-            self.engine_status,
+            &self.engine_status,
         )
     }
 
@@ -2096,147 +2217,59 @@ impl UiState {
             Mode::Analysis => "analysis",
             Mode::TwoPlayers => "two",
         };
-        let esc = crate::app::json_escape;
-        let mut cands = String::new();
-        for c in &self.candidates {
-            let (kind, value) = match c.score {
-                Score::Cp(v) => ("cp", v),
-                Score::Mate(n) => ("mate", n),
-            };
-            if !cands.is_empty() {
-                cands.push(',');
-            }
-            cands.push_str(&format!(
-                "{{\"rank\":{},\"move\":\"{}\",\"score_kind\":\"{}\",\"score_value\":{},\"score_text\":\"{}\",\"white_value\":{},\"depth\":{},\"pv\":[{}]}}",
-                c.rank,
-                esc(&c.move_uci),
-                kind,
-                value,
-                esc(&c.score.format()),
-                c.score.white_value(),
-                c.depth,
-                c.pv.iter().map(|m| format!("\"{}\"", esc(m))).collect::<Vec<_>>().join(","),
-            ));
-        }
-        let history: Vec<String> = self
-            .history
-            .iter()
-            .map(|u| format!("\"{}\"", esc(u)))
-            .collect();
-        let standings: Vec<String> = match_mod::standings(&self.match_records)
-            .iter()
-            .map(|s| {
-                format!(
-                    "{{\"engine\":\"{}\",\"played\":{},\"wins\":{},\"draws\":{},\"losses\":{},\"points_x2\":{}}}",
-                    esc(s.engine_id), s.played, s.wins, s.draws, s.losses, s.points_x2
-                )
-            })
-            .collect();
-        let records: Vec<String> = self
-            .match_records
-            .iter()
-            .map(|r| {
-                format!(
-                    "{{\"game\":{},\"white\":\"{}\",\"black\":\"{}\",\"result\":\"{}\",\"reason\":\"{:?}\",\"plies\":{}}}",
-                    r.game_index,
-                    esc(r.white),
-                    esc(r.black),
-                    r.result,
-                    r.reason,
-                    r.moves_uci.len()
-                )
-            })
-            .collect();
-        let targets: Vec<String> = self
-            .targets
-            .iter()
-            .map(|m| format!("\"{}\"", esc(&m.uci)))
-            .collect();
-        format!(
-            "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{:?}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{:?}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}, \"best_move\": {}, \"pv\": [{}]}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"theme\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-            crate::version::FULL,
+        let fen = self.board.to_fen();
+        let turn = format!("{:?}", self.board.turn());
+        let player_color = format!("{:?}", self.player_color);
+        let status = self.status_text();
+        let hanging: Vec<String> =
+            self.hanging.iter().map(|h| h.square.to_uci()).collect();
+        crate::app::build_snapshot_json(&crate::app::SnapshotData {
             mode,
-            esc(&self.board.to_fen()),
-            self.board.turn(),
-            self.board.is_check(),
-            self.board.is_checkmate(),
-            self.board.is_stalemate(),
-            self.board.is_draw(),
-            esc(&self.status_text()),
-            history.join(","),
-            self.san_history
-                .iter()
-                .map(|u| format!("\"{}\"", esc(u)))
-                .collect::<Vec<_>>()
-                .join(","),
-            self.last_move
-                .map(|(f, t)| format!("\"{}-{}\"", f.to_uci(), t.to_uci()))
-                .unwrap_or_else(|| "null".into()),
-            self.selected
-                .map(|s| format!("\"{}\"", s.to_uci()))
-                .unwrap_or_else(|| "null".into()),
-            targets.join(","),
-            self.hint_move
-                .as_ref()
-                .map(|h| format!("\"{}\"", esc(h)))
-                .unwrap_or_else(|| "null".into()),
-            self.search_depth,
-            self.opponent_pending.is_some(),
-            self.analysis_pending.is_some(),
-            self.player_color,
-            self.settings.flipped,
-            cands,
-            self.thinking_engine
-                .map(|e| format!("\"{}\"", esc(e)))
-                .unwrap_or_else(|| "null".into()),
-            self.thinking_nodes,
-            self.thinking_max_depth,
-            self.thinking_started.is_some(),
-            self.thinking_best()
-                .map(|c| format!("\"{}\"", esc(&c.move_uci)))
-                .unwrap_or_else(|| "null".into()),
-            self.thinking_best()
-                .map(|c| {
-                    c.pv.iter()
-                        .map(|m| format!("\"{}\"", esc(m)))
-                        .collect::<Vec<_>>()
-                        .join(",")
-                })
-                .unwrap_or_default(),
-            self.coach_message
-                .as_ref()
-                .map(|m| format!("\"{}\"", esc(m)))
-                .unwrap_or_else(|| "null".into()),
-            self.hanging
-                .iter()
-                .map(|h| format!("\"{}\"", h.square.to_uci()))
-                .collect::<Vec<_>>()
-                .join(","),
-            esc(&self.engine_status),
-            self.settings.level,
-            esc(&self.settings.language),
-            esc(&self.settings.theme),
-            esc(&self.settings.opponent_engine),
-            esc(&self.settings.analysis_engine),
-            self.settings.analysis_on,
-            self.settings.coach_on,
-            self.settings.show_hints,
-            esc(&self.settings.match_white),
-            esc(&self.settings.match_black),
-            self.match_running,
-            self.match_current,
-            self.match_total,
-            records.join(","),
-            standings.join(","),
-            match crate::log::file_path() {
-                Some(p) => format!("\"{}\"", esc(&p)),
-                None => "null".into(),
-            },
-        )
+            fen: &fen,
+            turn: &turn,
+            is_check: self.board.is_check(),
+            is_checkmate: self.board.is_checkmate(),
+            is_stalemate: self.board.is_stalemate(),
+            is_draw: self.board.is_draw(),
+            status_text: &status,
+            history: &self.history,
+            san_history: &self.san_history,
+            last_move: self.last_move.map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci())),
+            selected: self.selected.map(|s| s.to_uci()),
+            targets: &self.targets,
+            hint_move: self.hint_move.as_deref(),
+            search_depth: self.search_depth,
+            opponent_pending: self.opponent_pending.is_some(),
+            analysis_pending: self.analysis_pending.is_some(),
+            player_color: &player_color,
+            flipped: self.settings.flipped,
+            candidates: &self.candidates,
+            thinking_engine: self.thinking_engine,
+            thinking_nodes: self.thinking_nodes,
+            thinking_max_depth: self.thinking_max_depth,
+            thinking_running: self.thinking_started.is_some(),
+            thinking_best: self.thinking_best(),
+            thinking_arrow: self
+                .thinking_arrow_move()
+                .map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci())),
+            coach_message: self.coach_message.as_deref(),
+            hanging: &hanging,
+            engine_status: &self.engine_status,
+            level: self.settings.level,
+            language: &self.settings.language,
+            theme: &self.settings.theme,
+            opponent_engine: &self.settings.opponent_engine,
+            analysis_engine: &self.settings.analysis_engine,
+            analysis_on: self.settings.analysis_on,
+            coach_on: self.settings.coach_on,
+            show_hints: self.settings.show_hints,
+            match_white: &self.settings.match_white,
+            match_black: &self.settings.match_black,
+            match_running: self.match_running,
+            match_current: self.match_current,
+            match_total: self.match_total,
+            records: &self.match_records,
+        })
     }
 
     fn write_state_if_changed(&mut self) {
@@ -2246,7 +2279,7 @@ impl UiState {
             }
         }
         self.last_snapshot_check = Some(Instant::now());
-        let Some(path) = snapshot_path() else { return };
+        let Some(path) = crate::app::snapshot_path() else { return };
         let sig = self.state_signature();
         if sig == self.snapshot_sig_stored {
             return;
@@ -2256,171 +2289,9 @@ impl UiState {
         let _ = crate::settings::write_atomic(&path, &json);
     }
 
-    fn board_ascii(&self) -> String {
-        let mut out = String::new();
-        for rank in (0..8u8).rev() {
-            out.push_str(&format!("{} ", rank + 1));
-            for file in 0..8u8 {
-                let sq = AppSquare::from_coords(file, rank);
-                match self.board.piece_at(sq) {
-                    Some((PieceColor::White, kind)) => out.push(kind.letter()),
-                    Some((PieceColor::Black, kind)) => {
-                        out.push_str(&kind.letter().to_lowercase().to_string())
-                    }
-                    None => out.push('.'),
-                }
-                out.push(' ');
-            }
-            out.push('\n');
-        }
-        out.push_str("  a b c d e f g h");
-        out
-    }
-
     /// Execute one console/feedback command; returns (reply, quit).
     fn execute_console(&mut self, raw: &str) -> (String, bool) {
-        let line = raw.trim();
-        if line.is_empty() {
-            return (String::new(), false);
-        }
-        log::add(&format!("console: {line}"));
-        let (cmd, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-        let rest = rest.trim();
-        let mut out = String::new();
-        match cmd {
-            "help" => out.push_str(
-                "commands: ping | state | fen | board | moves | eval | engines | settings | log [N] | new [white|black|random] | undo | hint | mode <vs|match|analysis|two> | load <FEN> | matchengines <white> <black> | startmatch | stopmatch | quit\n",
-            ),
-            "ping" => out.push_str("pong\n"),
-            "state" => {
-                out.push_str(&self.snapshot_json());
-                if !out.ends_with('\n') {
-                    out.push('\n');
-                }
-            }
-            "fen" => out.push_str(&format!("{}\n", self.board.to_fen())),
-            "board" => out.push_str(&format!("{}\n", self.board_ascii())),
-            "moves" => out.push_str(&format!(
-                "{}\n",
-                if self.history.is_empty() {
-                    "(none)".to_string()
-                } else {
-                    self.history.join(" ")
-                }
-            )),
-            "eval" => {
-                if self.candidates.is_empty() {
-                    out.push_str(&format!(
-                        "no candidates yet (pending: opponent={} analysis={})\n",
-                        self.opponent_pending.is_some(),
-                        self.analysis_pending.is_some()
-                    ));
-                } else {
-                    for c in &self.candidates {
-                        out.push_str(&format!(
-                            "{}. {} {} (depth {}) pv: {}\n",
-                            c.rank,
-                            c.move_uci,
-                            c.score.format(),
-                            c.depth,
-                            c.pv.join(" ")
-                        ));
-                    }
-                }
-            }
-            "engines" => {
-                for info in engines::all_engines() {
-                    out.push_str(&format!(
-                        "{} {} — {} {} ({})\n",
-                        info.id,
-                        info.version,
-                        engines::display_name(&info),
-                        info.author,
-                        self.tr(info.description_key, &[])
-                    ));
-                }
-            }
-            "settings" => out.push_str(&format!("{}\n", self.settings.to_json().trim())),
-            "log" => {
-                let n: usize = rest.parse().unwrap_or(20);
-                let lines = crate::log::lines();
-                for l in lines.iter().rev().take(n.max(1)).rev() {
-                    out.push_str(&format!("{l}\n"));
-                }
-            }
-            "new" => match rest {
-                "white" | "black" | "random" => self.new_game_as(rest),
-                _ => self.new_game(),
-            },
-            "undo" => self.undo(),
-            "hint" => {
-                let before = self.hint_move.clone();
-                if self.can_hint() {
-                    self.start_analysis(true);
-                }
-                out.push_str(&format!(
-                    "hint: {}\n",
-                    self.hint_move.clone().or(before).unwrap_or_else(|| "(searching)".into())
-                ));
-            }
-            "mode" => match rest {
-                "vs" => self.set_mode(Mode::VsEngine),
-                "match" => self.set_mode(Mode::EngineMatch),
-                "analysis" => self.set_mode(Mode::Analysis),
-                "two" => self.set_mode(Mode::TwoPlayers),
-                _ => out.push_str("usage: mode <vs|match|analysis|two>\n"),
-            },
-            "load" => {
-                self.fen_input = rest.to_string();
-                self.load_fen(rest);
-                if self.engine_status.is_empty() {
-                    out.push_str(&format!("loaded {}\n", self.board.to_fen()));
-                } else {
-                    out.push_str(&format!("error: {}\n", self.engine_status.clone()));
-                }
-            }
-            "matchengines" => {
-                let parts: Vec<&str> = rest.split_whitespace().collect();
-                let ids = engines::engine_ids();
-                if parts.len() == 2
-                    && ids.contains(&parts[0])
-                    && ids.contains(&parts[1])
-                {
-                    self.settings.match_white = parts[0].to_string();
-                    self.settings.match_black = parts[1].to_string();
-                    self.save_settings();
-                    out.push_str(&format!(
-                        "match engines: white={} black={}\n",
-                        self.settings.match_white, self.settings.match_black
-                    ));
-                } else {
-                    out.push_str("error: usage: matchengines <white-id> <black-id> (two registered engines)\n");
-                }
-            }
-            "startmatch" => {
-                self.set_mode(Mode::EngineMatch);
-                self.start_match();
-                if self.match_running {
-                    out.push_str(&format!(
-                        "match started: {} vs {} games={}\n",
-                        self.settings.match_white, self.settings.match_black, self.match_games
-                    ));
-                } else {
-                    out.push_str(&format!("error: {}\n", self.engine_status.clone()));
-                }
-            }
-            "stopmatch" => {
-                log::add("match stopped by user");
-                self.stop_match_internal();
-                out.push_str("match stopped\n");
-            }
-            "quit" | "exit" => {
-                out.push_str("bye\n");
-                return (out, true);
-            }
-            other => out.push_str(&format!("unknown command '{other}' — type 'help'\n")),
-        }
-        (out, false)
+        crate::app::execute_console_shared(self, raw)
     }
 
     fn start_match(&mut self) {
@@ -2434,15 +2305,15 @@ impl UiState {
         self.match_total = self.match_games;
         self.engine_status.clear();
         self.eval_trace.clear();
+        self.material_trace.clear();
         self.reset_board();
         let budget = self.budget();
         let seed = seed_now(77).max(1);
         self.match_seed = seed;
-        self.match_white_id = static_id(&self.settings.match_white.clone());
-        self.match_black_id = static_id(&self.settings.match_black.clone());
-        let eval_engine = Arc::new(Mutex::new(static_id(&self.settings.analysis_engine.clone())));
+        self.match_white_id = crate::app::static_engine_id(&self.settings.match_white.clone());
+        self.match_black_id = crate::app::static_engine_id(&self.settings.match_black.clone());
+        let eval_engine = Arc::new(Mutex::new(crate::app::static_engine_id(&self.settings.analysis_engine.clone())));
         let pause = Arc::new(AtomicBool::new(false));
-        let cancel = Arc::new(AtomicBool::new(false));
         let req = MatchRequest {
             match_id,
             engine_a: self.match_white_id,
@@ -2454,7 +2325,7 @@ impl UiState {
             seed,
             delay_ms: self.match_delay_ms,
             pause: pause.clone(),
-            eval_engine,
+            eval_engine: Some(eval_engine),
         };
         log::add(&format!(
             "match start {} vs {} games={} budget={}",
@@ -2463,30 +2334,9 @@ impl UiState {
             req.games,
             req.budget.label()
         ));
-        self.match_cancel = Some(cancel.clone());
+        self.match_cancel = Some(self.engine_cancel.clone());
         self.match_pause = Some(pause);
-        let tx = self.event_tx.clone();
-        std::thread::spawn(move || {
-            let tx2 = tx.clone();
-            let games = match_mod::run_match(&req, &cancel, move |p| {
-                let ev = match p {
-                    MatchProgress::GameStarted { game_index, white, black, fen } => {
-                        MatchEventMsg::GameStarted { match_id, game_index, white, black, fen }
-                    }
-                    MatchProgress::MovePlayed { game_index, ply, uci, engine_id, nodes, score, book } => {
-                        MatchEventMsg::MovePlayed { match_id, game_index, ply, uci, engine_id, nodes, score, book }
-                    }
-                    MatchProgress::SearchProgress { engine_id, depth, nodes, candidates } => {
-                        MatchEventMsg::SearchProgress { match_id, engine_id, depth, nodes, candidates }
-                    }
-                    MatchProgress::GameEnded { record } => {
-                        MatchEventMsg::GameEnded { match_id, record }
-                    }
-                };
-                let _ = tx2.send(UiEvent::Match(ev));
-            });
-            let _ = tx.send(UiEvent::Match(MatchEventMsg::Ended { match_id, games }));
-        });
+        let _ = self.engine_tx.send(EngineCmd::StartMatch(req));
     }
 
     fn on_match_event(&mut self, ev: MatchEventMsg) {
@@ -2514,8 +2364,10 @@ impl UiState {
                 self.search_depth = 0;
                 self.match_eval = None;
                 self.eval_trace.clear();
+                self.material_trace.clear();
                 self.clear_view();
                 self.human_eval.clear();
+                self.human_material.clear();
                 self.match_candidates.clear();
                 self.book_active = false;
                 self.thinking_max_depth = if self.opp_budget_time { 0 } else { self.opp_depth };
@@ -2537,12 +2389,26 @@ impl UiState {
                 });
                 self.thinking_nodes = nodes;
                 self.book_active = book;
+                // Provisional (mover's) score: the board updates with
+                // the move; the designated-evaluator score and the
+                // trace point follow on MoveEvaluated.
                 self.match_eval = Some(score);
-                if !book {
-                    self.eval_trace.push(score.white_value().clamp(-1500, 1500));
-                }
                 self.match_candidates.clear();
                 self.thinking_started = Some(Instant::now());
+            }
+            MatchEventMsg::MoveEvaluated { match_id, game_index, ply, score } => {
+                if match_id != self.match_counter {
+                    return;
+                }
+                log::add(&format!(
+                    "match g{} ply{} evaluated {}",
+                    game_index + 1,
+                    ply,
+                    score.format()
+                ));
+                self.match_eval = Some(score);
+                self.eval_trace.push(score.white_value().clamp(-1500, 1500));
+                self.material_trace.push(board_material_cp(&self.board));
             }
             MatchEventMsg::SearchProgress { match_id, engine_id, depth, nodes, candidates } => {
                 if match_id != self.match_counter {
@@ -2601,6 +2467,176 @@ impl UiState {
         }
     }
 
+    /// Translate one engine-thread event into the existing Slint
+    /// handlers (same threading model as egui).
+    fn on_engine_event(&mut self, ev: EngineEvent) {
+        match ev {
+            EngineEvent::Info { request_id, depth, nodes, candidates, .. } => {
+                let slot = if self
+                    .opponent_pending
+                    .as_ref()
+                    .map_or(false, |p| p.id == request_id)
+                {
+                    self.opponent_pending.as_mut()
+                } else if self
+                    .analysis_pending
+                    .as_ref()
+                    .map_or(false, |p| p.id == request_id)
+                {
+                    self.analysis_pending.as_mut()
+                } else {
+                    None
+                };
+                if let Some(p) = slot {
+                    if let Ok(mut g) = p.progress.lock() {
+                        *g = ProgressSnap {
+                            depth,
+                            nodes,
+                            top: candidates.into_iter().take(3).collect(),
+                        };
+                    }
+                }
+            }
+            EngineEvent::Done { request_id, depth, nodes, candidates, chosen_uci, .. } => {
+                let kind = if self
+                    .opponent_pending
+                    .as_ref()
+                    .map_or(false, |p| p.id == request_id)
+                {
+                    Some(JobKind::Opponent)
+                } else if self
+                    .analysis_pending
+                    .as_ref()
+                    .map_or(false, |p| p.id == request_id)
+                {
+                    self.analysis_pending
+                        .as_ref()
+                        .map(|p| JobKind::Analysis { hint: p.hint })
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    let data = DoneData {
+                        top: candidates,
+                        depth,
+                        nodes,
+                        chosen: chosen_uci,
+                    };
+                    self.on_search_done(request_id, kind, Some(data));
+                }
+            }
+            EngineEvent::EngineFault { engine_id, move_uci, reason, purpose } => {
+                self.on_engine_fault(engine_id, &move_uci, &reason, purpose);
+            }
+            EngineEvent::Failed(msg) => {
+                log::add(&msg);
+                self.match_running = false;
+                self.engine_status = msg.clone();
+                self.show_error(
+                    self.tr("error.engine_failed", &[]),
+                    msg,
+                    self.tr("error.engine_hint", &[]),
+                    SlintErrorAction::ResetPosition,
+                );
+                self.analysis_pending = None;
+                self.opponent_pending = None;
+                self.thinking_started = None;
+            }
+            EngineEvent::MatchGameStarted { match_id, game_index, white, black, fen } => {
+                self.on_match_event(MatchEventMsg::GameStarted {
+                    match_id,
+                    game_index,
+                    white,
+                    black,
+                    fen,
+                });
+            }
+            EngineEvent::MatchMove { match_id, game_index, ply, uci, engine_id, nodes, score, book } => {
+                self.on_match_event(MatchEventMsg::MovePlayed {
+                    match_id,
+                    game_index,
+                    ply,
+                    uci,
+                    engine_id,
+                    nodes,
+                    score,
+                    book,
+                });
+            }
+            EngineEvent::MatchMoveEvaluated { match_id, game_index, ply, score } => {
+                self.on_match_event(MatchEventMsg::MoveEvaluated {
+                    match_id,
+                    game_index,
+                    ply,
+                    score,
+                });
+            }
+            EngineEvent::MatchSearchProgress { match_id, engine_id, depth, nodes, candidates } => {
+                self.on_match_event(MatchEventMsg::SearchProgress {
+                    match_id,
+                    engine_id,
+                    depth,
+                    nodes,
+                    candidates,
+                });
+            }
+            EngineEvent::MatchGameEnded { match_id, record } => {
+                self.on_match_event(MatchEventMsg::GameEnded { match_id, record });
+            }
+            EngineEvent::MatchEnded { match_id, games } => {
+                self.on_match_event(MatchEventMsg::Ended { match_id, games });
+            }
+        }
+    }
+
+    /// Engine produced unusable output (the engine thread already
+    /// validated the full ranking, so Slint only reports it here —
+    /// same dialog/forfeit logic as egui's EngineFault handler).
+    fn on_engine_fault(
+        &mut self,
+        engine_id: EngineId,
+        move_uci: &str,
+        reason: &str,
+        purpose: SearchPurpose,
+    ) {
+        let opponent_fault = matches!(purpose, SearchPurpose::Opponent { .. });
+        if opponent_fault {
+            self.opponent_pending = None;
+        } else if matches!(purpose, SearchPurpose::Analysis) {
+            self.analysis_pending = None;
+        }
+        if self.analysis_pending.is_none() && self.opponent_pending.is_none() {
+            self.thinking_started = None;
+        }
+        let who = engine_name_of(engine_id);
+        let mv = if move_uci.is_empty() {
+            "-".to_string()
+        } else {
+            move_uci.to_string()
+        };
+        let msg = format!(
+            "{} — {}: {}",
+            self.tr("error.illegal_move_message", &[&who, &mv]),
+            reason,
+            self.board.to_fen()
+        );
+        log::add(&format!("engine fault {engine_id}: {reason} move='{move_uci}'"));
+        if opponent_fault {
+            self.forfeited = Some(msg.clone());
+        }
+        self.engine_status = msg.clone();
+        self.show_error(
+            self.tr("error.illegal_move", &[]),
+            msg,
+            self.tr("error.illegal_hint", &[]),
+            if opponent_fault {
+                SlintErrorAction::ResetPosition
+            } else {
+                SlintErrorAction::Dismiss
+            },
+        );
+    }
+
     fn on_search_done(&mut self, id: u64, kind: JobKind, data: Option<DoneData>) {
         let slot_taken = match kind {
             JobKind::Opponent => {
@@ -2631,32 +2667,6 @@ impl UiState {
         let Some(data) = data else {
             return;
         };
-        if let Err((bad_uci, why)) = validate_ranked(&self.board, &data.ranked) {
-            let engine_id = match kind {
-                JobKind::Opponent => self.settings.opponent_engine.clone(),
-                JobKind::Analysis { .. } => self.settings.analysis_engine.clone(),
-            };
-            log::add(&format!("engine fault {engine_id}: {why} move='{bad_uci}'"));
-            let msg = self.tr(
-                "error.illegal_move_message",
-                &[&engine_name_of(&engine_id), &bad_uci],
-            );
-            if kind == JobKind::Opponent {
-                self.forfeited = Some(msg.clone());
-            }
-            self.engine_status = msg.clone();
-            self.show_error(
-                self.tr("error.illegal_move", &[]),
-                msg,
-                self.tr("error.illegal_hint", &[]),
-                if kind == JobKind::Opponent {
-                    SlintErrorAction::ResetPosition
-                } else {
-                    SlintErrorAction::Dismiss
-                },
-            );
-            return;
-        }
         self.search_depth = data.depth;
         self.thinking_nodes = data.nodes;
         match kind {
@@ -2676,6 +2686,15 @@ impl UiState {
                 ));
                 self.finish_coach_from_candidates(&after_cands);
                 if self.mode == Mode::VsEngine {
+                    // Remember the just-played move for the dashed
+                    // arrow: fast searches may never be sampled
+                    // while running (owner report, third round).
+                    self.opp_last_arrow = self
+                        .board
+                        .legal_moves()
+                        .into_iter()
+                        .find(|m| m.uci == data.chosen)
+                        .map(|m| (m.from, m.to));
                     self.apply_engine_uci(&data.chosen.clone());
                 }
                 if !self.is_game_over() && self.settings.analysis_on && self.mode == Mode::VsEngine {
@@ -2709,12 +2728,12 @@ impl UiState {
     fn setup_feedback(&mut self, console_arg: bool, port_override: Option<String>) {
         let console_enabled = console_arg
             || std::env::var("SIMPLECHESS_CONSOLE").map(|v| v == "1").unwrap_or(false);
-        let port_spec = resolve_port_spec(port_override);
+        let port_spec = crate::feedback::resolve_port_spec(port_override);
         if console_enabled || port_spec.is_some() {
             let (tx, rx) = mpsc::channel::<crate::feedback::ConsoleMsg>();
             self.console_rx = Some(Arc::new(Mutex::new(rx)));
             if console_enabled {
-                spawn_stdin_console(tx.clone());
+                crate::feedback::spawn_stdin_console(tx.clone());
                 println!("SimpleChess console ready. Type 'help'.");
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
@@ -2744,110 +2763,6 @@ impl UiState {
             }
         }
     }
-}
-
-fn resolve_port_spec(override_arg: Option<String>) -> Option<String> {
-    if let Some(v) = override_arg {
-        return if v == "off" { None } else { Some(v) };
-    }
-    if let Ok(v) = std::env::var("SIMPLECHESS_BIND") {
-        return if v == "off" { None } else { Some(v) };
-    }
-    if let Ok(v) = std::env::var("SIMPLECHESS_PORT") {
-        if v == "off" {
-            return None;
-        }
-        return if v.contains(':') {
-            Some(v)
-        } else {
-            Some(format!("0.0.0.0:{v}"))
-        };
-    }
-    Some("127.0.0.1:8765".to_string())
-}
-
-fn spawn_stdin_console(tx: mpsc::Sender<crate::feedback::ConsoleMsg>) {
-    std::thread::spawn(move || {
-        use std::io::BufRead;
-        let stdin = std::io::stdin();
-        for line in stdin.lock().lines() {
-            match line {
-                Ok(l) => {
-                    if tx.send(crate::feedback::ConsoleMsg::Line(l)).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    });
-}
-
-fn snapshot_path() -> Option<PathBuf> {
-    match std::env::var("SIMPLECHESS_STATE_FILE") {
-        Ok(v) if v == "off" => None,
-        Ok(p) => Some(PathBuf::from(p)),
-        Err(_) => Settings::data_dir().map(|d| d.join("state.json")),
-    }
-}
-
-fn blocking_search(
-    fen: String,
-    engine_id: EngineId,
-    purpose: SearchPurpose,
-    multipv: u32,
-    depth: u32,
-    time_ms: u64,
-    seed: u64,
-    cancel: Arc<AtomicBool>,
-    progress: Arc<Mutex<ProgressSnap>>,
-) -> Option<DoneData> {
-    let mut eng = engines::create_engine(engine_id)?;
-    let board = AppBoard::from_fen(&fen).ok()?;
-    let req = SearchRequest {
-        engine_id,
-        fen,
-        request_id: 1,
-        purpose,
-        multipv,
-        max_depth: depth,
-        time_ms,
-        seed,
-    };
-    let progress_cb = move |d: u32, c: &[Candidate], n: u64| {
-        if let Ok(mut g) = progress.lock() {
-            *g = ProgressSnap {
-                depth: d,
-                nodes: n,
-                top: c.iter().take(3).cloned().collect(),
-            };
-        }
-    };
-    let mut ctx = SearchContext::with_progress(
-        Instant::now() + Duration::from_millis(time_ms.max(1)),
-        &cancel,
-        &progress_cb,
-    );
-    let out: SearchOutput = eng.search(&board, &req, &mut ctx)?;
-    let chosen = if out.ranked.is_empty() {
-        String::new()
-    } else {
-        let idx = choose_candidate(&out.ranked, &purpose, seed);
-        out.ranked.get(idx).map(|c| c.move_uci.clone()).unwrap_or_default()
-    };
-    let top: Vec<Candidate> = out
-        .ranked
-        .iter()
-        .take(multipv.max(1) as usize)
-        .cloned()
-        .collect();
-    Some(DoneData {
-        ranked: out.ranked,
-        top,
-        depth: out.depth,
-        nodes: out.nodes,
-        chosen,
-    })
 }
 
 fn blend(base: slint::Color, over: slint::Color) -> slint::Color {
@@ -2911,16 +2826,31 @@ fn score_commands(
     out
 }
 
-/// SVG path for the per-ply eval trace (White perspective, clamped
-/// to ±1500 cp by the caller), zero line at vertical centre.
-/// Eval-chart axis scale (egui parity): trace max rounded up to
-/// the next 100, at least 100, capped at 1500. Shared by the line
-/// geometry and the +/0/- labels so they always agree.
-fn eval_chart_max(trace: &[i32]) -> i32 {
-    ((trace.iter().map(|v| v.abs()).max().unwrap_or(100).max(100) + 99) / 100 * 100).min(1500)
+/// Material balance (White perspective, cp) of a board: the red
+/// series on the eval chart. Stored unclamped (the legend shows
+/// the true value); the chart geometry clamps to the axis scale.
+fn board_material_cp(board: &AppBoard) -> i32 {
+    analysis::material_info(board).diff_cp
 }
 
-fn eval_commands(trace: &[i32], width: f32, height: f32) -> String {
+/// SVG path for the per-ply eval trace (White perspective, clamped
+/// to ±1500 cp by the caller), zero line at vertical centre.
+/// Eval-chart axis scale (egui parity): combined evaluation +
+/// material max rounded up to the next 100, at least 100, capped
+/// at 1500. Shared by both line geometries and the +/0/- labels
+/// so they always agree.
+fn eval_chart_max(eval: &[i32], material: &[i32]) -> i32 {
+    let peak = eval
+        .iter()
+        .chain(material.iter())
+        .map(|v| v.abs())
+        .max()
+        .unwrap_or(100)
+        .max(100);
+    ((peak + 99) / 100 * 100).min(1500)
+}
+
+fn eval_commands(trace: &[i32], width: f32, height: f32, max_abs: i32) -> String {
     if trace.is_empty() {
         return String::new();
     }
@@ -2936,10 +2866,78 @@ fn eval_commands(trace: &[i32], width: f32, height: f32) -> String {
         } else {
             40.0 + (i as f32 / (n - 1.0)) * (width - 46.0)
         };
-        let y = mid - (*v as f32 / eval_chart_max(trace) as f32) * (mid - pad);
+        let vv = (*v).clamp(-max_abs, max_abs);
+        let y = mid - (vv as f32 / max_abs.max(1) as f32) * (mid - pad);
         out.push_str(&format!(" L {x:.1} {y:.1}"));
     }
     out
+}
+
+/// 0-based trace indices for the horizontal-axis ticks: first and
+/// last always, interior at a nice step (1/2/5/10/20/…) keeping
+/// at most ~9 labels. Tick labels are 1-based point numbers.
+fn eval_x_ticks(n: usize) -> Vec<usize> {
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![0];
+    }
+    let span = n - 1;
+    let step = [1usize, 2, 5, 10, 20, 25, 50, 100, 200, 500]
+        .into_iter()
+        .find(|s| span / s <= 8)
+        .unwrap_or(500);
+    let mut ticks: Vec<usize> = (0..=span).step_by(step).collect();
+    if ticks.last() != Some(&span) {
+        ticks.push(span);
+    }
+    ticks
+}
+
+/// Horizontal position of trace point `idx` as a fraction of the
+/// chart width (the `eval_commands` viewbox geometry at 328px:
+/// plot from x=40 to x=width-6), for tick labels/gridlines.
+fn eval_x_frac(idx: usize, n: usize) -> f32 {
+    if n <= 1 {
+        return 40.0 / 328.0;
+    }
+    (40.0 + idx as f32 / (n - 1) as f32 * (328.0 - 46.0)) / 328.0
+}
+
+/// SVG line + head commands for a board arrow (egui geometry:
+/// 64px cells on the 512px board, tail/tip inset 0.18 cell,
+/// head 0.22 x 0.13 cell), shared by the green and yellow arrows.
+fn arrow_commands(from: AppSquare, to: AppSquare, flipped: bool) -> (String, String) {
+    let center = |sq: AppSquare| {
+        let col = if flipped { 7 - sq.file() } else { sq.file() };
+        let row = if flipped { sq.rank() } else { 7 - sq.rank() };
+        ((col as f32 + 0.5) * 64.0, (row as f32 + 0.5) * 64.0)
+    };
+    let (ax, ay) = center(from);
+    let (bx, by) = center(to);
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let (ux, uy) = (dx / len, dy / len);
+    let tip = (bx - ux * 64.0 * 0.18, by - uy * 64.0 * 0.18);
+    let tail = (ax + ux * 64.0 * 0.18, ay + uy * 64.0 * 0.18);
+    let perp = (-uy, ux);
+    let h1 = (
+        tip.0 - ux * 64.0 * 0.22 + perp.0 * 64.0 * 0.13,
+        tip.1 - uy * 64.0 * 0.22 + perp.1 * 64.0 * 0.13,
+    );
+    let h2 = (
+        tip.0 - ux * 64.0 * 0.22 - perp.0 * 64.0 * 0.13,
+        tip.1 - uy * 64.0 * 0.22 - perp.1 * 64.0 * 0.13,
+    );
+    (
+        format!("M {:.1} {:.1} L {:.1} {:.1}", tail.0, tail.1, tip.0, tip.1),
+        format!(
+            "M {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} Z",
+            tip.0, tip.1, h1.0, h1.1, h2.0, h2.1
+        ),
+    )
 }
 
 /// Board coordinate label for a displayed square: the rank
@@ -2989,6 +2987,21 @@ fn pv_san_line(root: &AppBoard, pv: &[String]) -> String {
 }
 
 fn refresh(ui: &AppWindow, state: &UiState) {
+    // Board scales with the resizable board row (owner request
+    // 2026-12-16): recomputed from the live client area on every
+    // refresh, so resizing the window resizes the board row and
+    // not the fixed-height bottom charts bar.
+    let (client_w, client_h) = {
+        let win = ui.window();
+        let scale = win.scale_factor().max(0.25) as f32;
+        let size = win.size();
+        (size.width as f32 / scale, size.height as f32 / scale)
+    };
+    ui.set_board_size(board_size_for(
+        client_w,
+        client_h,
+        state.pending_promotion.is_some(),
+    ));
     // Squares in display order (row 0 = top of the window).
     let disp_board = state.display_board();
     let mut squares = Vec::with_capacity(64);
@@ -3083,12 +3096,11 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_bottom_spinner(state.cpu_thinking(labels[1].0));
     ui.set_spinner_step(state.spinner_step());
 
-    let share = state.eval_white_share().clamp(0.01, 0.99);
-    let white_px = (share * 512.0) as f32;
-    // Segment heights are color shares; the .slint layout swaps
-    // their order when flipped so white stays on White's side.
-    ui.set_eval_white_h(white_px);
-    ui.set_eval_black_h(512.0 - white_px);
+    // Segment heights are color shares of the (scalable) board
+    // height; the .slint layout swaps their order when flipped so
+    // white stays on White's side.
+    let share = state.eval_white_share().clamp(0.01, 0.99) as f32;
+    ui.set_eval_white_share(share);
 
     ui.set_mode(mode_index(state.mode));
     ui.set_level(state.settings.level as i32);
@@ -3120,7 +3132,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     // values in human modes).
     let show_charts = state.mode == Mode::EngineMatch && state.match_total > 0;
     let eval_trace = state.current_eval_trace();
-    ui.set_show_eval_chart(!eval_trace.is_empty());
+    // The evaluation chart itself is always rendered (owner
+    // request 2026-12-14): empty traces draw just the axes frame
+    // (commands are empty strings, max_abs falls back to 100).
     if show_charts {
         ui.set_score_chart_label(state.tr("app.score_chart", &[]).into());
         let (a_cmd, b_cmd) = state.score_chart_commands();
@@ -3132,7 +3146,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                 format!(
                     "{} {}",
                     engine_name_of(series.engine_a),
-                    fmt_half(fin(&series.points_a))
+                    crate::app::fmt_half(fin(&series.points_a))
                 )
                 .into(),
             );
@@ -3140,7 +3154,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                 format!(
                     "{} {}",
                     engine_name_of(series.engine_b),
-                    fmt_half(fin(&series.points_b))
+                    crate::app::fmt_half(fin(&series.points_b))
                 )
                 .into(),
             );
@@ -3167,7 +3181,24 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         .into(),
     );
     ui.set_eval_chart_commands(state.eval_chart_commands().into());
-    let max_abs = eval_chart_max(eval_trace);
+    ui.set_eval_chart_material_commands(state.material_chart_commands().into());
+    ui.set_eval_chart_material_legend(
+        match state.current_material_trace().last() {
+            Some(cp) => format!("{} {:+.1}", state.tr("app.material", &[]), *cp as f64 / 100.0),
+            None => String::new(),
+        }
+        .into(),
+    );
+    ui.set_eval_chart_x_labels(slint::ModelRc::new(slint::VecModel::from(
+        eval_x_ticks(eval_trace.len())
+            .into_iter()
+            .map(|i| EvalXTick {
+                text: (i + 1).to_string().into(),
+                frac: eval_x_frac(i, eval_trace.len()),
+            })
+            .collect::<Vec<_>>(),
+    )));
+    let max_abs = eval_chart_max(eval_trace, state.current_material_trace());
     ui.set_eval_chart_top_label(format!("+{max_abs}").into());
     ui.set_eval_chart_bottom_label(format!("-{max_abs}").into());
     // Promotion picker options, rebuilt only when the pending
@@ -3253,52 +3284,22 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         });
     ui.set_show_score(score_text.is_some());
     ui.set_score_text(score_text.unwrap_or_default().into());
-    // Green board arrow (Hint or last match move, egui geometry:
-    // 64px cells, tail/tip inset 0.18 cell, head 0.22 x 0.13 cell).
+    // Board arrows (egui geometry: 64px cells, tail/tip inset
+    // 0.18 cell, head 0.22 x 0.13 cell): solid green for the Hint
+    // or last match move; dashed yellow (drawn under it in the
+    // .slint) for the thinking engine's first move.
     let (arrow_line, arrow_head) = match state.arrow_move() {
-        Some((from, to)) => {
-            let center = |sq: AppSquare| {
-                let col = if state.settings.flipped {
-                    7 - sq.file()
-                } else {
-                    sq.file()
-                };
-                let row = if state.settings.flipped {
-                    sq.rank()
-                } else {
-                    7 - sq.rank()
-                };
-                ((col as f32 + 0.5) * 64.0, (row as f32 + 0.5) * 64.0)
-            };
-            let (ax, ay) = center(from);
-            let (bx, by) = center(to);
-            let dx = bx - ax;
-            let dy = by - ay;
-            let len = (dx * dx + dy * dy).sqrt().max(1.0);
-            let (ux, uy) = (dx / len, dy / len);
-            let tip = (bx - ux * 64.0 * 0.18, by - uy * 64.0 * 0.18);
-            let tail = (ax + ux * 64.0 * 0.18, ay + uy * 64.0 * 0.18);
-            let perp = (-uy, ux);
-            let h1 = (
-                tip.0 - ux * 64.0 * 0.22 + perp.0 * 64.0 * 0.13,
-                tip.1 - uy * 64.0 * 0.22 + perp.1 * 64.0 * 0.13,
-            );
-            let h2 = (
-                tip.0 - ux * 64.0 * 0.22 - perp.0 * 64.0 * 0.13,
-                tip.1 - uy * 64.0 * 0.22 - perp.1 * 64.0 * 0.13,
-            );
-            (
-                format!("M {:.1} {:.1} L {:.1} {:.1}", tail.0, tail.1, tip.0, tip.1),
-                format!(
-                    "M {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} Z",
-                    tip.0, tip.1, h1.0, h1.1, h2.0, h2.1
-                ),
-            )
-        }
+        Some((from, to)) => arrow_commands(from, to, state.settings.flipped),
         None => (String::new(), String::new()),
     };
     ui.set_board_arrow(arrow_line.into());
     ui.set_board_arrow_head(arrow_head.into());
+    let (think_line, think_head) = match state.thinking_arrow_move() {
+        Some((from, to)) => arrow_commands(from, to, state.settings.flipped),
+        None => (String::new(), String::new()),
+    };
+    ui.set_thinking_arrow(think_line.into());
+    ui.set_thinking_arrow_head(think_head.into());
     ui.set_opening_text(
         analysis::opening_key(&state.history)
             .map(|key| state.tr(key, &[]))
@@ -3457,7 +3458,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         match_mod::standings(&state.match_records)
             .iter()
             .map(|s| {
-                let pts = fmt_half(s.points_x2 as f64 / 2.0);
+                let pts = crate::app::fmt_half(s.points_x2 as f64 / 2.0);
                 format!(
                     "{}: {pts} ({}W {}D {}L)",
                     engine_name_of(s.engine_id),
@@ -3679,9 +3680,13 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
 
 fn refresh_opp_budget_values(ui: &AppWindow, state: &UiState) {
     let opts: Vec<slint::SharedString> = if state.opp_budget_time {
+        // Seconds via the shared budget formatter (owner
+        // request): "0.5s", "2s", "16s".
         MATCH_TIME_PRESETS_MS
             .iter()
-            .map(|v| slint::SharedString::from(format!("{v} ms")))
+            .map(|v| {
+                slint::SharedString::from(match_mod::format_time_budget(*v))
+            })
             .collect()
     } else {
         MATCH_DEPTH_PRESETS
@@ -3692,28 +3697,104 @@ fn refresh_opp_budget_values(ui: &AppWindow, state: &UiState) {
     ui.set_opp_budget_value_options(slint::ModelRc::new(slint::VecModel::from(opts)));
 }
 
+impl crate::app::ConsoleHost for UiState {
+    fn console_snapshot_json(&self) -> String {
+        self.snapshot_json()
+    }
+    fn console_board(&self) -> &crate::board::Board {
+        &self.board
+    }
+    fn console_history(&self) -> &[String] {
+        &self.history
+    }
+    fn console_candidates(&self) -> &[Candidate] {
+        &self.candidates
+    }
+    fn console_pending(&self) -> (bool, bool) {
+        (
+            self.opponent_pending.is_some(),
+            self.analysis_pending.is_some(),
+        )
+    }
+    fn console_tr(&self, key: &str, args: &[&str]) -> String {
+        self.tr(key, args)
+    }
+    fn console_settings(&self) -> &Settings {
+        &self.settings
+    }
+    fn console_settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
+    }
+    fn console_save_settings(&mut self) {
+        self.save_settings()
+    }
+    fn console_new_game_as(&mut self, color: &str) {
+        self.new_game_as(color)
+    }
+    fn console_new_game(&mut self) {
+        self.new_game()
+    }
+    fn console_undo(&mut self) {
+        self.undo()
+    }
+    fn console_request_hint(&mut self) {
+        if self.can_hint() {
+            self.start_analysis(true);
+        }
+    }
+    fn console_hint_move(&self) -> Option<String> {
+        self.hint_move.clone()
+    }
+    fn console_set_mode(&mut self, mode: Mode) {
+        self.set_mode(mode)
+    }
+    fn console_load(&mut self, fen: &str) {
+        self.fen_input = fen.to_string();
+        self.load_fen(fen)
+    }
+    fn console_engine_status(&self) -> &str {
+        &self.engine_status
+    }
+    fn console_start_match(&mut self) {
+        self.start_match()
+    }
+    fn console_stop_match(&mut self) {
+        log::add("match stopped by user");
+        self.stop_match_internal()
+    }
+    fn console_match_running(&self) -> bool {
+        self.match_running
+    }
+    fn console_match_games(&self) -> u32 {
+        self.match_games
+    }
+}
+
 fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
     let Some(ui) = ui_weak.upgrade() else {
         return;
     };
     let mut st = state.borrow_mut();
-    // Drain worker events.
+    // Drain engine-thread events.
     let mut events = Vec::new();
     loop {
-        match st.event_rx.try_recv() {
+        match st.engine_rx.try_recv() {
             Ok(ev) => events.push(ev),
             Err(_) => break,
         }
     }
     for ev in events {
-        match ev {
-            UiEvent::SearchDone { id, kind, data, .. } => st.on_search_done(id, kind, data),
-            UiEvent::Match(ev) => st.on_match_event(ev),
-        }
+        st.on_engine_event(ev);
     }
     // Drain feedback console commands.
     if let Some(rx) = st.console_rx.clone() {
+        // Cap commands handled per poll tick (see egui poll_console).
+        let mut handled = 0usize;
         loop {
+            if handled >= 16 {
+                break;
+            }
+            handled += 1;
             let msg = {
                 let lock = rx.lock().unwrap();
                 lock.try_recv()
@@ -3755,6 +3836,16 @@ fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
             }
             st.thinking_nodes = n;
         }
+    }
+    // The pending opponent search likewise publishes each depth:
+    // keep its top for the yellow thinking arrow (displayed
+    // evaluation still follows the designated eval engine only).
+    let opp_top = st.opponent_pending.as_ref().and_then(|p| {
+        let g = p.progress.lock().ok()?;
+        (g.depth > 0 && !g.top.is_empty()).then(|| g.top.clone())
+    });
+    if let Some(top) = opp_top {
+        st.opp_live_top = top;
     }
     // Continuous analysis publishes each completed depth live:
     // surface its candidates (score line, PV, chart) immediately
@@ -3825,9 +3916,9 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
 
     let ui_weak = ui.as_weak();
     let st_press = state.clone();
-    ui.on_square_pressed_at(move |x, y| {
+    ui.on_square_pressed_at(move |x, y, size| {
         if let Some(ui) = ui_weak.upgrade() {
-            if let Some(idx) = square_idx_at(x, y) {
+            if let Some(idx) = square_idx_at(x, y, size) {
                 st_press.borrow_mut().press_square(idx);
             }
             refresh(&ui, &st_press.borrow());
@@ -3835,9 +3926,9 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     });
     let ui_weak = ui.as_weak();
     let st_rel = state.clone();
-    ui.on_square_released_at(move |x, y| {
+    ui.on_square_released_at(move |x, y, size| {
         if let Some(ui) = ui_weak.upgrade() {
-            if let Some(idx) = square_idx_at(x, y) {
+            if let Some(idx) = square_idx_at(x, y, size) {
                 st_rel.borrow_mut().release_square(idx);
             }
             refresh(&ui, &st_rel.borrow());
@@ -4325,7 +4416,11 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let timer = slint::Timer::default();
     let ui_weak_poll = ui.as_weak();
     let st_poll = state.clone();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+    // 10 ms poll (was 50 ms): fast searches (Depth-2 opening
+    // thinks, castling decisions) start and finish inside a
+    // 50 ms tick, so the yellow thinking arrow was never
+    // sampled — owner report 2026-12-14, second round.
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(10), move || {
         poll(&ui_weak_poll, &st_poll);
     });
 
@@ -4368,21 +4463,278 @@ mod tests {
         let s = score_commands(&[1.0, 1.5], 4, 2.0, 328.0, 104.0);
         assert!(s.starts_with("M "), "origin move: {s}");
         assert_eq!(s.matches(" L ").count(), 2, "one point per game: {s}");
-        assert!(eval_commands(&[100], 328.0, 84.0).starts_with("M 40.0 42.0"));
-        let e = eval_commands(&[0, 1500, -1500], 328.0, 84.0);
+        assert!(eval_commands(&[100], 328.0, 84.0, 100).starts_with("M 40.0 42.0"));
+        let e = eval_commands(&[0, 1500, -1500], 328.0, 84.0, 1500);
         assert_eq!(e.matches(" L ").count(), 3, "origin plus trace points: {e}");
         // Zero value sits at vertical centre (84/2 = 42).
         assert!(e.contains(" 42.0"), "zero at centre: {e}");
+        // Shared scale: the material peak drives the axis max, and
+        // the material path uses the same geometry as the eval path.
+        assert_eq!(eval_chart_max(&[100], &[900]), 900);
+        assert_eq!(eval_chart_max(&[], &[]), 100);
+        assert_eq!(eval_chart_max(&[150], &[]), 200);
+        let mat = eval_commands(&[0, -100], 328.0, 84.0, 900);
+        assert_eq!(mat.matches(" L ").count(), 2, "origin plus material points: {mat}");
+        // Values beyond the axis scale saturate at the edge (the
+        // stored material trace stays unclamped for the legend).
+        assert_eq!(
+            eval_commands(&[3000], 328.0, 84.0, 1500),
+            eval_commands(&[1500], 328.0, 84.0, 1500)
+        );
+    }
+
+    #[test]
+    fn eval_chart_frame_exists_before_first_evaluation() {
+        // Always-visible chart (owner request): with no recorded
+        // evaluation yet both paths are empty and the axis scale
+        // falls back to the ±100 default — the frame still draws.
+        let st = UiState::new();
+        assert!(st.current_eval_trace().is_empty());
+        assert_eq!(st.eval_chart_commands(), "");
+        assert_eq!(st.material_chart_commands(), "");
+        assert_eq!(
+            eval_chart_max(st.current_eval_trace(), st.current_material_trace()),
+            100
+        );
+        assert_eq!(eval_commands(&[], 328.0, 110.0, 100), "");
+        assert!(eval_x_ticks(0).is_empty());
+    }
+
+    #[test]
+    fn eval_x_ticks_are_nice_and_bounded() {
+        assert_eq!(eval_x_ticks(0), Vec::<usize>::new());
+        assert_eq!(eval_x_ticks(1), vec![0]);
+        assert_eq!(eval_x_ticks(2), vec![0, 1]);
+        assert_eq!(eval_x_ticks(9), (0..=8).collect::<Vec<_>>());
+        assert_eq!(eval_x_ticks(10), vec![0, 2, 4, 6, 8, 9]);
+        assert_eq!(eval_x_ticks(100), vec![0, 20, 40, 60, 80, 99]);
+        for n in [3usize, 17, 42, 200, 999] {
+            let t = eval_x_ticks(n);
+            assert!(t.len() <= 10, "n={n} -> {} ticks", t.len());
+            assert_eq!(t.first(), Some(&0), "n={n} first tick");
+            assert_eq!(t.last(), Some(&(n - 1)), "n={n} last tick");
+        }
+        // Fractions map the first/last points to the plot edges.
+        assert!((eval_x_frac(0, 3) - 40.0 / 328.0).abs() < 1e-6);
+        assert!((eval_x_frac(2, 3) - 322.0 / 328.0).abs() < 1e-6);
+        assert!((eval_x_frac(0, 1) - 40.0 / 328.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn human_material_trace_tracks_eval_plies() {
+        let mut st = UiState::new();
+        st.mode = Mode::VsEngine;
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.board = AppBoard::startpos();
+        // Play 1.e4 e5 2.d4 exd4 without recording, then record once:
+        // padded plies must carry the replayed material, not zeros.
+        for uci in ["e2e4", "e7e5", "d2d4", "e5d4"] {
+            let m = st
+                .board
+                .legal_moves()
+                .into_iter()
+                .find(|m| m.uci == uci)
+                .expect("legal test move");
+            assert!(st.play_recorded(m, true), "played {uci}");
+        }
+        st.record_human_eval(Score::Cp(-80));
+        assert_eq!(
+            st.human_material,
+            vec![0, 0, 0, 0, -100],
+            "exd4 drops White a pawn from ply 4 on"
+        );
+        assert_eq!(st.human_material.len(), st.human_eval.len(), "parallel traces");
+        // Re-recording the same ply replaces, never duplicates.
+        st.record_human_eval(Score::Cp(-90));
+        assert_eq!(st.human_material, vec![0, 0, 0, 0, -100]);
+        assert_eq!(st.human_eval.len(), 5);
+    }
+
+    #[test]
+    fn thinking_arrow_follows_pending_search() {
+        let cand = |uci: &str| Candidate {
+            rank: 1,
+            score: Score::Cp(30),
+            depth: 2,
+            move_uci: uci.to_string(),
+            pv: vec![uci.to_string()],
+        };
+        let pending = |engine: EngineId| {
+            Some(PendingSearch {
+                id: 1,
+                engine_id: engine,
+                hint: false,
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress: Arc::new(Mutex::new(ProgressSnap {
+                    depth: 1,
+                    nodes: 0,
+                    top: Vec::new(),
+                })),
+            })
+        };
+        let mut st = UiState::new();
+        st.mode = Mode::VsEngine;
+        st.settings.show_hints = true;
+        st.board = AppBoard::startpos();
+        assert_eq!(st.thinking_arrow_move(), None, "idle: no search, no arrow");
+        // Opponent thinking: its live progress top drives the arrow.
+        st.opponent_pending = pending("ember");
+        st.opp_live_top = vec![cand("e2e4")];
+        assert_eq!(
+            st.thinking_arrow_move(),
+            Some((AppSquare::from_uci("e2").unwrap(), AppSquare::from_uci("e4").unwrap()))
+        );
+        st.opp_live_top = vec![cand("e2e5")];
+        assert_eq!(st.thinking_arrow_move(), None, "illegal candidate never drawn");
+        // Analysis thinking (opponent done): the analysis best shows.
+        st.opponent_pending = None;
+        st.analysis_pending = pending("ember");
+        st.candidates = vec![cand("d2d4")];
+        assert_eq!(
+            st.thinking_arrow_move(),
+            Some((AppSquare::from_uci("d2").unwrap(), AppSquare::from_uci("d4").unwrap()))
+        );
+        // Search finished (pending cleared — mate early-exit or a
+        // fast castling decision): the latest ranking of this
+        // position still drives the arrow (owner repro).
+        st.analysis_pending = None;
+        assert_eq!(
+            st.thinking_arrow_move(),
+            Some((AppSquare::from_uci("d2").unwrap(), AppSquare::from_uci("d4").unwrap())),
+            "finished search still shows its best move"
+        );
+        st.board = AppBoard::from_fen(
+            "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+        )
+        .unwrap();
+        st.candidates = vec![cand("e1g1")];
+        assert_eq!(
+            st.thinking_arrow_move(),
+            Some((AppSquare::from_uci("e1").unwrap(), AppSquare::from_uci("g1").unwrap())),
+            "castling best move gets the arrow"
+        );
+        st.board = AppBoard::startpos();
+        st.candidates = vec![cand("d2d4")];
+        // Browsing history and the Visual hints toggle both hide it.
+        st.view_ply = Some(0);
+        assert_eq!(st.thinking_arrow_move(), None, "hidden while browsing history");
+        st.view_ply = None;
+        st.settings.show_hints = false;
+        assert_eq!(st.thinking_arrow_move(), None, "hidden with visual hints off");
+        st.settings.show_hints = true;
+        // Just-played opponent move persists while no current
+        // ranking exists (fast think never sampled); a current
+        // legal ranking supersedes it.
+        st.board = AppBoard::from_fen(
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        )
+        .unwrap();
+        st.candidates = vec![cand("e7e5")];
+        st.opp_last_arrow = Some((
+            AppSquare::from_uci("e7").unwrap(),
+            AppSquare::from_uci("e5").unwrap(),
+        ));
+        assert_eq!(
+            st.thinking_arrow_move(),
+            Some((AppSquare::from_uci("e7").unwrap(), AppSquare::from_uci("e5").unwrap())),
+            "just-played opponent move stays dashed"
+        );
+        st.candidates = vec![cand("d2d4")];
+        assert_eq!(
+            st.thinking_arrow_move(),
+            Some((AppSquare::from_uci("d2").unwrap(), AppSquare::from_uci("d4").unwrap())),
+            "current ranking supersedes the just-played arrow"
+        );
+        // Matches: latest progress ranking while the runner thinks.
+        st.mode = Mode::EngineMatch;
+        st.match_running = true;
+        st.thinking_started = Some(Instant::now());
+        st.match_candidates = vec![cand("g1f3")];
+        assert_eq!(
+            st.thinking_arrow_move(),
+            Some((AppSquare::from_uci("g1").unwrap(), AppSquare::from_uci("f3").unwrap()))
+        );
+        st.thinking_started = None;
+        assert_eq!(st.thinking_arrow_move(), None, "no match search in flight");
+        st.match_running = false;
+    }
+
+    #[test]
+    fn match_material_trace_tracks_searched_moves_only() {
+        let mut st = UiState::new();
+        st.mode = Mode::EngineMatch;
+        st.match_counter = 3;
+        st.board = AppBoard::startpos();
+        let mv = |uci: &str, score: Score, book: bool| MatchEventMsg::MovePlayed {
+            match_id: 3,
+            game_index: 0,
+            ply: 0,
+            uci: uci.to_string(),
+            engine_id: "ember",
+            nodes: 0,
+            score,
+            book,
+        };
+        let ev = |score: Score| MatchEventMsg::MoveEvaluated {
+            match_id: 3,
+            game_index: 0,
+            ply: 0,
+            score,
+        };
+        st.on_match_event(mv("e2e4", Score::Cp(0), true));
+        assert!(st.eval_trace.is_empty() && st.material_trace.is_empty(), "book ply untraced");
+        // Moves land first (board + provisional score); the trace
+        // points follow on the evaluated updates.
+        st.on_match_event(mv("e7e5", Score::Cp(10), false));
+        assert!(st.eval_trace.is_empty(), "no trace point before evaluation");
+        st.on_match_event(ev(Score::Cp(10)));
+        st.on_match_event(mv("d2d4", Score::Cp(20), false));
+        st.on_match_event(ev(Score::Cp(20)));
+        st.on_match_event(mv("e5d4", Score::Cp(-80), false));
+        st.on_match_event(ev(Score::Cp(-80)));
+        assert_eq!(st.eval_trace, vec![10, 20, -80]);
+        assert_eq!(st.material_trace, vec![0, 0, -100], "red line tracks the capture");
     }
 
     #[test]
     fn square_idx_at_bounds() {
-        assert_eq!(square_idx_at(0.0, 0.0), Some(0));
-        assert_eq!(square_idx_at(63.9, 63.9), Some(0));
-        assert_eq!(square_idx_at(64.0, 0.0), Some(1));
-        assert_eq!(square_idx_at(511.0, 511.0), Some(63));
-        assert_eq!(square_idx_at(512.0, 0.0), None);
-        assert_eq!(square_idx_at(-1.0, 5.0), None);
+        // 512px board baseline.
+        assert_eq!(square_idx_at(0.0, 0.0, 512.0), Some(0));
+        assert_eq!(square_idx_at(63.9, 63.9, 512.0), Some(0));
+        assert_eq!(square_idx_at(64.0, 0.0, 512.0), Some(1));
+        assert_eq!(square_idx_at(511.0, 511.0, 512.0), Some(63));
+        assert_eq!(square_idx_at(512.0, 0.0, 512.0), None);
+        assert_eq!(square_idx_at(-1.0, 5.0, 512.0), None);
+        // Scaled board (owner request 2026-12-16): the click mapping
+        // follows the TouchArea size, e.g. an 824px board.
+        assert_eq!(square_idx_at(0.0, 0.0, 824.0), Some(0));
+        assert_eq!(square_idx_at(102.9, 0.0, 824.0), Some(0), "first cell is 103px");
+        assert_eq!(square_idx_at(103.0, 0.0, 824.0), Some(1));
+        assert_eq!(square_idx_at(206.0, 0.0, 824.0), Some(2));
+        assert_eq!(square_idx_at(823.9, 823.9, 824.0), Some(63));
+        assert_eq!(square_idx_at(824.0, 0.0, 824.0), None);
+        assert_eq!(square_idx_at(5.0, 5.0, 0.0), None, "empty board never maps");
+    }
+
+    #[test]
+    fn board_size_tracks_window_and_fixed_charts() {
+        // Default 1240x820 client: height-limited 498px board.
+        assert_eq!(board_size_for(1240.0, 820.0, false), 498.0);
+        // +100px of window height all goes to the board row (the
+        // charts bar is fixed), never to the bottom charts.
+        assert_eq!(board_size_for(1240.0, 920.0, false), 598.0);
+        // Tall owner window 1240x1238: height allows 916 but the
+        // 320px panel minimum (width budget 824) caps it.
+        assert_eq!(board_size_for(1240.0, 1238.0, false), 824.0);
+        // Width-capped: the promotion row reservation does not
+        // shrink it further.
+        assert_eq!(board_size_for(1240.0, 1238.0, true), 824.0);
+        // Height-capped: the promotion picker reserves its 60px.
+        assert_eq!(board_size_for(1400.0, 1238.0, false), 916.0);
+        assert_eq!(board_size_for(1400.0, 1238.0, true), 856.0);
+        // Minimum clamp in a tiny client area.
+        assert_eq!(board_size_for(500.0, 500.0, false), 250.0);
     }
 
     #[test]

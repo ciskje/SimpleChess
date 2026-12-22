@@ -5,8 +5,316 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.11.0.0 in development
+## Unreleased — v0.12.0.0 in development
 
+- New multi-core engine **Mistral 5 Nano** (registry id `mistral5nano`,
+  engine v0.1.0, `src/engines/multicore/mistral5nano.rs`): parallel
+  alpha-beta with quiescence and tapered positional evaluation,
+  registered in the engine registry with l10n description in all five
+  languages. Verified: suite green (273 passed, release, 0 warnings),
+  `--selfcheck` PASS (mistral5nano mate/free queen/1 ms deadline),
+  `--diag` depth 3 startpos 7921 nodes 5 ms best b1c3 +0.98 /
+  kiwipete 313724 nodes 393 ms best e2a6 +0.56, gate OK (2026-12-22).
+- Glimmer deadline handling fixed (owner report 2026-12-20: the
+  250 ms budget was not respected and time-budget matches hung):
+  the depth-1 fallback in both Glimmer engines redid a full
+  quiescence search under a far-future deadline, and `AbortCheck`
+  was not sticky after firing, so searches ran far past their
+  budget. The fallback is now a bounded static-evaluation ranking,
+  depth-0 quiescence honours the deadline, and the abort flag is
+  sticky; engines bumped to 0.1.2. Sub-second time budgets now
+  render as fractional seconds (`250` → `0.25s`).
+  Verified: `budget_250ms_measurement` passes in 0.5 s (previously
+  hanging over 27 min), CLI `--match glimmersc random --time-ms
+  250` finishes in ~1 s, suite green (265 passed, release,
+  0 warnings), gate OK (2026-12-20).
+- Whole-repo audit fixes (owner request 2026-12-20): engine output
+  is now validated (`validate_ranked`) in the conformance loop and
+  `--selfcheck` (previously only the GUI/match paths, which let an
+  illegal PV reach a live match); the feedback port discards
+  overlong lines instead of splitting them into smuggled commands,
+  caps simultaneous clients, and a bare `SIMPLECHESS_PORT` number
+  now binds localhost only (full address stays the LAN opt-in); CLI
+  `--match` ranges are capped (`--games` ≤ 10000, `--depth` ≤ 64,
+  `--time-ms` ≤ 3600000) and no longer runs discarded evaluator
+  searches (`eval_engine: None`); the log file handle is reused
+  with daily rollover and 30-day pruning; `qwen4mxfp8` mobility uses
+  the allocation-free attacked-square count; shared helpers moved
+  to single copies (`feedback::resolve_port_spec` /
+  `spawn_stdin_console`, `board::ascii`, `saved_plies`,
+  `settings::write_atomic`); saved-games listing no longer fully
+  parses every file; a guard test asserts every literal `tr()` key
+  exists in the l10n table; leftover atomic-write temp files are
+  cleaned on settings load; Slint settings saves happen only once
+  window bounds settle; stale texts fixed (`--bench` line,
+  `Cargo.toml` comment, README engine table) and the dead `spikes/`
+  tree removed.
+  Verified: new intermediate tests (feedback line discard + port
+  spec, settings tmp cleanup, l10n literal-key guard, saved_plies,
+  CLI ranges, none-evaluator skip), suite green (264 passed,
+  release, 0 warnings; `budget_250ms_measurement` skipped — a
+  pre-existing test from another session spinning at 100% CPU for
+  over 27 min), `--selfcheck` paths validate ranked output, gate OK
+  (2026-12-20).
+- Shared UI helpers deduplicated (audit follow-up, 2026-12-20):
+  `games_dir`, `snapshot_path`, `list_game_files`,
+  `static_engine_id` and `fmt_half` now exist once in `src/app.rs`
+  and both UIs delegate to them; the console dispatch is unified
+  behind the `ConsoleHost` trait (`execute_console_shared`, with
+  Slint's match-running guard on the `startmatch` reply now also
+  applying to egui) and snapshot rendering is unified
+  (`SnapshotData` + `build_snapshot_json` + `state_signature_of` —
+  each UI only sources data from its own state), and Slint now
+  searches/matches on the shared engine thread
+  (`run_engine_thread` + `EngineCmd`/`EngineEvent` translation in
+  `poll`; `blocking_search` and the ad-hoc search/match threads
+  deleted, engine faults surface through the same dialog/forfeit
+  path as egui). The App/UiState structs stay per-UI (toolkit-
+  specific fields and caches).
+  Verified: suite green (264 passed, release, 0 warnings;
+  `budget_250ms_measurement` skipped as before), gate OK
+  (2026-12-20).
+- Documentation cleanup (owner request 2026-12-20): removed obsolete
+  or useless documentation — released-change history duplicated in
+  `TODO.md` pruned (it lives in this file and git; current-cycle
+  0.12.0.0 rows kept), completed blueprint material trimmed in
+  `PLAN.md` (§0 prompt, §2 dependency snapshot, §5.9 engine table,
+  §8 milestones, §10 rules, §12 Iced history; section numbering
+  kept), decided/obsolete entries dropped from `QUESTIONS.md`,
+  stale facts fixed in `README.md`/`AGENTS.md` (default UI, engine
+  lists, version line, window-bounds persistence). Normative rules
+  in `AGENTS.md` unchanged.
+  Verified: `tools/check_release.py` ALL CHECKS OK, suite green
+  (release, 0 warnings) (2026-12-20).
+- New multi-core engine **Glimmer** (registry id `glimmer`, engine
+  v0.1.0), an independent blind implementation from `ENGINE_SPEC.md`:
+  iterative-deepening negamax alpha-beta with full-window root split
+  across scoped workers (deterministic merge, ties by UCI), MVV-LVA /
+  killer / history ordering, late-move reductions, check-evasion
+  quiescence, tapered PeSTO-style evaluation (pawn structure, passed
+  pawns, bishop pair/bad bishop, rook files/7th, knight outposts, king
+  shelter, space, mobility). Registered in `engines/mod.rs` +
+  `multicore/mod.rs` with an l10n description in all five languages.
+  Verified: 10 in-module tests, suite green (245 passed, release,
+  0 warnings), `--selfcheck` PASS, gate OK, `--diag` depth 3
+  (2026-12-20): startpos 5156 nodes / 3 ms / 1.39M nps best b1c3 +0.54;
+  kiwipete 1002509 nodes / 1412 ms / 710k nps best e2a6 +0.79.
+- **Glimmer 0.1.1** fixes an illegal PV (owner report 2026-12-20:
+  match qwen4mxfp8sc vs glimmer, "illegal PV move 'd6e6' after
+  'b3f7'"): the worker PV buffer was not cleared when entering
+  negamax/quiescence, so a terminal child (stalemate after b3f7)
+  reused the previous root line's reply in its PV. Cleared at entry;
+  new regression test `stalemate_child_has_no_stale_pv`. Verified:
+  suite green (246 passed, release, 0 warnings), `--selfcheck` PASS,
+  gate OK (2026-12-20).
+- Single-core variant **Glimmer SC** (registry id `glimmersc`, engine
+  v0.1.1) derived from `glimmer` (owner request 2026-12-20): same
+  iterative-deepening negamax alpha-beta, quiescence and tapered
+  positional evaluation (including the stale-PV fix), but a sequential
+  full-window root search on the calling thread polling deadline and
+  cancel — no workers. Registered in `engines/mod.rs` +
+  `singlecore/mod.rs` with its own `engine.glimmersc.desc` in all five
+  languages. Verified: 11 in-module tests, suite 256 passed (release,
+  0 warnings; 1 pre-existing unrelated failure in
+  `app::tests::board_side_labels_follow_mode_color_and_flip`),
+  `--selfcheck` PASS (mate in 1, free queen, 1 ms deadline), gate OK
+  (2026-12-20).
+- 128-game match length preset added (owner request 2026-12-20):
+  `MATCH_GAME_PRESETS` is now 2/4/8/16/32/64/128, shared by both UIs
+  (Slint header and egui match panel). Verified: preset test updated,
+  suite green (release, 0 warnings), gate OK (2026-12-20).
+- `ENGINE_SPEC.md` raises evaluation quality (owner request
+  2026-12-20): a careful positional evaluation is fundamental and a
+  material-only evaluation does not conform. The author AI must
+  research modern chess evaluation techniques on the web itself; the
+  spec names no technique on purpose (finding them and implementing
+  them is part of the study), and the delivery report must say what
+  was found and how each chosen term was implemented and tested (§0,
+  §1, §5, §7).
+- 250 ms time budget preset added (owner request 2026-12-20):
+  `MATCH_TIME_PRESETS_MS` gains 250, so the shared time selectors in
+  both UIs (Slint header and match panels, egui match panel) now offer
+  250ms/0.5s/1s/2s/4s/8s/16s; the label comes from the shared
+  `format_time_budget` (250 is not a whole tenth of a second, so it
+  reads `250ms`). No engine behavior change.
+  Verified: presets assert extended to the 7 values + 250ms label
+  assert, suite green (235 passed, release, 0 warnings), `--selfcheck`
+  PASS (2026-12-20).
+- New single-core engine **Qwen4-MXFP8** (registry id `qwen4mxfp8sc`,
+  engine v0.1.0), an independent blind implementation from
+  `ENGINE_SPEC.md` (owner request 2026-12-18): single-threaded
+  iterative-deepening negamax with alpha-beta, quiescence (captures +
+  promotions, delta pruning), killer/history move ordering and
+  late-move reduction with re-search; rich tapered positional
+  evaluation (piece-square tables by game phase, pawn structure —
+  doubled/isolated/passed with king-distance promotion bonus —
+  bishop pair / bad bishop, rook open/semi-open files and 7th rank,
+  knight outposts, king pawn shelter, mobility, space, pawn threats,
+  tempo). Fully deterministic (no randomness), polls `ctx.tick()`
+  throughout. Registered in `engines/mod.rs` + `singlecore/mod.rs`
+  with an l10n description in all five languages.
+  Verified: 10 in-module conformance tests (mate-in-1 both colours,
+  free queen both colours, promotion, stalemate, 50 ms depth-1,
+  1 ms prompt abort, determinism, forced single move), suite green
+  (234 passed, release, 0 warnings), `--selfcheck` PASS, gate OK,
+  `--diag` depth 3 (2026-12-18): startpos 6856 nodes / 14 ms /
+  462k nps best d2d4 +0.30; kiwipete 175742 nodes / 767 ms /
+  229k nps best e2a6 +0.57.
+- Engines split into `src/engines/multicore/` and
+  `src/engines/singlecore/` by their `multicore` flag (owner
+  request 2026-12-18), and the single-core twins drop the ` SC`
+  suffix from their display names (`Qwen4`, `Spark`,
+  `DeepSeek 1214`): the ⚡ marker on multi-core display names is
+  now the only UI distinction between a pair. Registry ids are
+  unchanged (`qwen4sc`, `sparksc`, `deepseek1214sc`), so settings,
+  CLI and match PGNs stay valid; no engine behavior changes. The
+  single-core file names also drop the suffix (`singlecore/qwen4.rs`
+  beside `multicore/qwen4.rs`, owner request 2026-12-18).
+  Verified: new `display_names_mark_only_multicore` test, suite
+  green (224 passed, release, 0 warnings), `--selfcheck` PASS,
+  gate OK, `--diag` nodes/scores unchanged per engine id;
+  test-instance screenshot shows the ⚡ pairs with no `SC` text
+  (2026-12-18).
+- Slint layout: fixed-height bottom charts bar and a resizable
+  board row (owner request 2026-12-16): the Score/Evaluation
+  charts bar keeps a constant 134px (20px title + 4px + 110px
+  plot) instead of growing with extra window height; the board
+  row takes the remaining height and the board scales square to
+  it (computed in Rust from the live client size; clamped 250px
+  minimum and capped by the window width less the 320px right
+  panel minimum, 60px reserved while the promotion picker is
+  shown). Labels, evaluation bar, squares, pieces, coordinates,
+  arrow strokes and click mapping (TouchArea width passed to
+  `square_idx_at`) scale with the board; the bottom charts are
+  pinned at the fixed height and the panel scroll content stays
+  top-aligned so a taller board row doesn't stretch its widgets.
+  Verified: new `board_size_tracks_window_and_fixed_charts` and
+  extended `square_idx_at_bounds` tests, suite green (222
+  passed, 0 warnings), `--selfcheck` PASS, gate OK; test-instance
+  screenshots pixel-measured: client 1240x798 -> 476px board,
+  client 1240x1238 -> 824px board capped by the panel minimum,
+  charts boxes stay 110px high (border rows 1169..1278) at every
+  window height, min window 900x640 -> 318px board with both
+  charts fixed (2026-12-16).
+- DeepSeek 1214 engines registered: `deepseek1214` (multi-core,
+  deterministic full-window root split across the available cores)
+  and `deepseek1214sc` (single-core derivation, `multicore: false`),
+  both built around a tapered positional evaluation (piece-square
+  tables, doubled/isolated/passed/connected pawns, bishop pair, bad
+  bishop, rook open/semi-open files and seventh rank, knight
+  outposts, king pawn shield/open files/attacker pressure, mobility
+  from attacked squares, space, tempo), negamax alpha-beta with
+  quiescence (captures/promotions/check evasions) and
+  MVV-LVA/killer/history ordering; per-root fresh ordering state
+  makes scores, ranking and PVs identical for any worker count.
+  Verified: 19 new module tests (conformance positions, legal
+  complete ranking and PVs, worker-count determinism, 50 ms depth-1
+  and 1 ms abort bounds), full suite 221 passed (debug and
+  release, 0 warnings), `--selfcheck` PASS (both engines), gate OK;
+  `--diag` depth 3 — deepseek1214 startpos 6608 nodes 3 ms
+  1.92M nps b1c3 +0.68, kiwipete 368365 nodes 150 ms 2.45M nps
+  e2a6 +0.98; deepseek1214sc startpos 6608 nodes 4 ms 1.34M nps
+  b1c3 +0.68, kiwipete 368365 nodes 641 ms 574k nps e2a6 +0.98
+  (2026-12-16).
+- 0.5s budget preset added (owner request): the time presets
+  are now 0.5s/1s/2s/4s/8s/16s in both UIs, formatted by one
+  shared seconds helper (`0.5s`, `1.5s`, whole seconds plain;
+  non-tenth values keep exact ms) also used by PGN/log budget
+  labels. Verified: presets + label asserts, suite green
+  (202 passed, 0 warnings), `--selfcheck` PASS, gate OK
+  (2026-12-14).
+- Matches move first, evaluate after (owner request): the
+  runner no longer waits for the designated-evaluator search
+  before reporting a played move — `MovePlayed` (with the
+  mover's provisional score) updates the board immediately,
+  and the evaluator's score follows as a separate
+  `MoveEvaluated` update that refreshes the eval bar and
+  traces. Played moves are unchanged. Verified: new
+  ordering/pairing runner test with an outside evaluator,
+  updated UI trace tests, suite green (202 passed,
+  0 warnings), `--selfcheck` PASS, gate OK; live polling
+  shows the board advancing while the outside evaluator is
+  still thinking (2026-12-14).
+- Fix: the yellow thinking arrow was often never sampled
+  during fast opponent/match searches (owner report, second
+  round): both UIs polled progress every 50 ms, so Depth-2
+  opening thinks (a few ms, castling decisions included)
+  started and finished between polls. Polling while searching
+  is now 10 ms in both UIs (Slint Timer, egui repaint-after).
+  Verified: suite green (201 passed, 0 warnings),
+  `--selfcheck` PASS, gate OK; live think-time measurement
+  (qwen4 Depth-2 ≈100 ms on Kiwipete) (2026-12-14). Think
+  times below ~10 ms remain shorter than any frame interval —
+  the arrow then lasts only as long as the think itself.
+- Fix: the yellow thinking arrow vanished whenever the search
+  finished before the next frame (owner report: occasionally
+  missing, "check castling") — the analysis branch required a
+  pending search, so fast finishes (mate early-exit, quick
+  opening castling decisions) blinked it out; it now follows
+  the latest ranking for the shown position, running or just
+  finished, in both UIs. Verified: finished-search and
+  castling (`e1g1`) cases in both arrow tests, suite green
+  (201 passed, 0 warnings), `--selfcheck` PASS, gate OK; live
+  repro on a castling mate-in-1 position (arrow absent before,
+  dashed e1→g1 after) (2026-12-14).
+- Time budgets read in seconds, with a 16s preset (owner
+  request): the shared preset list gains 16000 ms
+  (1s/2s/4s/8s/16s); the Slint header budget combo formats
+  whole seconds (`1s`…) instead of raw milliseconds (the egui
+  panel already did), and `MatchBudget::label()` reads
+  `time 16s per move` in PGN/log text (arbitrary `--time-ms`
+  values keep exact ms). Verified: presets + label unit
+  asserts, suite green (201 passed, 0 warnings), `--selfcheck`
+  PASS, gate OK (2026-12-14).
+- Evaluation chart is always visible (owner request): the
+  Slint bottom-row chart no longer pops in at the first
+  recorded evaluation — it renders unconditionally in every
+  mode from launch, as an empty axes frame (±100 labels, zero
+  line) before any evaluation exists (previously hidden until
+  the first analysis result, and never shown in TwoPlayers or
+  with automatic analysis off). Verified: new empty-trace
+  frame test, suite green (201 passed, 0 warnings),
+  `--selfcheck` PASS, gate OK; test-instance screenshot at
+  startpos with analysis off shows the titled empty chart
+  frame (2026-12-14).
+- Thinking engine's first move gets a yellow dashed arrow
+  (owner request): while a search is pending, a dashed yellow
+  arrow marks the thinking engine's rank-1 candidate (live
+  opponent progress in VsEngine, the analysis best in Analysis
+  and on the player's turn, the latest progress ranking in
+  matches), drawn under the solid green Hint/last-move arrow so
+  both show together; gated by the Visual hints toggle, hidden
+  while browsing history, and only for moves legal in the shown
+  position. Opponent progress feeds the arrow only — the
+  displayed evaluation still follows the designated eval engine
+  alone (both UIs; egui hand-draws the dashes). Verified: new
+  predicate tests in both UIs, suite green (200 passed,
+  0 warnings), `--selfcheck` PASS, gate OK; test-instance
+  screenshots show the dashed arrow in Slint Analysis (Nb1-c3),
+  Slint match (green last move + yellow thinking arrow) and
+  egui on Kiwipete (Bf2-a6) (2026-12-14).
+- Evaluation chart gains the material balance in red and a
+  detailed horizontal axis (owner request): the material trace
+  (White perspective, cp) is recorded point-parallel to the
+  evaluation trace in both UIs (Slint human modes via
+  replay-filled ply indices, matches at the same searched moves
+  in Slint and egui), drawn in red on the shared centipawn scale
+  (combined max for the +/0/- labels, geometry clamped to it,
+  values stored unclamped so the new red `Material ±x.x` legend
+  beside the chart title shows the true balance), and the
+  x-axis now carries numbered ticks (1-based trace points at
+  nice steps, first/last always) with faint vertical gridlines.
+  Chart Paths also switch to `fit: ImageFit.fill`: Slint's
+  default `contain` centered the viewbox curves inside wide
+  chart rectangles, misaligning them from their gridlines (same
+  fix on the score chart). Verified: new tick-step, human-ply
+  (exd4 replay padding) and match-capture unit tests plus the
+  extended egui trace test; `cargo test --release` 198 passed
+  0 warnings, `--selfcheck` PASS, `tools/check_release.py` OK;
+  test-instance screenshots show the red material steps against
+  the green evaluation plunge with tick labels 1/6/11/16/21/22
+  under aligned gridlines, and a three-queen position reading
+  `Material +27.0` in red next to the chart title.
 - Match move policy breaks score ties by seed and avoids
   repetitions (owner request): engines are deterministic per
   position (searches carry no game history) and matches always

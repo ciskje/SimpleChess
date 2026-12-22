@@ -1,15 +1,14 @@
 //! Engine registry (PLAN.md §5.9): the single registration point.
-//! Add an engine = one module here + one line in `all_engines`/`create_engine`.
+//! Add an engine = one module under `multicore/` or `singlecore/`
+//! (matching its `multicore` flag) + one line in
+//! `all_engines`/`create_engine`.
 
-pub mod argon;
-pub mod deepseek;
-pub mod ember;
-pub mod orion;
-pub mod qwen4;
-pub mod qwen4sc;
-pub mod random;
-pub mod spark;
-pub mod sparksc;
+pub mod multicore;
+pub mod singlecore;
+
+// No grouped imports: `multicore/` and `singlecore/` intentionally
+// share file base names (qwen4, spark, deepseek1214), so the folder
+// prefix is part of every path below.
 
 use crate::engine::{ChessEngine, EngineId, EngineInfo};
 
@@ -18,15 +17,21 @@ pub const DEFAULT_ENGINE: EngineId = "ember";
 /// Every registered engine, in UI selector order.
 pub fn all_engines() -> Vec<EngineInfo> {
     vec![
-        ember::create().info(),
-        qwen4::create().info(),
-        qwen4sc::create().info(),
-        deepseek::create().info(),
-        argon::create().info(),
-        spark::create().info(),
-        sparksc::create().info(),
-        orion::create().info(),
-        random::create().info(),
+        singlecore::ember::create().info(),
+        multicore::qwen4::create().info(),
+        singlecore::qwen4::create().info(),
+        singlecore::qwen4mxfp8::create().info(),
+        singlecore::deepseek::create().info(),
+        multicore::deepseek1214::create().info(),
+        singlecore::deepseek1214::create().info(),
+        singlecore::argon::create().info(),
+        multicore::spark::create().info(),
+        singlecore::spark::create().info(),
+        multicore::orion::create().info(),
+        multicore::glimmer::create().info(),
+        singlecore::glimmer::create().info(),
+        multicore::mistral5nano::create().info(),
+        singlecore::random::create().info(),
     ]
 }
 
@@ -34,15 +39,21 @@ pub fn all_engines() -> Vec<EngineInfo> {
 /// forever: settings, CLI and match PGNs cite them).
 pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
     match id {
-        "ember" => Some(Box::new(ember::create())),
-        "qwen4" => Some(Box::new(qwen4::create())),
-        "qwen4sc" => Some(Box::new(qwen4sc::create())),
-        "deepseek" => Some(Box::new(deepseek::create())),
-        "argon" => Some(Box::new(argon::create())),
-        "spark" => Some(Box::new(spark::create())),
-        "sparksc" => Some(Box::new(sparksc::create())),
-        "orion" => Some(Box::new(orion::create())),
-        "random" => Some(Box::new(random::create())),
+        "ember" => Some(Box::new(singlecore::ember::create())),
+        "qwen4" => Some(Box::new(multicore::qwen4::create())),
+        "qwen4sc" => Some(Box::new(singlecore::qwen4::create())),
+        "qwen4mxfp8sc" => Some(Box::new(singlecore::qwen4mxfp8::create())),
+        "deepseek" => Some(Box::new(singlecore::deepseek::create())),
+        "deepseek1214" => Some(Box::new(multicore::deepseek1214::create())),
+        "deepseek1214sc" => Some(Box::new(singlecore::deepseek1214::create())),
+        "argon" => Some(Box::new(singlecore::argon::create())),
+        "spark" => Some(Box::new(multicore::spark::create())),
+        "sparksc" => Some(Box::new(singlecore::spark::create())),
+        "orion" => Some(Box::new(multicore::orion::create())),
+        "glimmer" => Some(Box::new(multicore::glimmer::create())),
+        "glimmersc" => Some(Box::new(singlecore::glimmer::create())),
+        "mistral5nano" => Some(Box::new(multicore::mistral5nano::create())),
+        "random" => Some(Box::new(singlecore::random::create())),
         _ => None,
     }
 }
@@ -54,7 +65,9 @@ pub fn engine_ids() -> Vec<EngineId> {
 
 /// Display name for UI lists/labels: multi-core engines carry a
 /// ⚡ suffix so parallel engines are recognizable at a glance.
-/// Raw `EngineInfo::name` (and ids, PGNs, settings) stay untouched.
+/// Single-core twins share the same base name with no suffix and
+/// no `SC` marker (owner request 2026-12-18); ids, PGNs and
+/// settings keep citing the stable `…sc` ids.
 pub fn display_name(info: &EngineInfo) -> String {
     if info.multicore {
         format!("{} ⚡", info.name)
@@ -68,7 +81,7 @@ mod tests {
     use super::*;
     use crate::board::Board;
     use crate::engine::{
-        SearchContext, SearchPurpose, SearchRequest,
+        validate_ranked, SearchContext, SearchPurpose, SearchRequest,
     };
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
@@ -105,6 +118,27 @@ mod tests {
     }
 
     #[test]
+    fn display_names_mark_only_multicore() {
+        let by_id = |id: &str| all_engines().into_iter().find(|i| i.id == id).unwrap();
+        for info in all_engines() {
+            assert!(!info.name.contains(" SC"), "{} name keeps an SC suffix", info.id);
+            assert_eq!(
+                display_name(&info).ends_with(" ⚡"),
+                info.multicore,
+                "{} display name ⚡ marker disagrees with its multicore flag",
+                info.id
+            );
+        }
+        // Single-core twins show the plain base name; ⚡ alone tells
+        // them apart from their multi-core counterparts.
+        for (multi, single) in [("qwen4", "qwen4sc"), ("spark", "sparksc"), ("deepseek1214", "deepseek1214sc"), ("glimmer", "glimmersc")] {
+            assert!(by_id(multi).multicore && !by_id(single).multicore);
+            assert_eq!(by_id(multi).name, by_id(single).name, "{multi}/{single} base names differ");
+            assert_eq!(display_name(&by_id(single)), by_id(single).name);
+        }
+    }
+
+    #[test]
     fn conformance_loop_over_all_engines() {
         let mate_board = Board::from_fen("6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1").unwrap();
         let queen_board = Board::from_fen("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1").unwrap();
@@ -112,12 +146,25 @@ mod tests {
             if info.id == "random" {
                 // The test engine only promises legal moves and fast abort.
                 let out = run_search(info.id, &mate_board, 1, 5_000).expect("random must answer");
-                let legal: Vec<String> = mate_board.legal_moves().into_iter().map(|m| m.uci).collect();
-                assert!(legal.contains(&out.ranked[0].move_uci));
+                assert!(
+                    validate_ranked(&mate_board, &out.ranked).is_ok(),
+                    "{} ranked output must validate (legal moves, ranks, PVs)",
+                    info.id
+                );
             } else {
                 let mate = run_search(info.id, &mate_board, 3, 10_000).expect("playing engine must answer");
+                assert!(
+                    validate_ranked(&mate_board, &mate.ranked).is_ok(),
+                    "{} ranked output must validate (legal moves, ranks, PVs)",
+                    info.id
+                );
                 assert_eq!(mate.ranked[0].move_uci, "e1e8", "{} must find mate in 1", info.id);
                 let queen = run_search(info.id, &queen_board, 3, 10_000).expect("playing engine must answer");
+                assert!(
+                    validate_ranked(&queen_board, &queen.ranked).is_ok(),
+                    "{} ranked output must validate (legal moves, ranks, PVs)",
+                    info.id
+                );
                 assert_eq!(queen.ranked[0].move_uci, "d1d5", "{} must capture the free queen", info.id);
             }
             // Tiny-deadline abort: must return (Some or None), never hang.
