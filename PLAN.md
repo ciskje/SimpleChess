@@ -4,7 +4,8 @@
 > in a simple window, with plenty of help — hints, coach, position
 > analysis, study. The chess engine is **implemented in Rust inside
 > the program** (alpha-beta search): no external engine, no child
-> processes, no internet (sole socket: the local feedback TCP port, §1).
+> processes, no internet (the only sockets: the local feedback TCP port and,
+> in debug builds only, the local debug UI command port, §1).
 > It must work on the first try: no baroque
 > architectures, no out-of-scope features.
 >
@@ -65,11 +66,15 @@ needs nothing else:
 
 - At **runtime**: zero network, zero downloads, zero external processes
   (no Stockfish, no external UCI engine, no downloaded databases). The
-  sole socket allowed is the local feedback TCP command port
-  (`src/feedback.rs`, AGENTS.md §Feedback port): LAN/localhost only,
-  never an outbound connection — binding it is on by default at GUI
-  launch (`127.0.0.1:8765`; LAN bind is explicit opt-in), disable with
-  `--port off` / env.
+  only sockets allowed are the local feedback TCP command port and, in
+  debug builds only (`#[cfg(debug_assertions)]`), the local debug UI
+  command port (`src/feedback.rs` plus `src/debug_ui.rs`, AGENTS.md
+  §Feedback port): LAN/localhost only, never an outbound connection -
+  binding is on by default at GUI launch (`127.0.0.1:8765`; LAN bind
+  is explicit opt-in), disable with `--port off` / env; the debug UI
+  port defaults to `127.0.0.1:8766` in debug builds only and is
+  disabled with `SIMPLECHESS_DEBUG_PORT=off` (release builds never
+  open it).
 - At **build** time: `slint`, `shakmaty` and `image` come from crates.io
   the first time (`cargo build`); afterwards the executable is autonomous.
 - No networking/engine crates: the only dependencies are those in §2.
@@ -145,6 +150,7 @@ SimpleChess/
     ├── match.rs              ← engine-vs-engine runner: color schedule,
     │                           adjudication, standings, PGN (§6.6)
     ├── feedback.rs           ← TCP feedback command port (AGENTS.md §Feedback port)
+    ├── debug_ui.rs           ← debug-only screenshot/Win32 input helpers (AGENTS.md §Feedback port)
     ├── pieces.rs             ← embedded piece PNG bytes → Slint images
     ├── version.rs l10n.rs settings.rs log.rs   ← workflow modules (AGENTS.md)
     └── analysis.rs           ← coach move classification, hanging pieces,
@@ -375,8 +381,10 @@ pub trait ChessEngine: Send {
     fn info(&self) -> EngineInfo;
     fn search(&mut self, board: &Board, req: &SearchRequest,
               ctx: &mut SearchContext) -> Option<SearchOutput>;
-    // None = aborted mid-search: the caller keeps the previous
-    // completed depth (the baseline does this internally, §5.3).
+    // None = cancelled mid-search (ctx.cancel): the caller discards it.
+    // Deadline expiry never yields None: search returns the last
+    // completed depth, or a deterministic complete static depth-0
+    // ranking if no depth completed (§5.3).
 }
 ```
 
@@ -583,8 +591,10 @@ Structure (`Search` is an internal thread struct holding
 `SearchContext` fields):
 
 ```rust
-// Returns (internal side-to-move score, PV in UCI) or None when the
-// search was cancelled / time expired.
+// Returns (internal side-to-move score, PV in UCI), or None to abort
+// the current subtree on deadline expiry/cancellation; the root wraps
+// deadline aborts with the last completed depth / static depth-0
+// fallback, and returns None from search() only on cancellation.
 fn negamax(&mut self, board: &Board, depth: u32, ply: u32,
            alpha: i32, beta: i32) -> Option<(i32, Vec<String>)>
 
@@ -596,7 +606,8 @@ Rules (follow literally):
 
 1. **Time/cancellation check**: increment a counter every 2048 nodes;
    whenever `nodes % 2048 == 0` verify
-   `Instant::now() >= deadline || cancel.load()` → return `None`.
+   `Instant::now() >= deadline || cancel.load()` → return `None`
+   (abort this subtree; the root distinguishes deadline from cancel).
 2. **Terminals** (before generating moves): checkmate →
    `(-MATE + ply as i32, [])` (the farther the mate, the less bad:
    the engine prefers delaying immediate mate); stalemate or draw
@@ -628,8 +639,9 @@ for depth in 1..=req.max_depth:
                                       first move full-window, then
                                       (updated_alpha, +inf) }
                  else { full window (-inf, +inf) for every root move }
-        r = negamax(child, depth-1, ...)   // None →abort the WHOLE depth
-        if r is None → discard the partial depth, use the last completed
+        r = negamax(child, depth-1, ...)   // None → abort this depth
+        if r is None → cancel: return None; deadline: use last completed
+                       depth, or complete static depth-0 ranking if none
         results.push((score, m, pv))
     sort results by score descending (side-to-move)
     save as `last_completed`
@@ -911,7 +923,8 @@ Adding another AI's engine = this checklist, nothing else:
    never renamed later.
 3. `cargo test` green: the §9 conformance test loops over **all**
    registered engines (mate in 1, free queen, always-legal chosen
-   move, fast abort on a tiny deadline) with no changes needed.
+   move, complete valid ranking on a tiny deadline) with no changes
+   needed.
 4. `TODO.md` row closed with `Verified:` and a `CHANGELOG.md` note
    (id, author, engine version). Bump the *engine* metadata version
    on every playing-behavior change.
@@ -967,8 +980,10 @@ Match fairness invariants (tested in §9):
   `FixedDepth` budget, same build + same seed = same game, move by
   move; with `FixedTimeMs` only on the same machine/load (the header
   declares the budget used).
-- An engine ignoring `ctx.tick()` is non-conforming: the conformance
-  test exposes it with a 1 ms deadline.
+- An engine ignoring `ctx.tick()` or returning no complete ranking on a
+  tiny deadline is non-conforming: the conformance test exposes it with
+  a 1 ms deadline (must return a complete valid `Some` ranking within
+  2 s; deadline expiry never `None`).
 - **Illegal output loses by forfeit**: every engine output is validated
   (`validate_ranked` in `engine.rs`: legal, duplicate-free ranking,
   PVs legal and starting with their move) and searches are panic-caught.
@@ -1101,11 +1116,32 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
 
 ### 6.3 Right panel
 
+**Presentation (owner request 2026-12-23)**: the whole right column
+(pinned header and scroll body) shares one horizontal inset and
+alignment grid (6px left/right); every section with a heading has a
+full-width delineated title bar (`SectionTitle`: alternate-background
+bar, 1px border, turquoise accent) and data rows use `InfoRow` with a
+fixed-width label chip (one chip width for all rows and combo labels)
+in a left label column plus a right-aligned value column whose right
+edge lines up across the whole column; label chips use a theme-following
+surface clearly distinct from the panel background (dark tone in the
+dark theme, light tone in the light theme, chosen from the active color
+scheme), with readable foreground text, 1px border and 4px radius.
+Score/Depth, Material (plain
+right-aligned value + captures as small body text) and Engine thinking
+(engine, depth, nodes, elapsed, best, PV) are structured label/value
+rows exposed by Rust; status stays a composed localized sentence in a
+soft header panel (never split at runtime), while opening, standings
+(Tournament only), coach and match progress/colors stay wrapped
+paragraphs under their section titles.
+
 - **Status**: turn, check, game over.
 - **Opening**: current name (§7.4), if recognized.
 - **Material**: material difference in pawns in White's favor
-  (e.g. `+1`), plus captured pieces as small letters (White's
-  captures and Black's captures on two rows).
+  formatted `+0.0` (`{:+.1}`), rendered as a right-aligned value under
+  the Material section title bar; captured pieces are a single `W/B`
+  slash string (White's captures / Black's captures) as small body
+  text below, hidden when empty.
 - **Coach**: the coach's latest sentence (§7.2).
 - (Removed by owner request, 2026-12-11: the **Best moves** top-3
   section and the **Hanging pieces** list section. The current best
@@ -1149,13 +1185,18 @@ in *Engine vs Engine* and *Tournament* modes `auto` follows the second
 match engine (`match_black`), otherwise the first engine of the active
 core pool (`qwen4sc` by default with multi-core off). The analysis engine
 is selected only from the Game menu (menu item *Auto* + engines); the
-panel has no analysis dropdown. In *Engine vs Engine* and *Tournament*
-the two selectors become *White* / *Black* with the match controls of
-§6.6 in their place. The
+panel has no analysis dropdown. The Game menu shows only the engine
+selectors of the active mode: *Opponent engine ▸* (radio) in VsEngine;
+*White engine ▸* and *Black engine ▸* radio submenus in *Engine vs
+Engine* and *Tournament*, mirroring the panel *White* / *Black* combos;
+and *Analysis engine ▸* (*Auto* + engines) in every mode. In *Engine vs
+Engine* and *Tournament* the panel's two selectors become *White* /
+*Black* with the match controls of §6.6 in their place. The
 right panel's moves/history list sits at the bottom of the panel; the
 old engine catalogue section is removed (descriptions stay in the About
-dialog). Right-column sections are separated by thin, short turquoise
-rules.
+dialog). Right-column sections are separated by full-width
+`SectionTitle` bars; the only remaining turquoise rules are the
+full-width `TurquoiseDivider`s in the pinned header.
 
 **Match controls** (visible in *Engine vs Engine* and *Tournament*
 modes): *White* [selector], *Black* [selector],
@@ -1164,10 +1205,12 @@ modes): *White* [selector], *Black* [selector],
 [Instant|Watch 500 ms|Calm 1500 ms], *Play* / *Pause* transport with
 Pause visible in every mode. *Games* [2|4|8|16|32|64|128], the
 `Game x/N` progress line and the cumulative score-by-game chart exist
-only in *Tournament*; *Engine vs Engine* runs a single game and shows
-its standings once finished. The *Stop* button is rendered only in
-*Tournament* (Stop cancels the running series; *New game* and
-*Load FEN* stop any runner internally). Switching away from *Engine vs
+only in *Tournament*; *Engine vs Engine* runs a single game (its right panel
+has no Standings section: standings composition is shown in
+*Tournament* only). There is no Stop button in any mode: the transport
+is Play/Pause only; *New game*, *Load FEN*, the console `stopmatch`
+command and mode changes stop or pause runners internally per the
+rules below. Switching away from *Engine vs
 Engine* while its single game is running stops the single-game runner
 at the current position (board and move list are preserved, `fen_stack`
 stays aligned so Undo and further moves work immediately in the human
@@ -1183,10 +1226,29 @@ at startpos/terminal or continues the current position keeping its move
 list, in *Tournament* it starts a fresh series (or resumes a paused
 one), and pressing Play from *VsEngine*, *Analysis* or *Two players*
 switches to *Engine vs Engine* and runs the single-game/continue logic;
-resuming a paused Tournament runner returns to *Tournament*. During a
-match the right panel shows the standings per engine and finished
-games' results; the board is read-only (clicks ignored, message in the
-status bar) and *Undo* is disabled.
+resuming a paused Tournament runner returns to *Tournament*. In
+*Tournament* the right panel shows the Standings section (points per
+engine and finished games' results); *Engine vs Engine* shows no
+Standings section; the board is read-only (clicks ignored, message in
+the status bar) and *Undo* is disabled.
+
+**Engine changes apply immediately while playing**: selecting a
+different *White engine* or *Black engine* while a match owns the
+current mode restarts it with the new pairing — a fresh single game
+from startpos in *Engine vs Engine*, a fresh series (standings reset,
+configured *Games*, new engine ids in PGNs) in *Tournament*; a
+background-paused *Tournament* series in another mode is not
+restarted. In *VsEngine* changing *Opponent engine* while the opponent
+is to move cancels the pending opponent search and restarts it with
+the new engine. Toggling *Multi-core* maps each selected engine to its
+single/multi-core twin when one exists (qwen4 <-> qwen4sc), otherwise
+to the first engine of the active pool. Changing *Analysis engine*
+(explicit or `auto`) or the *Multi-core* pool while a match runs
+updates the live runner's evaluator so the next evaluated move uses
+the new engine; `auto` follows the runner's actual Black engine even
+while a background-paused Tournament is frozen in another mode. The
+§5.9 fairness invariants (equal budgets, alternating colors, fresh
+instances) are unchanged.
 
 At the bottom: FEN field + *Load*; *Copy FEN*; *Copy PGN* (system
 clipboard via `arboard`). FEN errors → message under the field, the
@@ -1237,9 +1299,10 @@ games from startpos with alternating colors; `Engine vs Engine` runs
 `games = 1` from the current board when the position is continuable
 (keeping the game's existing UI move history: `GameStarted` does not
 clear it on a continuation) or from startpos when the board is at
-startpos or terminal. Transport controls are Play/Pause/Stop; the Stop
-button exists only in `Tournament` (Stop still aborts the series, and
-`New game` / `Load FEN` stop any runner internally). A mode change away
+startpos or terminal. Transport controls are Play/Pause only (no Stop button in any mode);
+the underlying stop still aborts the Tournament series and is used by
+`New game`, `Load FEN`, the console `stopmatch` command and internal
+runner resets. A mode change away
 from `Engine vs Engine` stops its single-game runner at the current
 position (board, move list and `fen_stack` kept; Undo and human moves
 work right away); only a running `Tournament` series is paused in the
@@ -1249,10 +1312,19 @@ the current game in `Engine vs Engine`, starts a fresh series in
 `Tournament`, and is enabled when no background-frozen Tournament
 runner owns the board and no match is running unpaused
 (`!match_background_frozen() && (!match_running || match_paused)`).
-The match panel shows the per-game
-White/Black assignment, the standings, and a cumulative score-by-game
-chart (one line per engine, updated live as games end and final at match
-end). The per-ply evaluation chart (pinned in matches, also shown in
+The Game menu exposes the same *White engine ▸* / *Black engine ▸*
+selectors (same callbacks and indices as the panel combos) in
+*Engine vs Engine* and *Tournament*.
+Changing either engine while its match/series runs restarts a fresh
+single game or series from startpos with the new pair (the old runner
+is cancelled and stale events are discarded); changing the *Analysis
+engine* updates the live runner's evaluator Arc for the next
+evaluated move, and `auto` follows the runner's actual Black engine
+even while a background-paused Tournament is frozen.
+In *Tournament*, the match panel shows the per-game White/Black
+assignment, the standings, and a cumulative score-by-game chart (one
+line per engine, updated live as games end and final at match end).
+The per-ply evaluation chart (pinned in matches, also shown in
 human modes, and in the Slint UI always visible — an empty axes
 frame before the first recorded evaluation, owner request
 2026-12-14) traces two White-perspective centipawn series on one
@@ -1394,7 +1466,8 @@ and move list; it sets `match_handover` so `current_pgn` labels the
 continuation `[Event "SimpleChess handover"]` (a fresh game stays
 `[Event "SimpleChess"]`) and the manual PGN emits `[SetUp "1"]` /
 `[FEN "<game_start_fen>"]` whenever `game_start_fen` is not startpos.
-*Stop* (Tournament only): UI-side `match_id`
+Internal stop (console `stopmatch`, `New game`, `Load FEN`,
+no UI button): UI-side `match_id`
 increment (in-flight events discarded) and set the match's cancel
 token; a cancelled runner's remaining book plies and faults are
 suppressed (no move events, no forfeit, no panic dialog). At match
@@ -1549,7 +1622,7 @@ generous budget in M2.
 |---|---|
 | `board.rs` | startpos = 20 legal moves; `e2e4 e7e5 g1f3` → expected FEN; broken FEN → `Err`; promotion `e7e8q` appears among legal moves and `captured` is set on a capture; `attackers_of` on a known square |
 | `engine.rs` | `evaluate(startpos, baseline_cfg) == 0`; pawn `e7` > pawn `e2` (ceteris paribus); knight `d5` > knight `a1`; PST black/white symmetry; **configs truly diverge**: on a position with a passed pawn and king shield, a custom-config `evaluate` ≠ baseline; **mate in 1** found: FEN `6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1` → best `e8` with `Score::Mate(1)`; **free queen**: position with an undefended capturable black queen → best move captures it; **promotion**: pawn one step away → best move promotes to queen; stalemate → no-move search / score 0; `to_white_score` sign conversion for both colors (§5.6); `choose_candidate`: Match purpose → index 0 always; Opponent level 5 → 0, level 1 with a given seed → index within the pool and different across seeds (two fixed seeds, expected outcome computed once by hand and pinned in the test) |
-| `engines/mod.rs` | unique ids, `create_engine("nonexistent") == None`; **conformance loop over every registered engine**: mate in 1 (`e8`), free queen captured, rank-1/chosen always legal in 3 positions, fast abort with `time_ms = 1` (returns `None` or output within ~1 s, never hangs) — the loop extends itself to engines added later |
+| `engines/mod.rs` | unique ids, `create_engine("nonexistent") == None`; **conformance loop over every registered engine**: mate in 1 (`e8`), free queen captured, rank-1/chosen always legal in 3 positions, tiny deadline with `time_ms = 1` returns a complete valid `Some` ranking within ~2 s (deadline expiry never `None`, never hangs; cancellation returns `None`) — the loop extends itself to engines added later |
 | `engine.rs` (budget) | search with `time_ms = 50` from startpos still returns `Done` with the depth-1 completed candidates (never empty, never panics) |
 | `match.rs` | `pair_colors`: game 0 a=White, game 1 swapped; `standings` on hand-built records (wins/draws/points×2/ordering); adjudication: mate → mover wins, stalemate → draw, FEN repeated 3× → `Repetition`, beyond `max_plies` → `MaxPlies`; `match_pgn` contains engine+version/seed/budget headers and the result; **deterministic smoke**: `run_match(random vs qwen4, games=1, FixedDepth(1), max_plies=12, fixed seed)` terminates with one complete record of legal moves (no GUI, no real timing) |
 | `analysis.rs` | `cp_loss`: unchanged position → 0; White from +300 to −200 → 500; same values with Black moving → 500 (sign!); mate-for becoming mate-against → large loss (> 90_000); thresholds: loss 10→ Best, 11→ Good, 30→ Good, 31→ Inaccuracy, 80→ Inaccuracy, 81→ Mistake, 200→ Mistake, 201→ Blunder; opening: Ruy López prefix → name, unknown prefix → `None`; hanging piece: FEN with undefended attacked knight → detected; same knight defended by a pawn → not detected |
@@ -1571,7 +1644,8 @@ remain:
    invent behavior outside §1/§6–§7 without first recording the
    intent (AGENTS.md workflow step 2).
 2. Fully offline, no new dependencies or external processes
-   (§1/§2): the sole socket is the feedback port.
+   (§1/§2): the only sockets are the feedback port and the
+   debug-build-only UI command port.
 3. Engines by different AIs follow §5.9 (one module per author,
    integrator registers, trait breaks bump the app version).
 4. Matches obey the §5.9 fairness invariants, no exceptions.
@@ -1584,8 +1658,9 @@ remain:
 - [ ] **Offline**: with networking disabled (airplane mode) the program
       starts and plays; `grep -Rn "Command::new\|UdpStream\|reqwest\|ureq" src/` finds nothing
       and socket tokens (`TcpStream`/`TcpListener`/`std::net`) exist only
-      in `src/feedback.rs` (the LAN feedback port; `python3
-      tools/check_release.py` enforces exactly this).
+      in `src/feedback.rs` (the feedback port and the debug-only UI
+      command port; `python3 tools/check_release.py` enforces exactly
+      this; `src/debug_ui.rs` holds no socket code).
 - [ ] Engine: finds mate in 1 and the free queen in tests;
       `search_depth` shown in the UI rises while thinking.
 - [ ] **Interchangeable engines**: opponent and analysis engines are
@@ -1594,8 +1669,9 @@ remain:
       `qwen4` without crashing.
 - [ ] **Engine-vs-engine match**: a 2-game match with swapped colors
       plays itself on the board, standings and exported PGN agree
-      (headers with id+version, seed, budget, results); *Stop*
-      mid-game discards the current game and leaves no phantom moves.
+      (headers with id+version, seed, budget, results); stopping
+      mid-game (console `stopmatch`; no Stop button) discards the
+      current game and leaves no phantom moves.
 - [ ] **CLI**: `--diag` prints a bench per registered non-random engine;
       `--match random qwen4 --games 1 --depth 1` finishes in a
       terminal and prints result/standings; `--selfcheck` lists
@@ -1620,6 +1696,13 @@ remain:
 - [ ] Feedback port: `state.json` in the data dir mirrors the live
       position; the TCP command port on the LAN answers
       `fen`/`state`/`board`/`eval` (bind logged; `--port off` disables).
+- [ ] Debug-only UI command port (debug builds): `shot` saves a PNG
+      (Windows full native window rect, other platforms Slint content
+      snapshot), `click`/`move`/`key` drive the main window on Windows
+      (`SIMPLECHESS_DEBUG_PORT=off` disables; release builds do not
+      open it; never exposed beyond localhost unless explicitly opted
+      in); on Windows these debug UI commands run directly on the debug
+      connection thread so they work while a native menu is open.
 - [ ] Evaluation bar and top-3 update after every move; `Mate` shown
       as `M3` etc.
 - [ ] *Hint* draws the arrow on the best move (depth 4, multipv 3).

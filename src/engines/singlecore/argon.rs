@@ -19,6 +19,8 @@
 //!   bishop pair, rook open/semi-open files and 7th rank, king pawn shield,
 //!   endgame king mop-up, and bitboard attack mobility.
 
+use std::sync::atomic::Ordering;
+
 use crate::board::{Board, Color, Move, PieceKind, Square};
 use crate::engine::{
     Candidate, ChessEngine, EngineInfo, Score, SearchContext, SearchOutput, SearchPurpose,
@@ -194,7 +196,7 @@ pub fn info() -> EngineInfo {
         id: "argon",
         name: "Argon",
         author: "Argon",
-        version: "0.1.0",
+        version: "0.1.1",
         description_key: "engine.argon.desc",
         multicore: false,
     }
@@ -873,6 +875,9 @@ impl ChessEngine for ArgonEngine {
             | SearchPurpose::Analysis
             | SearchPurpose::Match => (),
         };
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
 
         let root_moves = board.legal_moves();
         if root_moves.is_empty() {
@@ -887,9 +892,6 @@ impl ChessEngine for ArgonEngine {
 
         // Single legal move shortcut (spec §3.4): evaluate 1 ply without deep search.
         if root_moves.len() == 1 {
-            if ctx.tick() {
-                return None;
-            }
             let m = &root_moves[0];
             let mut child = board.clone();
             child.play_trusted(m);
@@ -923,10 +925,10 @@ impl ChessEngine for ArgonEngine {
 
         // Initial root move order for depth 1.
         let mut ordered_root: Vec<(i32, Move)> = root_moves
-            .into_iter()
+            .iter()
             .map(|m| {
-                let s = move_order_score(board, &m, root_turn, 0, &tables);
-                (s, m)
+                let s = move_order_score(board, m, root_turn, 0, &tables);
+                (s, m.clone())
             })
             .collect();
         ordered_root.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.uci.cmp(&b.1.uci)));
@@ -988,11 +990,18 @@ impl ChessEngine for ArgonEngine {
             }
 
             if aborted {
+                if ctx.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
                 if let Some(mut prev) = last_completed {
                     prev.nodes = ctx.nodes;
                     return Some(prev);
                 }
-                return None;
+                return Some(SearchOutput {
+                    depth: 0,
+                    nodes: ctx.nodes,
+                    ranked: static_ranking(board, &root_moves, root_turn),
+                });
             }
 
             // Sort best-first for the side to move (higher `stm_score` is better for `root_turn`),
@@ -1036,6 +1045,37 @@ impl ChessEngine for ArgonEngine {
 
         last_completed
     }
+}
+
+/// Complete deterministic depth-0 static ranking of every legal root move,
+/// used when a deadline abort happens before any depth completes.
+fn static_ranking(board: &Board, root_moves: &[Move], root_turn: Color) -> Vec<Candidate> {
+    let mut rows: Vec<(i32, Move, Vec<String>)> = root_moves
+        .iter()
+        .map(|m| {
+            let mut child = board.clone();
+            let _ = child.play_trusted(m);
+            let stm_score = if child.is_checkmate() {
+                MATE_SCORE - 1
+            } else if child.is_draw() {
+                0
+            } else {
+                -evaluate(&child)
+            };
+            (stm_score, m.clone(), vec![m.uci.clone()])
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.uci.cmp(&b.1.uci)));
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, (stm_score, m, pv))| Candidate {
+            rank: (i + 1) as u32,
+            score: to_white_perspective_score(stm_score, root_turn),
+            depth: 0,
+            move_uci: m.uci,
+            pv,
+        })
+        .collect()
 }
 
 #[cfg(test)]

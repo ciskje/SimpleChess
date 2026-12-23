@@ -7,6 +7,177 @@ Release notes on GitHub mirror these sections in English.
 
 ## v0.13.0.0 — 2026-12-23
 
+- Fixed fixed-time tournament forfeits caused by engines returning no
+  output when their deadline expired before depth 1 completed (owner
+  report: game 31 deepseekv41flash1214sc vs qwen4mxfp8sc, 250 ms budget,
+  ply 79 fault `engine returned no output` move ''). Every registered
+  engine now returns a complete valid ranking on deadline expiry (last
+  completed depth, else deterministic depth-0 static ranking of all
+  legal root moves); cancellation still returns `None`. Bumped engine
+  versions: deepseekv41flash1214/deepseekv41flash1214sc 0.1.1, qwen4
+  0.2.1, qwen4sc 0.1.2, qwen4mxfp8sc 0.1.1, argon 0.1.1,
+  glimmer/glimmersc 0.1.3, mistral5nano/mistral5nanosc 0.1.1,
+  museember11/museember11sc 0.1.1, random 0.1.1. ENGINE_SPEC §3.4/§3.5/
+  §3.9 and PLAN §5 updated (deadline never `None`; promptness
+  unchanged). New tests `past_deadline_returns_complete_ranking_and_cancel_returns_none_at_ply79`
+  (all engines, FEN `2bq2r1/1p6/r1kNp3/1R1Rn3/2p5/5BP1/pQ5P/6K1 w - - 0 40`)
+  and `baseline_past_deadline_returns_complete_ranking_and_cancel_returns_none`;
+  conformance tiny-deadline now asserts a complete valid `Some` ranking.
+  Follow-up: `--selfcheck` now gates both promptness and a complete valid
+  ranking on the 1 ms deadline; cancel beats an expired deadline in the
+  ply-79 test; completed-depth arms in glimmer/glimmersc, qwen4/qwen4sc
+  and qwen4mxfp8sc return `None` on cancel per ENGINE_SPEC §3.5 (no
+  version bumps: callers discard cancelled output, so play is unchanged).
+  Verified: debug `cargo test` 300 passed, release `cargo test
+  --release` 295 passed, 0 failed/0 warnings; `cargo build` and
+  `cargo build --release` 0 warnings; `--selfcheck` PASS; gate OK
+  (`version=0.13.0.298`, 2026-12-23).
+- `ui`: removed the Stop transport button completely in every mode
+  (owner decision 2026-12-23): deleted the Tournament-only Stop
+  rectangle, `stop-enabled` / `tip-stop` / `match-stop-label` /
+  `match-stop` properties and callback, `on_match_stop` / refresh
+  wiring, the dead `stop_enabled()` helper, and l10n keys
+  `app.stop_match` / `tip.stop` (5 languages); Play/Pause remain. The
+  internal stop (`stop_match_internal`) stays for the console
+  `stopmatch` command, New game/Load FEN and mode-switch resets. PLAN
+  §6.3/§6.6/§9 updated. Study: the Standings section in the right
+  panel now appears only in Tournament (`root.mode == 4`), not in
+  Engine vs engine (`root.mode == 1`); Rust standings-text composition
+  is unchanged. `LabelChip` surfaces now follow the theme
+  (`Palette.color-scheme`: `#333a42` dark, `#d3dae2` light, palette
+  alternate when unknown) so chips read clearly distinct from the
+  panel with readable foreground text; only LabelChip changed
+  (InfoRows and combo chips inherit; SectionTitle/status unchanged).
+  PLAN §6.3 updated. Verified: debug `cargo test` 300 passed, release
+  `cargo test --release` 295 passed, 0 failed/0 warnings; `cargo build`
+  and `cargo build --release` 0 warnings; `--selfcheck` PASS; gate OK
+  (`version=0.13.0.301`, 2026-12-23); isolated live screenshots:
+  v6_tournament4.png, v6_tournament_running3.png (Play+Pause only,
+  Standings populated), v6_match_running.png (no Stop, no Standings),
+  v6_vs.png (no Stop, themed chips), v6_light_tournament.png (light
+  chips clearly distinct).
+- `ui`: redesigned the right info column into a delineated label/value
+  grid: shared 6px left/right inset for pinned header and scroll body,
+  full-width `SectionTitle` bars (alternate background, 1px border,
+  turquoise accent), fixed 100px button-like label chips shared by all
+  `InfoRow`s and White/Black/Budget/Games combo labels, and one
+  right-aligned value column. Header Score/Depth, Material (plain
+  right-aligned value + captures as small body text), and Engine
+  thinking (Engine/Depth/Nodes/Elapsed/Best/PV) are structured rows;
+  status stays a composed localized sentence in a soft header panel,
+  while opening, standings, coach and match progress/colors stay
+  paragraphs under their section titles. New l10n keys `app.score`,
+  `app.engine`, `app.opening`, `app.best`, `app.pv` (5 languages);
+  removed unused `app.best_so_far`. Review follow-up: thinking throttle
+  signature is empty again at idle (restarts publish immediately) and
+  the duplicate Material chip was dropped (value is a plain
+  right-aligned datum); `LabelChip` clips overflow. Verified: debug
+  `cargo test` 298 passed, release `cargo test --release` 293 passed,
+  0 failed/0 warnings; `cargo build` and `cargo build --release` 0
+  warnings; `--selfcheck` PASS; gate OK (`version=0.13.0.298`,
+  2026-12-23); live screenshots on isolated profile: v4_a_vs_default.png,
+  v4_b_match.png, v4_c_analysis.png, v4_d_german.png, v4_e_light.png,
+  v4_long_engine.png, v5_vs_material.png (Material bar + right-aligned
+  +1.0 + captures `P/` row), v5_analysis_thinking.png (populated
+  thinking rows).
+- Fixed stale native MenuBar checkmarks (muda/Win32): selecting modes or
+  submenu entries across menus left several checkmarks or cleared the
+  current one. Root cause: Slint 1.19 menu activation toggles `checked`
+  through a property set that removes a plain one-way binding, and
+  Muda's cached menu tree skips updating a native item whose entry looks
+  unchanged, so re-clicking the current item also stayed unchecked.
+  Fixed by rebuilding fresh model Rc instances for every one-way
+  repeater-driven checkable group (mode, engine lists, dedicated
+  `analysis-choices` list for Analysis engine including Auto, languages,
+  themes) on selection changes, with a non-bypassable two-refresh-tick
+  countdown for menu-selection callbacks (so Muda observes the activation
+  toggle before the fresh model reapplies the check; non-menu changes
+  with zero ticks rebuild immediately). Only the four direct View toggles
+  use two-way `checked <=> root.<flag>` bindings (root bool flags promoted
+  to `in-out`, since Slint rejects two-way links to `in` properties);
+  `analysis-auto` stays `in` and Auto is a one-way repeater item because
+  a two-way Auto lost its native checkmark on re-click. AGENTS
+  Deliberate deviations records the required menu-binding pattern.
+  Verified: debug `cargo test` 298 passed, release `cargo test --release`
+  293 passed, 0 failed/0 warnings; `cargo build` and `cargo build
+  --release` 0 warnings; `--selfcheck` PASS; gate OK
+  (`version=0.13.0.289`, 2026-12-23); live GUI verified on isolated
+  profile (mode chain/toolbar/console single checks, White engine
+  Argon->Mistral, View Coach, Theme shift, and after the final Auto /
+  countdown correction: Auto re-click with menu held open >1s shows a
+  single check on Auto, v3_auto_reclick.png; Analysis Argon then Auto
+  single check, v3_analysis_argon.png / v3_analysis_auto.png; mode
+  re-click single check, v3_mode_reclick.png; Language Italiano single
+  check moves and UI switches live to Italian, v3_language_it.png;
+  earlier matrix screenshots v2_a*_final.png, v2_b_toolbar_final.png,
+  v2_c*_final.png, v2_d_reclick_final.png, v2_e_white_*.png,
+  v2_f_analysis_*.png, v2_g_coach_*.png, v2_h_theme_light.png; the old
+  v2_f_auto_reclick.png showed Auto unchecked and is superseded by
+  v3_auto_reclick.png).
+- Added a debug-build-only local UI command port for driving the real
+  GUI and taking screenshots (`#[cfg(debug_assertions)]`; release
+  builds unchanged). Debug builds listen on `127.0.0.1:8766` by default
+  (`SIMPLECHESS_DEBUG_PORT=off|N|ADDR`, same prompt/console commands
+  as the feedback port, distinct debug banner) and add `shot [path]`
+  (PNG; Windows full native window capture via GDI, other platforms
+  Slint content snapshot), `click <x> <y> [left|right]`, `move <x> <y>`,
+  `key <combo>` (Windows native input at window-relative screenshot
+  pixels), and `help`; on Windows these debug UI commands execute
+  directly on the debug port's client connection thread, so they keep
+  working while a native menu is open (console fallbacks still run on
+  the UI thread and wait while a modal menu is open); bind failures are
+  logged without a dialog. New `src/debug_ui.rs` and resolver/parser
+  tests. Live verified 2026-12-23 on isolated profile: help/state/settings/
+  ping/mode/startmatch via debug port; shot captured normal window and
+  open File/Game native menus; click opened menus and selected Argon as
+  opponent; distinct banner and `SIMPLECHESS_DEBUG_PORT` override
+  exercised. Verified: debug `cargo test` 297 passed, release
+  `cargo test --release` 292 passed, 0 failed/0 warnings; `cargo build`
+  and `cargo build --release` clean; `--selfcheck` PASS; gate OK
+  (`version=0.13.0.287`, 2026-12-23).
+- Changing engines mid-game now applies immediately. In *Engine vs
+  Engine* and *Tournament* changing the White/Black engine while the
+  match runs restarts a fresh single game / fresh series from startpos
+  with the new pair (old runner cancelled, standings and series state
+  reset, unpaused; a background-paused Tournament in another mode is
+  left alone; toggling *Multi-core* likewise restarts when the
+  normalized match pair changes, mapping each engine to its single/multi
+  twin when available so the pair stays distinct). In *VsEngine*
+  changing *Opponent engine* while the opponent is to move cancels the
+  pending search and starts a new one with the new engine. Changing
+  *Analysis engine* updates the live match runner's evaluator Arc so
+  the next evaluated move uses the new engine; `auto` follows the
+  runner's actual Black engine even while a background-paused
+  Tournament is frozen; stopping the runner clears it. New tests
+  `match_engine_change_restarts_running_single_game`,
+  `match_engine_change_restarts_running_tournament`,
+  `match_engine_change_leaves_background_frozen_tournament_alone`,
+  `opponent_engine_change_restarts_pending_search_only_on_opponent_turn`,
+  `analysis_engine_change_updates_live_match_evaluator`,
+  `multicore_toggle_restarts_running_match_and_syncs_evaluator`,
+  `background_paused_tournament_evaluator_stays_on_runner_black_engine`,
+  twin normalization assertions in `core_mode_lists_and_normalization`;
+  PLAN §6.4/§6.6 and AGENTS menu normative details updated. Live
+  verified 2026-12-23 on isolated profile: `startmatch qwen4sc vs
+  glimmersc` then White engine > Argon via the real Game menu within
+  ~1.3 s logged `match restarted: engine selection changed`, new
+  pairing argon vs glimmersc, `MatchWhite: "argon"` persisted.
+  Verified: suite green (292 passed, release, 0 warnings), `--selfcheck`
+  PASS, gate OK (`version=0.13.0.287`, 2026-12-23).
+- The Game menu is now mode-aware: `Opponent engine ▸` appears only in
+  Against engine; Engine vs Engine and Tournament show `White engine ▸`
+  and `Black engine ▸` radio submenus mirroring the panel White/Black
+  selectors (same callbacks/indices, choices persisted); `Analysis
+  engine ▸` (Auto + engines) stays in every mode, with separators
+  around the playing-engine submenus. Added l10n keys
+  `app.white_engine` and `app.black_engine` in all five languages.
+  PLAN §6.4/§6.6 and AGENTS menu structure updated. Live verified
+  2026-12-23 on isolated profile: per-mode Game menu screenshots
+  confirmed Opponent only in Vs and White/Black only in
+  Match+Tournament with Analysis engine everywhere; Qwen4 -> Argon
+  submenu check persisted. Verified: suite green (285 passed, release,
+  0 warnings), `--selfcheck` PASS, gate OK (`version=0.13.0.284`,
+  2026-12-23).
 - Leaving *Engine vs Engine* now stops its single-game runner at the
   current position (board, move list and `fen_stack` preserved, so Undo
   and human moves work immediately in the human modes and Play continues

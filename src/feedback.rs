@@ -95,6 +95,29 @@ fn resolve_port_spec_from(
     Some("127.0.0.1:8765".to_string())
 }
 
+#[cfg(debug_assertions)]
+pub const DEBUG_PORT_DEFAULT: &str = "127.0.0.1:8766";
+
+/// Debug-build-only UI command port bind address:
+/// `SIMPLECHESS_DEBUG_PORT` is `off`, a bare port number (binds
+/// localhost only), or a full address (explicit LAN opt-in); unset or
+/// empty uses the default localhost port.
+#[cfg(debug_assertions)]
+pub fn resolve_debug_port_spec() -> Option<String> {
+    resolve_debug_port_spec_from(std::env::var("SIMPLECHESS_DEBUG_PORT").ok())
+}
+
+#[cfg(debug_assertions)]
+fn resolve_debug_port_spec_from(env_value: Option<String>) -> Option<String> {
+    match env_value {
+        None => Some(DEBUG_PORT_DEFAULT.to_string()),
+        Some(v) if v.is_empty() => Some(DEBUG_PORT_DEFAULT.to_string()),
+        Some(v) if v == "off" => None,
+        Some(v) if v.contains(':') => Some(v),
+        Some(v) => Some(format!("127.0.0.1:{v}")),
+    }
+}
+
 /// Stdin console thread: forwards lines to the UI command channel.
 pub fn spawn_stdin_console(tx: Sender<ConsoleMsg>) {
     std::thread::spawn(move || {
@@ -144,11 +167,13 @@ pub fn accept_loop(
 /// allocation by sending a never-ending line.
 const MAX_LINE_BYTES: u64 = 8192;
 
-fn handle_client(
+fn handle_client_with<F>(
     mut stream: TcpStream,
-    tx: Sender<ConsoleMsg>,
-    repaint: Option<RepaintFn>,
-) {
+    banner: &str,
+    mut on_line: F,
+) where
+    F: FnMut(String) -> Option<String>,
+{
     let _ = stream.set_nodelay(true);
     // Idle clients are dropped instead of holding a thread forever.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
@@ -156,7 +181,7 @@ fn handle_client(
         Ok(s) => s,
         Err(_) => return,
     };
-    if stream.write_all(BANNER.as_bytes()).is_err() {
+    if stream.write_all(banner.as_bytes()).is_err() {
         return;
     }
     if stream.write_all(PROMPT.as_bytes()).is_err() {
@@ -192,19 +217,9 @@ fn handle_client(
             continue;
         }
         let line = raw_line.trim_end_matches(['\n', '\r']).to_string();
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<String>();
-        if tx
-            .send(ConsoleMsg::Request { line, reply: reply_tx })
-            .is_err()
-        {
+        let Some(response) = on_line(line) else {
             break;
-        }
-        if let Some(repaint) = &repaint {
-            repaint();
-        }
-        let response = reply_rx
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap_or_default();
+        };
         if stream.write_all(response.as_bytes()).is_err() {
             break;
         }
@@ -216,6 +231,83 @@ fn handle_client(
         }
         let _ = stream.flush();
     }
+}
+
+fn handle_client(
+    stream: TcpStream,
+    tx: Sender<ConsoleMsg>,
+    repaint: Option<RepaintFn>,
+) {
+    handle_client_with(stream, BANNER, move |line| {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<String>();
+        if tx
+            .send(ConsoleMsg::Request { line, reply: reply_tx })
+            .is_err()
+        {
+            return None;
+        }
+        if let Some(repaint) = &repaint {
+            repaint();
+        }
+        Some(
+            reply_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_default(),
+        )
+    });
+}
+
+#[cfg(debug_assertions)]
+pub const DEBUG_BANNER: &str = "SimpleChess debug port. Type 'help'.\n";
+
+/// Spawn the debug-only UI command listener. Debug UI commands are
+/// handled directly on this client thread so they keep working while
+/// a native menu owns the UI thread's modal loop; other lines fall
+/// back to the console channel like the feedback port.
+#[cfg(debug_assertions)]
+pub fn spawn_debug_with_listener(listener: TcpListener, tx: Sender<ConsoleMsg>) {
+    let active = std::sync::Arc::new(AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            match stream {
+                Ok(s) => {
+                    if active.load(Ordering::Relaxed) >= MAX_CLIENTS {
+                        drop(s);
+                        continue;
+                    }
+                    active.fetch_add(1, Ordering::Relaxed);
+                    let tx = tx.clone();
+                    let counter = active.clone();
+                    std::thread::spawn(move || {
+                        handle_debug_client(s, tx);
+                        counter.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    });
+}
+
+#[cfg(debug_assertions)]
+fn handle_debug_client(stream: TcpStream, tx: Sender<ConsoleMsg>) {
+    handle_client_with(stream, DEBUG_BANNER, move |line| {
+        if let Some(response) = crate::debug_ui::try_handle_direct(&line) {
+            return Some(response);
+        }
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<String>();
+        if tx
+            .send(ConsoleMsg::Request { line, reply: reply_tx })
+            .is_err()
+        {
+            return None;
+        }
+        Some(
+            reply_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_default(),
+        )
+    });
 }
 
 #[cfg(test)]
@@ -304,6 +396,28 @@ mod tests {
         assert_eq!(
             resolve_port_spec_from(None, None, None),
             Some("127.0.0.1:8765".to_string())
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_port_spec_default_off_bare_number_and_address() {
+        assert_eq!(
+            resolve_debug_port_spec_from(None),
+            Some("127.0.0.1:8766".to_string())
+        );
+        assert_eq!(
+            resolve_debug_port_spec_from(Some(String::new())),
+            Some("127.0.0.1:8766".to_string())
+        );
+        assert_eq!(resolve_debug_port_spec_from(Some("off".into())), None);
+        assert_eq!(
+            resolve_debug_port_spec_from(Some("9999".into())),
+            Some("127.0.0.1:9999".to_string())
+        );
+        assert_eq!(
+            resolve_debug_port_spec_from(Some("0.0.0.0:8766".into())),
+            Some("0.0.0.0:8766".to_string())
         );
     }
 }

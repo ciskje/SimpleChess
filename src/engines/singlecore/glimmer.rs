@@ -31,7 +31,7 @@ pub fn info() -> EngineInfo {
         id: "glimmersc",
         name: "Glimmer",
         author: "Glimmer",
-        version: "0.1.2",
+        version: "0.1.3",
         description_key: "engine.glimmersc.desc",
         multicore: false,
     }
@@ -82,6 +82,9 @@ impl ChessEngine for GlimmerScEngine {
                 scored.push((m.clone(), -s));
             }
             scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.uci.cmp(&b.0.uci)));
+            if ctx.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
             return Some(SearchOutput {
                 depth: 0,
                 nodes: ctx.nodes,
@@ -137,11 +140,16 @@ impl ChessEngine for GlimmerScEngine {
         }
 
         match best {
-            Some((depth, results)) => Some(SearchOutput {
-                depth,
-                nodes: ctx.nodes,
-                ranked: build_candidates(&results, depth, board.turn()),
-            }),
+            Some((depth, results)) => {
+                if ctx.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                Some(SearchOutput {
+                    depth,
+                    nodes: ctx.nodes,
+                    ranked: build_candidates(&results, depth, board.turn()),
+                })
+            }
             None => {
                 // No depth completed (deadline already past). Return a
                 // prompt static-evaluation ranking instead of redoing

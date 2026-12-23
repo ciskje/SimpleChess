@@ -1019,8 +1019,8 @@ mod tests {
         let mut g = record(0, "qwen4", "random", "1-0");
         g.moves_uci = vec!["e2e4".into(), "e7e5".into()];
         let pgn = match_pgn(&[g], "depth 3", 1);
-        assert!(pgn.contains("[White \"qwen4 0.2.0\"]"), "{pgn}");
-        assert!(pgn.contains("[Black \"random 0.1.0\"]"), "{pgn}");
+        assert!(pgn.contains("[White \"qwen4 0.2.1\"]"), "{pgn}");
+        assert!(pgn.contains("[Black \"random 0.1.1\"]"), "{pgn}");
         assert!(pgn.contains("[Seed \"1\"]"));
         assert!(pgn.contains("[Budget \"depth 3\"]"));
         assert!(pgn.contains("1. e4 e5 1-0"), "{pgn}");

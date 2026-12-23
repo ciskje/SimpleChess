@@ -76,14 +76,24 @@ pub fn engines_for_mode(multicore: bool) -> Vec<EngineInfo> {
 /// fall back to the first engine of that mode (`DEFAULT_ENGINE` only if
 /// the mode list were ever empty).
 pub fn normalize_engine_id(id: &str, multicore: bool) -> String {
-    if all_engines()
-        .iter()
-        .any(|i| i.id == id && i.multicore == multicore)
-    {
+    let pool = engines_for_mode(multicore);
+    if pool.iter().any(|i| i.id == id) {
         return id.to_string();
     }
-    engines_for_mode(multicore)
-        .first()
+    // Prefer the same engine's twin in the target pool over falling
+    // back to the pool's first engine (qwen4 <-> qwen4sc, glimmer <->
+    // glimmersc, ...), so toggling Multi-core keeps a live pair distinct.
+    let twin = if multicore {
+        id.strip_suffix("sc").map(str::to_string)
+    } else {
+        Some(format!("{id}sc"))
+    };
+    if let Some(twin) = twin {
+        if pool.iter().any(|i| i.id == twin) {
+            return twin;
+        }
+    }
+    pool.first()
         .map(|i| i.id.to_string())
         .unwrap_or_else(|| DEFAULT_ENGINE.to_string())
 }
@@ -138,7 +148,19 @@ mod tests {
         assert_eq!(multi.len() + single.len(), all_engines().len());
         assert_eq!(normalize_engine_id("qwen4", true), "qwen4");
         assert_eq!(normalize_engine_id("qwen4", false), "qwen4sc");
-        assert_eq!(normalize_engine_id("qwen4sc", true), multi[0].id);
+        assert_eq!(normalize_engine_id("qwen4sc", true), "qwen4");
+        assert_eq!(normalize_engine_id("glimmer", false), "glimmersc");
+        assert_eq!(normalize_engine_id("glimmersc", true), "glimmer");
+        assert_eq!(normalize_engine_id("mistral5nano", false), "mistral5nanosc");
+        assert_eq!(normalize_engine_id("museember11sc", true), "museember11");
+        assert_eq!(
+            normalize_engine_id("deepseekv41flash1214", false),
+            "deepseekv41flash1214sc"
+        );
+        // Non-twins keep the fallback to the first engine of the target pool.
+        assert_eq!(normalize_engine_id("random", true), multi[0].id);
+        assert_eq!(normalize_engine_id("argon", true), multi[0].id);
+        assert_eq!(normalize_engine_id("qwen4mxfp8", true), multi[0].id);
         assert_eq!(normalize_engine_id("ghost", false), single[0].id);
     }
 
@@ -206,10 +228,74 @@ mod tests {
                 );
                 assert_eq!(queen.ranked[0].move_uci, "d1d5", "{} must capture the free queen", info.id);
             }
-            // Tiny-deadline abort: must return (Some or None), never hang.
+            // Tiny deadline: deadline expiry must return a complete valid
+            // ranking promptly (never None, never hang).
             let started = Instant::now();
-            let _ = run_search(info.id, &Board::startpos(), 4, 1);
+            let out = run_search(info.id, &Board::startpos(), 4, 1)
+                .unwrap_or_else(|| panic!("{} returned None on a deadline abort", info.id));
+            assert!(
+                validate_ranked(&Board::startpos(), &out.ranked).is_ok(),
+                "{} must return a complete legal ranking on a tiny deadline",
+                info.id
+            );
             assert!(started.elapsed() < Duration::from_secs(2), "{} ignored its deadline", info.id);
+        }
+    }
+
+    // Owner Tournament game 31, ply 79 (deepseekv41flash1214sc vs
+    // qwen4mxfp8sc, BudgetTimeMs=250): the position where the fixed-time
+    // deadline aborted before depth 1 and the engine returned None,
+    // forfeiting with an empty move. Deadline expiry must now return a
+    // complete legal ranking; only cancellation returns None.
+    const PLY79_FEN: &str = "2bq2r1/1p6/r1kNp3/1R1Rn3/2p5/5BP1/pQ5P/6K1 w - - 0 40";
+
+    #[test]
+    fn past_deadline_returns_complete_ranking_and_cancel_returns_none_at_ply79() {
+        let board = Board::from_fen(PLY79_FEN).expect("ply-79 FEN must parse");
+        let legal = board.legal_moves().len();
+        assert_eq!(legal, 48, "sanity: ply-79 position has 48 legal moves");
+        for info in all_engines() {
+            let mut engine = create_engine(info.id).expect("registered engine");
+            let req = SearchRequest {
+                engine_id: info.id,
+                fen: PLY79_FEN.to_string(),
+                request_id: 1,
+                purpose: SearchPurpose::Match,
+                multipv: 1,
+                max_depth: 4,
+                time_ms: 1,
+                seed: 1,
+            };
+            let cancel = AtomicBool::new(false);
+            let past = Instant::now() - Duration::from_millis(5);
+            let mut ctx = SearchContext::new(past, &cancel);
+            let out = engine
+                .search(&board, &req, &mut ctx)
+                .unwrap_or_else(|| panic!("{} returned None on an expired deadline", info.id));
+            validate_ranked(&board, &out.ranked)
+                .unwrap_or_else(|e| panic!("{} invalid fallback ranking: {e:?}", info.id));
+            assert_eq!(
+                out.ranked.len(),
+                legal,
+                "{} must return every legal root move",
+                info.id
+            );
+
+            let cancelled = AtomicBool::new(true);
+            let mut ctx = SearchContext::new(Instant::now() + Duration::from_secs(10), &cancelled);
+            assert!(
+                engine.search(&board, &req, &mut ctx).is_none(),
+                "{} must still return None when cancelled",
+                info.id
+            );
+
+            let both = AtomicBool::new(true);
+            let mut ctx = SearchContext::new(past, &both);
+            assert!(
+                engine.search(&board, &req, &mut ctx).is_none(),
+                "{} must return None when cancelled even with an expired deadline",
+                info.id
+            );
         }
     }
 }

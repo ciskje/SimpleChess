@@ -10,6 +10,8 @@
 //! identical search and evaluation run sequentially on the calling
 //! thread, polling `SearchContext::tick()` throughout.
 
+use std::sync::atomic::Ordering;
+
 use crate::board::{Board, Color, Move, PieceKind, Square};
 use crate::engine::{
     to_white_score, Candidate, ChessEngine, EngineInfo, SearchContext, SearchOutput, SearchRequest,
@@ -25,7 +27,7 @@ pub fn info() -> EngineInfo {
         id: "museember11sc",
         name: "Muse Ember 1.1",
         author: "Muse Ember 1.1",
-        version: "0.1.0",
+        version: "0.1.1",
         description_key: "engine.museember11sc.desc",
         multicore: false,
     }
@@ -962,6 +964,9 @@ impl ChessEngine for MuseEmber11ScEngine {
         req: &SearchRequest,
         ctx: &mut SearchContext<'_>,
     ) -> Option<SearchOutput> {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut root_moves = board.legal_moves();
         if root_moves.is_empty() {
             return Some(SearchOutput {
@@ -1004,6 +1009,9 @@ impl ChessEngine for MuseEmber11ScEngine {
                     sequential_root_results(board, &root_moves, 0, &mut ticker);
                 (results, aborted, ticker.ctx.nodes)
             };
+            if ctx.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
             let results = if aborted || results.len() != root_moves.len() {
                 static_root_results(board, &root_moves)
             } else {
@@ -1041,13 +1049,28 @@ impl ChessEngine for MuseEmber11ScEngine {
             }
         }
         let nodes = ticker.ctx.nodes;
+        let cancel = ticker.ctx.cancel.load(Ordering::Relaxed);
         drop(ticker);
+        if cancel {
+            return None;
+        }
 
-        completed.map(|ranked| SearchOutput {
-            depth: completed_depth,
-            nodes,
-            ranked,
-        })
+        match completed {
+            Some(ranked) => Some(SearchOutput {
+                depth: completed_depth,
+                nodes,
+                ranked,
+            }),
+            None => {
+                let results = static_root_results(board, &root_moves);
+                let ranked = build_candidates(results, &root_moves, 0, stm);
+                Some(SearchOutput {
+                    depth: 0,
+                    nodes,
+                    ranked,
+                })
+            }
+        }
     }
 }
 
@@ -1118,7 +1141,7 @@ mod tests {
         assert_eq!(info.id, "museember11sc");
         assert_eq!(info.name, "Muse Ember 1.1");
         assert_eq!(info.author, "Muse Ember 1.1");
-        assert_eq!(info.version, "0.1.0");
+        assert_eq!(info.version, "0.1.1");
         assert_eq!(info.description_key, "engine.museember11sc.desc");
         assert!(!info.multicore);
     }

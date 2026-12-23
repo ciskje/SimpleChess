@@ -8,12 +8,12 @@ rule, and this repository gives them identical rules, identical search
 budgets, reproducible matches, speed benchmarks and conformance checks
 so their work can be compared fairly.
 
-![SimpleChess in the middle of an Engine vs Engine match](screenshots/main-window.png)
+![SimpleChess in the middle of a Tournament match](screenshots/main-window.png)
 
-*Screenshot: an Engine vs Engine match in progress — two AI-authored
-engines, the multi-core selector, standings at the top of the panel,
-live thinking output, the move list at the bottom, and the cumulative
-score/evaluation charts.*
+*Screenshot: a Tournament match in progress — two AI-authored engines
+(Argon vs Qwen4-MXFP8), the right-column Standings, opening, material
+and live Engine thinking rows, and the cumulative score-by-game and
+evaluation charts at the bottom.*
 
 Everything runs locally in Rust/Slint (`shakmaty` for chess rules): no
 external engine binary, no internet, no downloads. The
@@ -83,7 +83,8 @@ cargo test --release        # unit suite + conformance loop over every engine
 
 The conformance loop automatically covers every registered engine:
 mate in 1, free queen capture, legal/ranked output with valid PVs,
-tiny-deadline abort, and the multi-core/single-core twin contract.
+tiny-deadline complete ranking, and the multi-core/single-core twin
+contract.
 
 ### 3. Run a head-to-head match
 
@@ -95,9 +96,12 @@ tiny-deadline abort, and the multi-core/single-core twin contract.
    single-core engines);
 3. choose the number of games (colors alternate every game) and the
    budget — fixed depth or fixed time per move;
-4. press **Play**. Standings are at the top of the panel, live
-   thinking and the move list below, and the score/evaluation charts
-   at the bottom; **Pause**/**Stop** control a running match;
+4. press **Play**. Live thinking and the move list are below the
+   board (Tournament mode also shows Standings at the top of the
+   panel), and the score/evaluation charts are at the bottom;
+   **Play**/**Pause** control a running match (there is no Stop button:
+   the console `stopmatch` cancels a series, while New game and Load FEN
+   stop any runner);
 5. export the PGN from the *File* menu (engine ids/versions, seed and
    budget are in the headers).
 

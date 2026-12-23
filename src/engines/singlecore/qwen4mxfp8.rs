@@ -31,6 +31,8 @@
 //! encoding instead of `to_white_score`, whose exact mate mapping the
 //! spec does not pin down.
 
+use std::sync::atomic::Ordering;
+
 use crate::board::{Board, Color, Move, PieceKind, Square};
 use crate::engine::{
     Candidate, ChessEngine, EngineInfo, Score, SearchContext, SearchOutput, SearchRequest,
@@ -61,7 +63,7 @@ pub fn info() -> EngineInfo {
         id: "qwen4mxfp8sc",
         name: "Qwen4-MXFP8",
         author: "Qwen4-MXFP8",
-        version: "0.1.0",
+        version: "0.1.1",
         description_key: "engine.qwen4mxfp8sc.desc",
         multicore: false,
     }
@@ -801,6 +803,9 @@ impl ChessEngine for Qwen4Mxfp8Engine {
         req: &SearchRequest,
         ctx: &mut SearchContext<'_>,
     ) -> Option<SearchOutput> {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let white_to_move = board.turn() == Color::White;
         let root_moves = board.legal_moves();
 
@@ -836,7 +841,7 @@ impl ChessEngine for Qwen4Mxfp8Engine {
 
         let mut st = State::new();
         // Root move order for the next iteration (best first).
-        let mut order: Vec<Move> = root_moves;
+        let mut order: Vec<Move> = root_moves.clone();
         // Results of the last *completed* depth.
         let mut last: Option<Vec<(Move, i32, Vec<Move>)>> = None;
         let mut completed: u32 = 0;
@@ -870,10 +875,25 @@ impl ChessEngine for Qwen4Mxfp8Engine {
                 }
             }
             if aborted {
-                // §3.4: time ran out mid-iteration → last completed depth.
+                // §3.4: time ran out mid-iteration → last completed depth,
+                // else the complete deterministic static depth-0 ranking.
                 return match last {
-                    Some(results) => Some(build_output(&results, completed, white_to_move, ctx)),
-                    None => None,
+                    Some(results) => {
+                        if ctx.cancel.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        Some(build_output(&results, completed, white_to_move, ctx))
+                    }
+                    None => {
+                        if ctx.cancel.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        Some(SearchOutput {
+                            depth: 0,
+                            nodes: ctx.nodes,
+                            ranked: static_ranking(board, &root_moves, white_to_move),
+                        })
+                    }
                 };
             }
 
@@ -889,8 +909,53 @@ impl ChessEngine for Qwen4Mxfp8Engine {
             }
         }
 
-        last.map(|results| build_output(&results, completed, white_to_move, ctx))
+        match last {
+            Some(results) => {
+                if ctx.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                Some(build_output(&results, completed, white_to_move, ctx))
+            }
+            None => {
+                if ctx.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                Some(SearchOutput {
+                    depth: 0,
+                    nodes: ctx.nodes,
+                    ranked: static_ranking(board, &root_moves, white_to_move),
+                })
+            }
+        }
     }
+}
+
+/// Complete deterministic depth-0 fallback ranking of every legal root move.
+fn static_ranking(board: &Board, root_moves: &[Move], white_to_move: bool) -> Vec<Candidate> {
+    let mut results: Vec<(Move, i32, Vec<Move>)> = root_moves
+        .iter()
+        .map(|m| {
+            let mut child = board.clone();
+            if child.play(m).is_err() {
+                return (m.clone(), 0, vec![m.clone()]);
+            }
+            let child_moves = child.legal_moves();
+            let child_score = if child_moves.is_empty() {
+                if child.is_check() {
+                    -(MATE - 1)
+                } else {
+                    0
+                }
+            } else if child.is_draw() {
+                0
+            } else {
+                stm_eval(&child)
+            };
+            (m.clone(), -child_score, vec![m.clone()])
+        })
+        .collect();
+    results.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.uci.cmp(&b.0.uci)));
+    candidates_from(&results, 0, white_to_move)
 }
 
 fn build_output(

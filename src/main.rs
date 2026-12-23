@@ -5,6 +5,8 @@ mod analysis;
 mod app;
 mod bench;
 mod board;
+#[cfg(debug_assertions)]
+mod debug_ui;
 mod engine;
 mod engines;
 mod feedback;
@@ -201,10 +203,18 @@ fn run_selfcheck() -> i32 {
             check(queen_ok, &format!("engine {}: captures free queen", info.id));
         }
         let started = Instant::now();
-        let _ = search_sync(info.id, &start, 4, 1);
+        let out = search_sync(info.id, &start, 4, 1);
+        let elapsed = started.elapsed();
+        let deadline_ok = elapsed < Duration::from_secs(2)
+            && out
+                .as_ref()
+                .map_or(false, |o| engine::validate_ranked(&start, &o.ranked).is_ok());
         check(
-            started.elapsed() < Duration::from_secs(2),
-            &format!("engine {}: honors a 1 ms deadline", info.id),
+            deadline_ok,
+            &format!(
+                "engine {}: honors a 1 ms deadline with a complete valid ranking",
+                info.id
+            ),
         );
         log::add(&format!("selfcheck engine {} done", info.id));
     }

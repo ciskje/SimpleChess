@@ -29,7 +29,7 @@ pub fn info() -> EngineInfo {
         id: ENGINE_ID,
         name: ENGINE_NAME,
         author: ENGINE_NAME,
-        version: "0.1.0",
+        version: "0.1.1",
         description_key: "engine.deepseekv41flash1214sc.desc",
         multicore: false,
     }
@@ -52,6 +52,9 @@ impl ChessEngine for DeepSeekV41Flash1214ScEngine {
         req: &SearchRequest,
         ctx: &mut SearchContext<'_>,
     ) -> Option<SearchOutput> {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let root_moves = board.legal_moves();
         if root_moves.is_empty() {
             return Some(SearchOutput {
@@ -81,20 +84,10 @@ impl ChessEngine for DeepSeekV41Flash1214ScEngine {
 
         let max_depth = req.max_depth.min(MAX_PLY as u32 - 4);
         if max_depth == 0 {
-            let results = root_moves
-                .iter()
-                .enumerate()
-                .map(|(index, mv)| RootSearchResult {
-                    index,
-                    score: static_root_score(board, mv),
-                    pv: Vec::new(),
-                })
-                .collect();
-            let ranked = build_ranked(board.turn(), 0, &root_moves, results);
             return Some(SearchOutput {
                 depth: 0,
                 nodes: ctx.nodes,
-                ranked,
+                ranked: static_ranking(board, &root_moves),
             });
         }
 
@@ -114,7 +107,14 @@ impl ChessEngine for DeepSeekV41Flash1214ScEngine {
                         ranked: last_ranked,
                     });
                 }
-                return None;
+                if ctx.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                return Some(SearchOutput {
+                    depth: 0,
+                    nodes: ctx.nodes,
+                    ranked: static_ranking(board, &root_moves),
+                });
             }
 
             let mut results = Vec::with_capacity(root_moves.len());
@@ -140,7 +140,11 @@ impl ChessEngine for DeepSeekV41Flash1214ScEngine {
                         ranked: last_ranked,
                     });
                 }
-                return None;
+                return Some(SearchOutput {
+                    depth: 0,
+                    nodes: ctx.nodes,
+                    ranked: static_ranking(board, &root_moves),
+                });
             }
 
             let ranked = build_ranked(board.turn(), depth, &root_moves, results);
@@ -209,6 +213,21 @@ fn search_root_move<C: Control>(
         score: -child_score,
         pv,
     })
+}
+
+/// Complete deterministic depth-0 fallback: static evaluation of every
+/// legal root move (used when the deadline aborts before any depth).
+fn static_ranking(board: &Board, root_moves: &[Move]) -> Vec<Candidate> {
+    let results = root_moves
+        .iter()
+        .enumerate()
+        .map(|(index, mv)| RootSearchResult {
+            index,
+            score: static_root_score(board, mv),
+            pv: Vec::new(),
+        })
+        .collect();
+    build_ranked(board.turn(), 0, root_moves, results)
 }
 
 fn static_root_score(board: &Board, mv: &Move) -> i32 {

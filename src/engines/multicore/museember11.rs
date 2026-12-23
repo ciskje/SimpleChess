@@ -27,7 +27,7 @@ pub fn info() -> EngineInfo {
         id: "museember11",
         name: "Muse Ember 1.1",
         author: "Muse Ember 1.1",
-        version: "0.1.0",
+        version: "0.1.1",
         description_key: "engine.museember11.desc",
         multicore: true,
     }
@@ -972,6 +972,9 @@ impl ChessEngine for MuseEmber11Engine {
         req: &SearchRequest,
         ctx: &mut SearchContext<'_>,
     ) -> Option<SearchOutput> {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut root_moves = board.legal_moves();
         if root_moves.is_empty() {
             return Some(SearchOutput {
@@ -1014,6 +1017,9 @@ impl ChessEngine for MuseEmber11Engine {
             } else {
                 results
             };
+            if ctx.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
             let ranked = build_candidates(results, &root_moves, 0, stm);
             return Some(SearchOutput {
                 depth: 0,
@@ -1100,11 +1106,25 @@ impl ChessEngine for MuseEmber11Engine {
             }
         }
 
-        completed.map(|ranked| SearchOutput {
-            depth: completed_depth,
-            nodes: ctx.nodes,
-            ranked,
-        })
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        match completed {
+            Some(ranked) => Some(SearchOutput {
+                depth: completed_depth,
+                nodes: ctx.nodes,
+                ranked,
+            }),
+            None => {
+                let results = static_root_results(board, &root_moves);
+                let ranked = build_candidates(results, &root_moves, 0, stm);
+                Some(SearchOutput {
+                    depth: 0,
+                    nodes: ctx.nodes,
+                    ranked,
+                })
+            }
+        }
     }
 }
 
@@ -1175,7 +1195,7 @@ mod tests {
         assert_eq!(info.id, "museember11");
         assert_eq!(info.name, "Muse Ember 1.1");
         assert_eq!(info.author, "Muse Ember 1.1");
-        assert_eq!(info.version, "0.1.0");
+        assert_eq!(info.version, "0.1.1");
         assert_eq!(info.description_key, "engine.museember11.desc");
         assert!(info.multicore);
     }

@@ -670,6 +670,9 @@ impl ChessEngine for AlphaBetaEngine {
         req: &SearchRequest,
         ctx: &mut SearchContext<'_>,
     ) -> Option<SearchOutput> {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let moves = board.legal_moves();
         if moves.is_empty() {
             return Some(SearchOutput { depth: 0, nodes: ctx.nodes, ranked: Vec::new() });
@@ -767,7 +770,49 @@ impl ChessEngine for AlphaBetaEngine {
                 break;
             }
         }
-        last
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        match last {
+            Some(out) => Some(out),
+            None => Some(SearchOutput {
+                depth: 0,
+                nodes: ctx.nodes,
+                ranked: self.static_ranking(board, &ordered),
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+impl AlphaBetaEngine {
+    /// Complete deterministic depth-0 static ranking used when a deadline
+    /// abort happens before depth 1 completes (never None on deadline).
+    fn static_ranking(&self, board: &Board, root_moves: &[Move]) -> Vec<Candidate> {
+        let side = board.turn();
+        let mut rows: Vec<(i32, Move, Vec<String>)> = root_moves
+            .iter()
+            .map(|m| {
+                let mut child = board.clone();
+                let internal = if child.play_trusted(m) {
+                    -self.evaluate(&child)
+                } else {
+                    0
+                };
+                (internal, m.clone(), vec![m.uci.clone()])
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.uci.cmp(&b.1.uci)));
+        rows.into_iter()
+            .enumerate()
+            .map(|(i, (internal, m, pv))| Candidate {
+                rank: (i + 1) as u32,
+                score: to_white_score(internal, side),
+                depth: 0,
+                move_uci: m.uci,
+                pv,
+            })
+            .collect()
     }
 }
 
@@ -1189,6 +1234,41 @@ mod tests {
             .expect("depth 1 must complete within 50 ms from startpos");
         assert!(out.depth >= 1);
         assert!(!out.ranked.is_empty());
+    }
+
+    #[test]
+    fn baseline_past_deadline_returns_complete_ranking_and_cancel_returns_none() {
+        let fen = "2bq2r1/1p6/r1kNp3/1R1Rn3/2p5/5BP1/pQ5P/6K1 w - - 0 40";
+        let board = Board::from_fen(fen).unwrap();
+        let legal = board.legal_moves().len();
+        let req = SearchRequest {
+            engine_id: "baseline",
+            fen: fen.to_string(),
+            request_id: 1,
+            purpose: SearchPurpose::Match,
+            multipv: 1,
+            max_depth: 4,
+            time_ms: 1,
+            seed: 1,
+        };
+        let mut engine = baseline();
+        let cancel = AtomicBool::new(false);
+        let mut ctx = SearchContext::new(
+            Instant::now() - Duration::from_millis(5),
+            &cancel,
+        );
+        let out = engine
+            .search(&board, &req, &mut ctx)
+            .expect("baseline must return a fallback ranking on an expired deadline");
+        assert!(validate_ranked(&board, &out.ranked).is_ok());
+        assert_eq!(out.ranked.len(), legal, "complete static fallback");
+
+        let cancelled = AtomicBool::new(true);
+        let mut ctx = SearchContext::new(Instant::now() + Duration::from_secs(10), &cancelled);
+        assert!(
+            engine.search(&board, &req, &mut ctx).is_none(),
+            "baseline must still return None when cancelled"
+        );
     }
 
     #[test]

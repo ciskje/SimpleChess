@@ -25,14 +25,17 @@
 //! Spec ambiguities resolved (see also the delivery report):
 //! - §3.4 vs §3.5 on abort: when the deadline hits mid-iteration and at
 //!   least one depth completed, the last completed ranking is returned as
-//!   `Some`; `None` is returned only when nothing completed (the spec's
-//!   conformance parenthetical allows "Some or None" after an abort).
+//!   `Some`; if nothing completed (including an already-past deadline),
+//!   a complete deterministic depth-0 static ranking is returned. `None`
+//!   is returned only when `ctx.cancel` is set.
 //! - A single legal move skips the search (§3.4) and is reported at
 //!   depth 0 with a static-evaluation score — unless it delivers mate,
 //!   in which case it is reported as `Score::Mate(±1)`.
 //! - `max_depth == 0` still ranks every legal move (static evaluation
 //!   only, depth 0) so the engine never returns `None` without an abort
 //!   (§3.9 makes that an engine fault).
+
+use std::sync::atomic::Ordering;
 
 use crate::board::{Board, Color, Move, PieceKind, Square};
 use crate::engine::{
@@ -62,7 +65,7 @@ pub fn info() -> EngineInfo {
         id: "qwen4sc",
         name: "Qwen4",
         author: "Qwen4",
-        version: "0.1.1",
+        version: "0.1.2",
         description_key: "engine.qwen4.desc",
         multicore: false,
     }
@@ -87,6 +90,9 @@ impl ChessEngine for Qwen4Engine {
         req: &SearchRequest,
         ctx: &mut SearchContext<'_>,
     ) -> Option<SearchOutput> {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         // `req.purpose` and `req.seed` are intentionally unused: every
         // caller gets the same honest ranking (§3.6/§3.7), and the search
         // is deterministic without randomness.
@@ -120,7 +126,7 @@ impl ChessEngine for Qwen4Engine {
                 // board implementation. Never ignore it in release (the
                 // debug_assert arguments are compiled out there) — with no
                 // move actually played there is no honest ranking, so
-                // degrade to "no output", like an abort before any depth.
+                // degrade to "no output" (broken-board invariant, not a deadline abort).
                 return None;
             }
             let scored = if child.is_checkmate() {
@@ -145,28 +151,9 @@ impl ChessEngine for Qwen4Engine {
         if req.max_depth == 0 {
             // No search requested: rank every move by static evaluation
             // so the output contract still holds (never `None` unaborted).
-            let mut ranked: Vec<Candidate> = Vec::with_capacity(root_moves.len());
-            for m in &root_moves {
-                if st.tick() {
-                    return None; // aborted via ctx (§3.5)
-                }
-                let mut child = board.clone();
-                let played = child.play_trusted(m);
-                debug_assert!(played, "legal move must play");
-                if !played {
-                    // Unreachable invariant (see the single-move path); a
-                    // partial ranking would be dishonest, so no output.
-                    return None;
-                }
-                ranked.push(Candidate {
-                    rank: 0,
-                    score: Score::Cp(evaluate(&child)),
-                    depth: 0,
-                    move_uci: m.uci.clone(),
-                    pv: vec![m.uci.clone()],
-                });
-            }
-            rank_candidates(&mut ranked, board.turn());
+            let Some(ranked) = static_ranking(board, &root_moves) else {
+                return None;
+            };
             return Some(SearchOutput {
                 depth: 0,
                 nodes: st.nodes,
@@ -230,13 +217,29 @@ impl ChessEngine for Qwen4Engine {
         match last_completed {
             // Either every depth finished, or the deadline hit mid-iteration
             // and we fall back to the last completed one (§3.4/§3.5).
-            Some((depth, ranked)) => Some(SearchOutput {
-                depth,
-                nodes: st.nodes,
-                ranked,
-            }),
-            // Aborted before any depth completed (e.g. a 1 ms budget).
-            None => None,
+            Some((depth, ranked)) => {
+                if st.ctx.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                Some(SearchOutput {
+                    depth,
+                    nodes: st.nodes,
+                    ranked,
+                })
+            }
+            // Aborted before any depth completed (e.g. a 1 ms budget):
+            // return a complete deterministic static ranking on deadline;
+            // cancellation still returns None.
+            None => {
+                if st.ctx.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                static_ranking(board, &root_moves).map(|ranked| SearchOutput {
+                    depth: 0,
+                    nodes: st.nodes,
+                    ranked,
+                })
+            }
         }
     }
 }
@@ -723,6 +726,29 @@ fn rank_candidates(ranked: &mut [Candidate], stm: Color) {
     }
 }
 
+/// Complete deterministic depth-0 static ranking of every legal root move,
+/// used when a deadline abort happens before any depth completes.
+fn static_ranking(board: &Board, root_moves: &[Move]) -> Option<Vec<Candidate>> {
+    let mut ranked: Vec<Candidate> = Vec::with_capacity(root_moves.len());
+    for m in root_moves {
+        let mut child = board.clone();
+        let played = child.play_trusted(m);
+        debug_assert!(played, "legal move must play");
+        if !played {
+            return None;
+        }
+        ranked.push(Candidate {
+            rank: 0,
+            score: Score::Cp(evaluate(&child)),
+            depth: 0,
+            move_uci: m.uci.clone(),
+            pv: vec![m.uci.clone()],
+        });
+    }
+    rank_candidates(&mut ranked, board.turn());
+    Some(ranked)
+}
+
 // ---------------------------------------------------------------------------
 // Conformance tests (ENGINE_SPEC.md §4).
 // ---------------------------------------------------------------------------
@@ -947,7 +973,12 @@ mod tests {
     #[test]
     fn tiny_deadline_never_hangs() {
         let started = Instant::now();
-        let _ = run_on(&Board::startpos(), 4, 1); // Some or None, both fine
+        let out = run_on(&Board::startpos(), 4, 1)
+            .expect("deadline expiry must return a complete ranking, not None");
+        assert!(
+            crate::engine::validate_ranked(&Board::startpos(), &out.ranked).is_ok(),
+            "tiny-deadline ranking must be complete and legal"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "the engine ignored its deadline"

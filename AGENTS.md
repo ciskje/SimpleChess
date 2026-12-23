@@ -19,8 +19,9 @@ Two normative documents:
 - One repo, one environment: Rust 2021 + Slint + `shakmaty`, single
   binary (legacy eframe/egui fallback removed 2026-12-22),
   **100% offline at runtime** (no external engine, no
-  internet, no downloads; the sole socket is the local feedback TCP
-  port, §Feedback port — LAN/localhost traffic only, never egress).
+  internet, no downloads; the only sockets are the local feedback TCP
+  port and, in debug builds only, the local debug UI command port,
+  section Feedback port - LAN/localhost traffic only, never egress).
 - **Engines are pluggable and AI-authored**: one
   `src/engines/<multicore|singlecore>/<id>.rs` module per authoring AI
   (folder = its `multicore` flag) behind the `ChessEngine` trait, registered
@@ -72,6 +73,7 @@ SimpleChess/
                              //   names match their multicore twins)
     match.rs                 // engine-vs-engine runner (pure, §6.6)
     feedback.rs              // TCP feedback command port (§Feedback port)
+    debug_ui.rs              // debug-build-only screenshot/Win32 input helpers (§Feedback port)
     pieces.rs                // embedded piece PNGs → Slint images
     version.rs l10n.rs settings.rs log.rs bench.rs  // workflow modules (§below); bench.rs = CPU workloads for --bench
   tools/
@@ -155,9 +157,11 @@ Game:       Hint (shortcut undecided — see below)
             ○ Against engine / ○ Engine vs engine / ○ Analysis /
             ○ Two players / ○ Tournament                       (round radios in the mode
                                                                row and Game menu; persisted)
-            Difficulty ▸ ✓1 Beginner … ✓5 Advanced             (radio, persisted)
-            Opponent engine ▸ ✓<each registered engine>        (radio, persisted)
-            Analysis engine ▸ ✓<each registered engine>        (radio, persisted)
+            Opponent engine ▸ ✓<each registered engine>        (VsEngine only; radio, persisted)
+            White engine ▸ / Black engine ▸ ✓<each engine>     (Engine vs engine and
+                                                               Tournament; mirrors the panel
+                                                               White/Black selectors; radio)
+            Analysis engine ▸ ✓Auto / ✓<each registered engine> (every mode; radio)
 View:       ✓ Automatic analysis | ✓ Coach | ✓ Visual hints |
             ✓ Destination colors                                (checkable, persisted)
             — | Language ▸ ✓System default, English, Français, Italiano,
@@ -171,7 +175,12 @@ Normative details:
 
 - **Checkable/radio state is persisted** in settings (§Persistence) and
   the checkmark always shows the current value (MandelF Julia/Language
-  pattern). Toggling applies immediately, no restart.
+  pattern). Toggling applies immediately, no restart. Selecting a
+  different playing engine while a match runs also applies immediately
+  by restarting it with the new pairing (no silent wait for the next
+  Play); a background-paused Tournament in another mode is left alone.
+  In VsEngine a changed Opponent engine restarts a pending opponent
+  search on the opponent's turn.
 - **Shortcuts are claims**: every shortcut shown in a menu must work
   from anywhere in the window (egui `ctx.input` keyboard check each
   frame, ignoring text-field focus for letters). A shortcut that only
@@ -253,8 +262,9 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.13.0.0`** (unreleased; latest tag 0.12.0.0 released 2026-12-22). Update this line
-  in the same commit as any bump; `tools/check_release.py` fails the
+- **Current: `0.13.0.0`** (released 2026-12-23; tag
+  `simplechess-v0.13.0.303`, build `0.13.0.303`). Update this line in
+  the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
   user-visible intents are complete, stamp them in the same change —
@@ -327,7 +337,7 @@ gate + CHANGELOG "Verified:" lines):
    mate-in-1 and free-queen engine spots; eval symmetry spot;
    l10n stats (rows > 0, zero incomplete); **conformance loop over
    every registered engine** (mate-in-1, free queen, legal ranked
-   moves, tiny-deadline abort) — a new AI engine must pass it without
+   moves, tiny-deadline complete ranking) — a new AI engine must pass it without
    new test code, only registration. Run it in every milestone report.
 3. **`tools/check_release.py`** (stdlib only, exit 1 = do not release):
    l10n table integrity re-checked from source, `src/version.rs` vs
@@ -497,8 +507,38 @@ The running program exposes everything needed to analyze its behavior
   a bind failure (port taken, e.g. second instance) is logged and
   shown as a startup error dialog. Move/disable with `--port ADDR|off`
   / `SIMPLECHESS_BIND=ADDR` / `SIMPLECHESS_PORT=N|ADDR|off`.
-  This is the one socket allowed in the tree (enforced by
-  `tools/check_release.py`: socket tokens only in `feedback.rs`).
+  This is the only feedback socket allowed in the tree; socket tokens
+  remain only in `src/feedback.rs` (enforced by `tools/check_release.py`).
+
+- **Debug-only UI command port** (`#[cfg(debug_assertions)]` builds
+  only; same listener/protocol in `src/feedback.rs`, capture/input
+  helpers in `src/debug_ui.rs`): debug builds bind `127.0.0.1:8766` by
+  default (localhost only). Override with `SIMPLECHESS_DEBUG_PORT=off`
+  (disable), a bare port number `N` (`127.0.0.1:N`), or a full `ADDR`
+  (explicit LAN opt-in). Distinct debug banner
+  (`SimpleChess debug port. Type 'help'.`), same prompt and the
+  feedback port's console commands, plus: `shot [path]` writes a PNG
+  screenshot of the main window (default path
+  `simplechess-shot-<unix_ms>.png` in the temp dir; on Windows a full
+  native window GDI capture including the menu bar and any open popup
+  inside the window rect, on other platforms Slint's content-only window
+  snapshot; reply `saved <path> (<w>x<h>)`), `click <x> <y>
+  [left|right]`, `move <x> <y>`, and `key <combo>` (modifiers
+  `ctrl`/`control`, `shift`, `alt` plus named keys or a single ASCII
+  alphanumeric key; e.g. `ctrl+z`, `esc`, `f5`). Coordinates are
+  window-relative physical pixels matching the `shot` image;
+  `click`/`move`/`key` use real OS input and are Windows-only
+  (unsupported error elsewhere). `help` lists both debug and feedback
+  commands; any other line falls back to the normal console dispatcher
+  (`state`, `fen`, `mode`, `startmatch`, `quit`, ...). On Windows the
+  debug UI commands (`shot`, `click`, `move`, `key`, `help`) execute
+  directly on the debug port's client connection thread, so they keep
+  working while a native Win32 menu is open (its modal message loop
+  blocks the UI thread); console fallbacks still run on the UI thread
+  and therefore wait while a modal menu is open (the client gets an
+  empty reply after the 10 s timeout). Debug commands are logged briefly
+  (`debug: ...`). A bind failure is logged and ignored (no startup
+  dialog). Never expose either port beyond a trusted LAN.
 
 - **Log file**: every `log::add` line is mirrored to
   `<data-dir>/logs/simplechess-YYYY-MM-DD.log` (append, UTC timestamps).
@@ -623,3 +663,24 @@ decisions live in `QUESTIONS.md`.
   for distributed binaries).
 - **Slint port adds `arboard`** (clipboard copy actions): Slint 1.19
   std has no clipboard API.
+- **Slint 1.19 native-menu checkmark quirk (2026-12-23)**: Slint's
+  menu activation toggles a checkable item's `checked` property before
+  running `activated`, which removes a plain one-way `checked:`
+  binding; and the Muda/Win32 adapter skips updating a native menu item
+  when its cached entry looks unchanged, so re-clicking the current
+  item also leaves it unchecked. Mandated pattern for native checkable
+  menu groups: all radio-style groups (mode radios, engine lists,
+  Analysis engine list including Auto via the dedicated menu-only
+  `analysis-choices` model, Language, Theme) are one-way repeater items
+  rebuilt with fresh model Rc identities when the selection may have
+  changed; menu-selection callbacks start a non-bypassable two-refresh-
+  tick countdown (always wait both ticks, even if the selection signature
+  changed) so Muda first observes the activation toggle and then applies
+  the fresh model's checked state, while non-menu signature changes
+  rebuild immediately when the countdown is zero. Only the four direct
+  View toggles (Automatic analysis, Coach, Visual hints, Destination
+  colors) use a two-way `checked <=> root.<flag>` binding with the root
+  bool flag declared `in-out` (Slint rejects two-way links to `in`
+  properties). Never use title-prefix checkmark hacks or
+  `checkable: false` for these items. Re-test native menu checkmarks
+  after any Slint upgrade.

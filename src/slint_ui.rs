@@ -176,9 +176,20 @@ struct UiState {
     latest_analysis: Arc<AtomicU64>,
     latest_opponent: Arc<AtomicU64>,
     console_rx: Option<Arc<Mutex<mpsc::Receiver<crate::feedback::ConsoleMsg>>>>,
+    #[cfg(debug_assertions)]
+    debug_rx: Option<Arc<Mutex<mpsc::Receiver<crate::feedback::ConsoleMsg>>>>,
     snapshot_sig_stored: String,
     last_snapshot_check: Option<Instant>,
     squares_sig: RefCell<String>,
+    /// Selection signature for the native menu repeater models; a fresh
+    /// model identity recreates the menu items with live `checked`
+    /// bindings (Slint's activate setter removes a plain binding).
+    menu_models_sig: RefCell<String>,
+    /// Tick countdown for the native menu selection callbacks (including
+    /// re-clicking the current item): waits two refresh ticks before
+    /// replacing the models so Muda's cache first observes the checked
+    /// property toggle, then applies the rebuilt fresh model.
+    menu_models_refresh_ticks: std::cell::Cell<u8>,
     thinking_sig: RefCell<String>,
     thinking_at: RefCell<Option<Instant>>,
     thinking_depth: RefCell<u32>,
@@ -196,7 +207,6 @@ struct UiState {
     opp_depth: u32,
     opp_time_ms: u64,
     opp_budget_sig: RefCell<String>,
-    engine_pool_sig: RefCell<String>,
     match_records: Vec<GameRecord>,
     match_running: bool,
     match_paused: bool,
@@ -208,6 +218,9 @@ struct UiState {
     match_black_id: EngineId,
     match_cancel: Option<Arc<AtomicBool>>,
     match_pause: Option<Arc<AtomicBool>>,
+    /// Evaluator Arc shared with the live match runner (updated when
+    /// the Analysis engine selection changes mid-match).
+    match_eval_engine: Option<Arc<Mutex<EngineId>>>,
     /// Mode that owns the live runner (a paused background runner is
     /// resumed back into this mode).
     match_owner_mode: Mode,
@@ -372,6 +385,10 @@ impl Drop for UiState {
 
 impl UiState {
     fn new() -> Self {
+        // Tests run isolated and deterministic, never touch the user's profile.
+        #[cfg(test)]
+        let mut settings = Settings::default();
+        #[cfg(not(test))]
         let mut settings = Settings::load();
         settings.enforce_multicore_engines();
         let lang = l10n::resolve(&settings.language, l10n::system_locale().as_deref()).to_string();
@@ -447,9 +464,13 @@ impl UiState {
             latest_analysis,
             latest_opponent,
             console_rx: None,
+            #[cfg(debug_assertions)]
+            debug_rx: None,
             snapshot_sig_stored: String::new(),
             last_snapshot_check: None,
             squares_sig: RefCell::new(String::new()),
+            menu_models_sig: RefCell::new(String::new()),
+            menu_models_refresh_ticks: std::cell::Cell::new(0),
             thinking_sig: RefCell::new(String::new()),
             thinking_at: RefCell::new(None),
             thinking_depth: RefCell::new(0),
@@ -464,7 +485,6 @@ impl UiState {
             opp_depth,
             opp_time_ms,
             opp_budget_sig: RefCell::new(String::new()),
-            engine_pool_sig: RefCell::new(String::new()),
             match_records: Vec::new(),
             match_running: false,
             match_paused: false,
@@ -476,6 +496,7 @@ impl UiState {
             match_black_id,
             match_cancel: None,
             match_pause: None,
+            match_eval_engine: None,
             match_owner_mode: Mode::EngineMatch,
             preserve_history_for_next_game: false,
             match_handover: false,
@@ -501,21 +522,127 @@ impl UiState {
     }
 
     fn save_settings(&self) {
+        #[cfg(not(test))]
         self.settings.save();
     }
 
     /// Toggle the engine-pool filter (multi-core vs single-core) and keep
     /// every selection inside the newly active pool.
     fn set_multicore(&mut self, multicore: bool) {
+        let match_ids_before = (
+            self.settings.match_white.clone(),
+            self.settings.match_black.clone(),
+        );
         self.settings.multicore = multicore;
         self.settings.enforce_multicore_engines();
         self.save_settings();
+        self.sync_match_eval_engine();
         if self.mode.is_match_like() {
             self.match_eval = None;
             self.eval_trace.clear();
             self.material_trace.clear();
         } else {
             self.after_position_change();
+        }
+        let engines_changed = self.settings.match_white != match_ids_before.0
+            || self.settings.match_black != match_ids_before.1;
+        if engines_changed {
+            self.restart_running_match_for_engine_change();
+        }
+    }
+
+    fn sync_match_eval_engine(&self) {
+        if !self.match_running {
+            return;
+        }
+        if let Some(arc) = &self.match_eval_engine {
+            let id = self.live_match_eval_engine_id();
+            if let Ok(mut guard) = arc.lock() {
+                *guard = id;
+            }
+        }
+    }
+
+    fn match_engine_changed(&mut self, white: bool, idx: i32) {
+        let multicore = self.settings.multicore;
+        let selected = engine_name_at(idx, multicore).to_string();
+        let slot = if white {
+            &mut self.settings.match_white
+        } else {
+            &mut self.settings.match_black
+        };
+        if *slot == selected {
+            return;
+        }
+        *slot = selected;
+        self.save_settings();
+        self.restart_running_match_for_engine_change();
+    }
+
+    fn match_white_changed(&mut self, idx: i32) {
+        self.match_engine_changed(true, idx);
+    }
+
+    fn match_black_changed(&mut self, idx: i32) {
+        self.match_engine_changed(false, idx);
+    }
+
+    fn opponent_changed(&mut self, idx: i32) {
+        let multicore = self.settings.multicore;
+        let selected = engine_name_at(idx, multicore).to_string();
+        let changed = self.settings.opponent_engine != selected;
+        self.settings.opponent_engine = selected;
+        self.save_settings();
+        if changed
+            && self.mode == Mode::VsEngine
+            && !self.is_game_over()
+            && self.board.turn() != self.player_color
+            && !self.match_background_frozen()
+        {
+            self.after_position_change();
+        }
+    }
+
+    fn analysis_engine_changed(&mut self, idx: i32) {
+        let multicore = self.settings.multicore;
+        let selected = if idx < 0 {
+            "auto".to_string()
+        } else {
+            engine_name_at(idx, multicore).to_string()
+        };
+        if selected == self.settings.analysis_engine {
+            self.sync_match_eval_engine();
+            return;
+        }
+        self.settings.analysis_engine = selected;
+        self.save_settings();
+        self.sync_match_eval_engine();
+        self.after_position_change();
+    }
+
+    /// Restart a live match runner in its owner mode with the newly
+    /// selected engine pairing. A paused background runner belongs to
+    /// another mode and is left alone.
+    fn restart_running_match_for_engine_change(&mut self) {
+        if !self.match_running || self.mode != self.match_owner_mode {
+            return;
+        }
+        match self.mode {
+            Mode::EngineMatch => {
+                self.reset_board();
+                self.send_match_request(
+                    1,
+                    AppBoard::startpos().to_fen(),
+                    false,
+                    Mode::EngineMatch,
+                );
+                log::add("match restarted: engine selection changed");
+            }
+            Mode::Tournament => {
+                self.start_tournament();
+                log::add("match restarted: engine selection changed");
+            }
+            _ => {}
         }
     }
 
@@ -548,6 +675,18 @@ impl UiState {
 
     fn is_eval_engine(&self, id: &str) -> bool {
         id == self.analysis_engine_id()
+    }
+
+    /// Evaluator id for the live match runner. `auto` follows the
+    /// runner's actual Black player independent of the current UI mode,
+    /// so a background-paused Tournament keeps the engine pair it
+    /// started with.
+    fn live_match_eval_engine_id(&self) -> EngineId {
+        if self.settings.analysis_engine == "auto" {
+            self.match_black_id
+        } else {
+            crate::app::static_engine_id(&self.settings.analysis_engine)
+        }
     }
 
     fn color_name(&self, c: PieceColor) -> String {
@@ -614,12 +753,6 @@ impl UiState {
     /// in the background by a mode change must stay pausable/resumable.
     fn pause_enabled(&self) -> bool {
         self.match_running
-    }
-
-    /// Stop belongs to Tournament only: Engine vs Engine runs a single
-    /// game and every other mode has no series to stop.
-    fn stop_enabled(&self) -> bool {
-        self.mode == Mode::Tournament && self.match_running
     }
 
     fn can_hint(&self) -> bool {
@@ -1402,6 +1535,7 @@ impl UiState {
         }
         self.match_running = false;
         self.match_paused = false;
+        self.match_eval_engine = None;
         self.preserve_history_for_next_game = false;
         self.thinking_started = None;
         // Invalidate the stopped runner: its late events carry the old
@@ -2457,7 +2591,8 @@ impl UiState {
         self.match_seed = seed;
         self.match_white_id = crate::app::static_engine_id(&self.settings.match_white.clone());
         self.match_black_id = crate::app::static_engine_id(&self.settings.match_black.clone());
-        let eval_engine = Arc::new(Mutex::new(self.analysis_engine_id()));
+        let eval_engine = Arc::new(Mutex::new(self.live_match_eval_engine_id()));
+        self.match_eval_engine = Some(eval_engine.clone());
         let pause = Arc::new(AtomicBool::new(false));
         let req = MatchRequest {
             match_id,
@@ -3076,6 +3211,29 @@ impl UiState {
                 }
             }
         }
+        #[cfg(debug_assertions)]
+        self.setup_debug_port();
+    }
+
+    /// Debug-build-only local UI command port (AGENTS.md section
+    /// "Feedback port"): a bind failure is logged and ignored, never a
+    /// dialog, so a second debug instance still runs normally.
+    #[cfg(debug_assertions)]
+    fn setup_debug_port(&mut self) {
+        let Some(spec) = crate::feedback::resolve_debug_port_spec() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel::<crate::feedback::ConsoleMsg>();
+        match crate::feedback::bind_server(&spec) {
+            Ok((listener, addr)) => {
+                self.debug_rx = Some(Arc::new(Mutex::new(rx)));
+                log::add(&format!("debug port listening on {addr}"));
+                crate::feedback::spawn_debug_with_listener(listener, tx);
+            }
+            Err(e) => {
+                log::add(&format!("debug port bind {spec} failed: {e}"));
+            }
+        }
     }
 }
 
@@ -3493,20 +3651,6 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_player_color(if state.player_color == PieceColor::White { 0 } else { 1 });
     ui.set_multicore(state.settings.multicore);
     let multicore = state.settings.multicore;
-    let pool_sig = if multicore { "multicore" } else { "singlecore" };
-    {
-        let mut cached = state.engine_pool_sig.borrow_mut();
-        if *cached != pool_sig {
-            *cached = pool_sig.to_string();
-            drop(cached);
-            ui.set_engines(slint::ModelRc::new(slint::VecModel::from(
-                engines::engines_for_mode(multicore)
-                    .into_iter()
-                    .map(|i| slint::SharedString::from(engines::display_name(&i)))
-                    .collect::<Vec<_>>(),
-            )));
-        }
-    }
     ui.set_opponent_index(engine_index(&state.settings.opponent_engine, multicore));
     ui.set_analysis_auto(state.settings.analysis_engine == "auto");
     let analysis_id = if state.settings.analysis_engine == "auto" {
@@ -3522,6 +3666,21 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_coach_on(state.settings.coach_on);
     ui.set_show_hints(state.settings.show_hints);
     ui.set_move_colors(state.settings.move_colors);
+    let menu_sig = menu_models_sig(state);
+    let menu_models_stale = {
+        let cached = state.menu_models_sig.borrow();
+        *cached != menu_sig
+    };
+    let menu_ticks = state.menu_models_refresh_ticks.get();
+    if menu_ticks > 0 {
+        let remaining = menu_ticks - 1;
+        state.menu_models_refresh_ticks.set(remaining);
+        if remaining == 0 {
+            set_menu_models(ui, state);
+        }
+    } else if menu_models_stale {
+        set_menu_models(ui, state);
+    }
     ui.set_can_hint(state.can_hint());
     // Match charts (pinned block above the panel scroll area,
     // egui parity): score series + per-ply eval trace.
@@ -3661,7 +3820,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     // Side-panel sections (egui disposition): pinned score above,
     // scrollable opening/material/coach/thinking/history/match/
     // FEN/engines sections below.
-    let score_text = state
+    let score_parts = state
         .candidates
         .first()
         .map(|best| (best.score, state.search_depth))
@@ -3672,16 +3831,12 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                 None
             }
         })
-        .map(|(score, depth)| {
-            format!(
-                "{} · {} {}",
-                score.format(),
-                state.tr("app.depth_label", &[]),
-                depth
-            )
-        });
-    ui.set_show_score(score_text.is_some());
-    ui.set_score_text(score_text.unwrap_or_default().into());
+        .map(|(score, depth)| (score.format(), depth.to_string()));
+    ui.set_show_score(score_parts.is_some());
+    let (score_value, depth_value) = score_parts
+        .unwrap_or_else(|| (String::new(), String::new()));
+    ui.set_score_value(score_value.into());
+    ui.set_depth_value(depth_value.into());
     // Board arrows (64px cells on the 512 viewbox, square-center
     // anchored, 0.36 x 0.28 cell sharp head): solid green for the
     // Hint or last match move; dashed yellow (drawn under it in the
@@ -3708,25 +3863,24 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     let caps = |v: &[PieceKind]| -> String {
         v.iter().map(|k| k.letter().to_string()).collect::<Vec<_>>().join("")
     };
-    let caps_text = if mat.captured_by_white.is_empty() && mat.captured_by_black.is_empty() {
+    let captures = if mat.captured_by_white.is_empty() && mat.captured_by_black.is_empty() {
         String::new()
     } else {
-        format!(" · {}/{}", caps(&mat.captured_by_white), caps(&mat.captured_by_black))
+        format!("{}/{}", caps(&mat.captured_by_white), caps(&mat.captured_by_black))
     };
-    ui.set_material_text(
-        format!(
-            "{}: {:+.1}{}",
-            state.tr("app.material", &[]),
-            mat.diff_cp as f64 / 100.0,
-            caps_text
-        )
-        .into(),
-    );
+    ui.set_material_value(format!("{:+.1}", mat.diff_cp as f64 / 100.0).into());
+    ui.set_material_captures(captures.into());
     ui.set_show_coach(state.coach_message.is_some());
     ui.set_coach_text(state.coach_message.clone().unwrap_or_default().into());
-    let mut thinking = String::new();
+    let mut t_engine = String::new();
+    let mut t_depth = String::new();
+    let mut t_nodes = String::new();
+    let mut t_elapsed = String::new();
+    let mut t_best = String::new();
+    let mut t_pv = String::new();
     if let Some(eid) = state.thinking_engine {
-        let depth_text = if state.search_depth == 0 && state.thinking_max_depth > 0 {
+        t_engine = engine_name_of(eid);
+        t_depth = if state.search_depth == 0 && state.thinking_max_depth > 0 {
             format!("<={}", state.thinking_max_depth)
         } else if state.thinking_max_depth > 0 {
             format!("{}/{}", state.search_depth, state.thinking_max_depth)
@@ -3735,27 +3889,12 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         } else {
             "…".to_string()
         };
-        if state.book_active {
-            thinking.push_str(&format!("{} · {}\n", engine_name_of(eid), depth_text));
-        } else {
-            thinking.push_str(&format!(
-                "{} · {} {}\n",
-                engine_name_of(eid),
-                state.tr("app.depth_label", &[]),
-                depth_text
-            ));
-        }
         let elapsed = state
             .thinking_started
             .map(|t| t.elapsed().as_secs_f64())
             .unwrap_or(0.0);
-        thinking.push_str(&format!(
-            "{}: {} · {}: {:.1}s\n",
-            state.tr("app.nodes", &[]),
-            crate::app::format_nodes(state.thinking_nodes),
-            state.tr("app.elapsed", &[]),
-            elapsed
-        ));
+        t_nodes = crate::app::format_nodes(state.thinking_nodes);
+        t_elapsed = format!("{:.1}s", elapsed);
         if let Some(best) = state.thinking_best() {
             let san = state
                 .board
@@ -3764,20 +3903,23 @@ fn refresh(ui: &AppWindow, state: &UiState) {
                 .find(|m| m.uci == best.move_uci)
                 .map(|m| state.board.san_of(&m))
                 .unwrap_or_else(|| best.move_uci.clone());
-            thinking.push_str(&format!(
-                "{}: {} {}\n",
-                state.tr("app.best_so_far", &[]),
-                san,
-                best.score.format()
-            ));
-            thinking.push_str(&format!("pv: {}\n", pv_san_line(&state.board, &best.pv)));
+            t_best = format!("{} {}", san, best.score.format());
+            t_pv = pv_san_line(&state.board, &best.pv);
         }
     }
     ui.set_show_thinking(state.thinking_engine.is_some());
-    // Publish the thinking text at intervals (owner request):
+    // Publish the thinking fields at intervals (owner request):
     // at most every 400ms, but immediately on a depth change or
     // when the search ends, so the PV line stays readable
     // instead of being rewritten on every 50ms poll.
+    let thinking = if state.thinking_engine.is_some() {
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            t_engine, t_depth, t_nodes, t_elapsed, t_best, t_pv
+        )
+    } else {
+        String::new()
+    };
     let mut sig = state.thinking_sig.borrow_mut();
     let mut at = state.thinking_at.borrow_mut();
     let mut last_depth = state.thinking_depth.borrow_mut();
@@ -3788,16 +3930,25 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         || at.map_or(true, |t| {
             t.elapsed() >= std::time::Duration::from_millis(400)
         });
-    if due {
+    let publish = if due {
         *sig = thinking;
         *at = Some(Instant::now());
         *last_depth = state.search_depth;
-    }
-    let published = sig.clone();
+        Some((t_engine, t_depth, t_nodes, t_elapsed, t_best, t_pv))
+    } else {
+        None
+    };
     drop(sig);
     drop(at);
     drop(last_depth);
-    ui.set_thinking_text(published.into());
+    if let Some((engine, depth, nodes, elapsed, best, pv)) = publish {
+        ui.set_thinking_engine(engine.into());
+        ui.set_thinking_depth(depth.into());
+        ui.set_thinking_nodes(nodes.into());
+        ui.set_thinking_elapsed(elapsed.into());
+        ui.set_thinking_best(best.into());
+        ui.set_thinking_pv(pv.into());
+    }
     let history_text = if state.san_history.is_empty() {
         state.tr("app.none", &[])
     } else {
@@ -3890,7 +4041,6 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     );
     ui.set_play_enabled(state.play_enabled());
     ui.set_pause_enabled(state.pause_enabled());
-    ui.set_stop_enabled(state.stop_enabled());
     ui.set_tip_pause(
         state
             .tr(if state.match_paused { "tip.resume" } else { "tip.pause" }, &[])
@@ -3968,18 +4118,34 @@ fn theme_index(setting: &str) -> i32 {
     }
 }
 
-fn apply_labels(ui: &AppWindow, state: &UiState) {
-    ui.set_new_game_label(state.tr("app.new_game", &[]).into());
-    ui.set_undo_label(state.tr("app.undo", &[]).into());
-    ui.set_flip_label(state.tr("app.flip", &[]).into());
-    ui.set_hint_label(state.tr("app.hint", &[]).into());
-    ui.set_difficulty_label(state.tr("app.difficulty", &[]).into());
-    ui.set_opponent_label(state.tr("app.opponent_engine", &[]).into());
-    ui.set_analysis_label(state.tr("app.analysis_engine", &[]).into());
-    ui.set_auto_label(state.tr("app.auto", &[]).into());
-    ui.set_language_label(state.tr("app.language", &[]).into());
-    ui.set_theme_label(state.tr("app.theme", &[]).into());
-    ui.set_load_label(state.tr("app.load_position", &[]).into());
+fn menu_models_sig(state: &UiState) -> String {
+    let multicore = state.settings.multicore;
+    let analysis_auto = state.settings.analysis_engine == "auto";
+    let analysis_id = if analysis_auto {
+        state.analysis_engine_id()
+    } else {
+        state.settings.analysis_engine.as_str()
+    };
+    [
+        mode_index(state.mode).to_string(),
+        (multicore as u8).to_string(),
+        engine_index(&state.settings.opponent_engine, multicore).to_string(),
+        engine_index(&state.settings.match_white, multicore).to_string(),
+        engine_index(&state.settings.match_black, multicore).to_string(),
+        (analysis_auto as u8).to_string(),
+        engine_index(analysis_id, multicore).to_string(),
+        language_index(&state.settings.language).to_string(),
+        theme_index(&state.settings.theme).to_string(),
+        state.lang.clone(),
+    ]
+    .join("|")
+}
+
+/// Set fresh model Rc identities for every native-menu repeater group.
+/// Slint's menu activate toggles `checked` via a property set that
+/// removes a plain binding; recreating the MenuItem instances restores
+/// live bindings for all items in the group.
+fn set_menu_models(ui: &AppWindow, state: &UiState) {
     ui.set_mode_labels(slint::ModelRc::new(slint::VecModel::from(vec![
         slint::SharedString::from(state.tr("app.mode_vs", &[])),
         slint::SharedString::from(state.tr("app.mode_match", &[])),
@@ -3987,15 +4153,18 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
         slint::SharedString::from(state.tr("app.mode_two", &[])),
         slint::SharedString::from(state.tr("app.mode_tournament", &[])),
     ])));
-    ui.set_level_labels(slint::ModelRc::new(slint::VecModel::from(
-        (1..=5u8)
-            .map(|lvl| slint::SharedString::from(state.tr(&format!("app.level{lvl}"), &[])))
-            .collect::<Vec<_>>(),
+    let engine_names = engines::engines_for_mode(state.settings.multicore)
+        .into_iter()
+        .map(|i| slint::SharedString::from(engines::display_name(&i)))
+        .collect::<Vec<_>>();
+    ui.set_engines(slint::ModelRc::new(slint::VecModel::from(
+        engine_names.clone(),
     )));
-    ui.set_color_labels(slint::ModelRc::new(slint::VecModel::from(vec![
-        slint::SharedString::from(state.tr("app.white", &[])),
-        slint::SharedString::from(state.tr("app.black", &[])),
-    ])));
+    let mut analysis_choices = vec![slint::SharedString::from(state.tr("app.auto", &[]))];
+    analysis_choices.extend(engine_names);
+    ui.set_analysis_choices(slint::ModelRc::new(slint::VecModel::from(
+        analysis_choices,
+    )));
     ui.set_languages(slint::ModelRc::new(slint::VecModel::from(
         std::iter::once(state.tr("app.system_default", &[]))
             .chain(l10n::AUTONYMS.iter().map(|s| s.to_string()))
@@ -4009,6 +4178,33 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
         slint::SharedString::from(state.tr("app.theme_light", &[])),
         slint::SharedString::from(state.tr("app.theme_dark", &[])),
     ])));
+    *state.menu_models_sig.borrow_mut() = menu_models_sig(state);
+    state.menu_models_refresh_ticks.set(0);
+}
+
+fn apply_labels(ui: &AppWindow, state: &UiState) {
+    ui.set_new_game_label(state.tr("app.new_game", &[]).into());
+    ui.set_undo_label(state.tr("app.undo", &[]).into());
+    ui.set_flip_label(state.tr("app.flip", &[]).into());
+    ui.set_hint_label(state.tr("app.hint", &[]).into());
+    ui.set_difficulty_label(state.tr("app.difficulty", &[]).into());
+    ui.set_opponent_label(state.tr("app.opponent_engine", &[]).into());
+    ui.set_white_engine_label(state.tr("app.white_engine", &[]).into());
+    ui.set_black_engine_label(state.tr("app.black_engine", &[]).into());
+    ui.set_analysis_label(state.tr("app.analysis_engine", &[]).into());
+    ui.set_auto_label(state.tr("app.auto", &[]).into());
+    ui.set_language_label(state.tr("app.language", &[]).into());
+    ui.set_theme_label(state.tr("app.theme", &[]).into());
+    ui.set_load_label(state.tr("app.load_position", &[]).into());
+    ui.set_level_labels(slint::ModelRc::new(slint::VecModel::from(
+        (1..=5u8)
+            .map(|lvl| slint::SharedString::from(state.tr(&format!("app.level{lvl}"), &[])))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_color_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+        slint::SharedString::from(state.tr("app.white", &[])),
+        slint::SharedString::from(state.tr("app.black", &[])),
+    ])));
     ui.set_opp_budget_kind_options(slint::ModelRc::new(slint::VecModel::from(vec![
         slint::SharedString::from(state.tr("app.budget_depth", &[])),
         slint::SharedString::from(state.tr("app.budget_time", &[])),
@@ -4016,7 +4212,6 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     refresh_opp_budget_values(ui, state);
     ui.set_match_play_label(state.tr("app.play", &[]).into());
     ui.set_match_pause_label(state.tr("app.pause", &[]).into());
-    ui.set_match_stop_label(state.tr("app.stop_match", &[]).into());
     ui.set_match_games_options(slint::ModelRc::new(slint::VecModel::from(
         MATCH_GAME_PRESETS
             .iter()
@@ -4045,6 +4240,15 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_promotion_cancel_label(state.tr("dialog.close", &[]).into());
     ui.set_coach_heading_label(state.tr("view.coach", &[]).into());
     ui.set_thinking_label(state.tr("app.thinking", &[]).into());
+    ui.set_score_label(state.tr("app.score", &[]).into());
+    ui.set_depth_label(state.tr("app.depth_label", &[]).into());
+    ui.set_opening_label(state.tr("app.opening", &[]).into());
+    ui.set_material_label(state.tr("app.material", &[]).into());
+    ui.set_engine_label(state.tr("app.engine", &[]).into());
+    ui.set_nodes_label(state.tr("app.nodes", &[]).into());
+    ui.set_elapsed_label(state.tr("app.elapsed", &[]).into());
+    ui.set_best_label(state.tr("app.best", &[]).into());
+    ui.set_pv_label(state.tr("app.pv", &[]).into());
     ui.set_history_label(state.tr("app.history", &[]).into());
     ui.set_games_label(state.tr("app.games", &[]).into());
     ui.set_budget_label(state.tr("app.budget", &[]).into());
@@ -4057,7 +4261,6 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_tip_hint(state.tr("tip.hint", &[]).into());
     ui.set_tip_play(state.tr("tip.play", &[]).into());
     ui.set_tip_pause(state.tr("tip.pause", &[]).into());
-    ui.set_tip_stop(state.tr("tip.stop", &[]).into());
     ui.set_tip_history_back(state.tr("tip.history_back", &[]).into());
     ui.set_tip_history_forward(state.tr("tip.history_forward", &[]).into());
     ui.set_tip_opening_end(state.tr("tip.opening_end", &[]).into());
@@ -4180,6 +4383,8 @@ fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
     let Some(ui) = ui_weak.upgrade() else {
         return;
     };
+    #[cfg(debug_assertions)]
+    handle_debug_messages(&ui, state);
     let mut st = state.borrow_mut();
     // Drain engine-thread events.
     let mut events = Vec::new();
@@ -4276,6 +4481,70 @@ fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
         refresh(&ui, &st);
     }
     state.borrow_mut().persist_window_bounds(&ui);
+}
+
+#[cfg(debug_assertions)]
+fn handle_debug_messages(ui: &AppWindow, state: &Rc<RefCell<UiState>>) {
+    let rx = {
+        let st = state.borrow();
+        st.debug_rx.clone()
+    };
+    let Some(rx) = rx else {
+        return;
+    };
+    let mut handled = 0usize;
+    loop {
+        if handled >= 16 {
+            break;
+        }
+        handled += 1;
+        let msg = {
+            let lock = rx.lock().unwrap();
+            lock.try_recv()
+        };
+        match msg {
+            Ok(crate::feedback::ConsoleMsg::Request { line, reply }) => {
+                let (out, quit) = handle_debug_command(ui, state, &line);
+                let _ = reply.send(out);
+                if quit {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+            Ok(crate::feedback::ConsoleMsg::Line(line)) => {
+                let (out, quit) = handle_debug_command(ui, state, &line);
+                print!("{out}");
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                if quit {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+fn handle_debug_command(
+    ui: &AppWindow,
+    state: &Rc<RefCell<UiState>>,
+    raw: &str,
+) -> (String, bool) {
+    let line = raw.trim();
+    if line.is_empty() {
+        return (String::new(), false);
+    }
+    if let Some(cmd) = crate::debug_ui::parse_command(line) {
+        return (
+            crate::debug_ui::execute_with_window(&cmd, ui.window()),
+            false,
+        );
+    }
+    let (out, quit) = {
+        let mut st = state.borrow_mut();
+        st.execute_console(line)
+    };
+    (out, quit)
 }
 
 pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
@@ -4379,13 +4648,11 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             refresh(&ui, &st.borrow());
         }
     });
-    let ui_weak = ui.as_weak();
     let st = state.clone();
     ui.on_mode_changed(move |idx| {
-        if let Some(ui) = ui_weak.upgrade() {
-            st.borrow_mut().set_mode(mode_from_index(idx));
-            refresh(&ui, &st.borrow());
-        }
+        let mut s = st.borrow_mut();
+        s.set_mode(mode_from_index(idx));
+        s.menu_models_refresh_ticks.set(2);
     });
     let st = state.clone();
     ui.on_level_changed(move |lvl| {
@@ -4409,26 +4676,14 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let st = state.clone();
     ui.on_opponent_changed(move |idx| {
         let mut s = st.borrow_mut();
-        let multicore = s.settings.multicore;
-        s.settings.opponent_engine = engine_name_at(idx, multicore).to_string();
-        s.save_settings();
+        s.opponent_changed(idx);
+        s.menu_models_refresh_ticks.set(2);
     });
-    let ui_weak = ui.as_weak();
     let st = state.clone();
     ui.on_analysis_changed(move |idx| {
-        if let Some(ui) = ui_weak.upgrade() {
-            let mut s = st.borrow_mut();
-            let multicore = s.settings.multicore;
-            s.settings.analysis_engine = if idx < 0 {
-                "auto".to_string()
-            } else {
-                engine_name_at(idx, multicore).to_string()
-            };
-            s.save_settings();
-            s.after_position_change();
-            drop(s);
-            refresh(&ui, &st.borrow());
-        }
+        let mut s = st.borrow_mut();
+        s.analysis_engine_changed(idx);
+        s.menu_models_refresh_ticks.set(2);
     });
     let ui_weak = ui.as_weak();
     let st = state.clone();
@@ -4449,9 +4704,9 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             };
             let mut s = st.borrow_mut();
             s.set_language(code);
+            s.menu_models_refresh_ticks.set(2);
             drop(s);
             apply_labels(&ui, &st.borrow());
-            refresh(&ui, &st.borrow());
         }
     });
     let st = state.clone();
@@ -4463,6 +4718,7 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             _ => "system".into(),
         };
         s.save_settings();
+        s.menu_models_refresh_ticks.set(2);
     });
     let st = state.clone();
     ui.on_focus_fen(move || {
@@ -4515,30 +4771,17 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             refresh(&ui, &st.borrow());
         }
     });
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    ui.on_match_stop(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            let mut s = st.borrow_mut();
-            log::add("match stopped by user");
-            s.stop_match_internal();
-            drop(s);
-            refresh(&ui, &st.borrow());
-        }
-    });
     let st = state.clone();
     ui.on_match_white_changed(move |idx| {
         let mut s = st.borrow_mut();
-        let multicore = s.settings.multicore;
-        s.settings.match_white = engine_name_at(idx, multicore).to_string();
-        s.save_settings();
+        s.match_white_changed(idx);
+        s.menu_models_refresh_ticks.set(2);
     });
     let st = state.clone();
     ui.on_match_black_changed(move |idx| {
         let mut s = st.borrow_mut();
-        let multicore = s.settings.multicore;
-        s.settings.match_black = engine_name_at(idx, multicore).to_string();
-        s.save_settings();
+        s.match_black_changed(idx);
+        s.menu_models_refresh_ticks.set(2);
     });
     let st = state.clone();
     ui.on_match_games_changed(move |idx| {
@@ -4892,6 +5135,51 @@ mod tests {
         assert!(text.find("• Qwen4 ⚡").expect("multi-core entry") > multi);
         assert!(text.find("• Argon").expect("single-core entry") > single);
         assert!(engines < multi && multi < single, "{text}");
+    }
+
+    #[test]
+    fn menu_models_sig_tracks_selection_inputs() {
+        let mut st = UiState::new();
+        st.mode = Mode::VsEngine;
+        st.settings.multicore = false;
+        st.settings.opponent_engine = "qwen4sc".into();
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "glimmersc".into();
+        st.settings.analysis_engine = "auto".into();
+        st.settings.language = "auto".into();
+        st.settings.theme = "dark".into();
+        st.lang = "en".into();
+        let base = menu_models_sig(&st);
+        st.mode = Mode::Analysis;
+        assert_ne!(menu_models_sig(&st), base, "mode");
+        st.mode = Mode::VsEngine;
+        st.settings.multicore = true;
+        assert_ne!(menu_models_sig(&st), base, "multicore");
+        st.settings.multicore = false;
+        st.settings.opponent_engine = "argon".into();
+        assert_ne!(menu_models_sig(&st), base, "opponent index");
+        st.settings.opponent_engine = "qwen4sc".into();
+        st.settings.match_white = "argon".into();
+        assert_ne!(menu_models_sig(&st), base, "match white index");
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "argon".into();
+        assert_ne!(menu_models_sig(&st), base, "match black index");
+        st.settings.match_black = "glimmersc".into();
+        st.settings.analysis_engine = "argon".into();
+        assert_ne!(menu_models_sig(&st), base, "analysis auto/index");
+        st.settings.analysis_engine = "qwen4sc".into();
+        let explicit_base = menu_models_sig(&st);
+        st.settings.analysis_engine = "argon".into();
+        assert_ne!(menu_models_sig(&st), explicit_base, "analysis index");
+        st.settings.analysis_engine = "auto".into();
+        st.settings.language = "it".into();
+        assert_ne!(menu_models_sig(&st), base, "language index");
+        st.settings.language = "auto".into();
+        st.settings.theme = "light".into();
+        assert_ne!(menu_models_sig(&st), base, "theme index");
+        st.settings.theme = "dark".into();
+        st.lang = "it".into();
+        assert_ne!(menu_models_sig(&st), base, "resolved lang");
     }
 
     #[test]
@@ -5398,7 +5686,6 @@ mod tests {
         let before = st.history.len();
         st.undo();
         assert_eq!(st.history.len(), before, "Undo blocked by background Tournament");
-        assert!(!st.stop_enabled(), "Stop stays Tournament-only");
         assert!(st.pause_enabled());
         st.cancel_searches();
         st.stop_match_internal();
@@ -5474,32 +5761,28 @@ mod tests {
     }
 
     #[test]
-    fn pause_stop_stay_active_for_background_match() {
+    fn pause_stays_active_for_background_match() {
         let mut st = UiState::new();
-        // Idle human mode: the whole transport is off.
+        // Idle human mode: pause is off.
         st.mode = Mode::Analysis;
         st.match_owner_mode = Mode::Tournament;
         st.match_running = false;
         assert!(!st.pause_enabled());
-        assert!(!st.stop_enabled());
         // Paused background match (mode switched away): Pause stays
-        // active, Play is blocked by the frozen board, and Stop is
-        // Tournament-only.
+        // active and Play is blocked by the frozen board.
         st.match_running = true;
         st.match_paused = true;
         assert!(st.pause_enabled(), "Pause toggles a paused match");
-        assert!(!st.stop_enabled(), "Stop is Tournament-only");
         assert!(!st.play_enabled(), "Play cannot resume a background runner");
         st.match_paused = false;
         assert!(st.pause_enabled());
-        assert!(!st.stop_enabled());
-        // Stop is enabled only in Tournament while its runner runs.
+        // In Tournament too, Pause stays active while its runner runs.
         st.mode = Mode::Tournament;
         st.match_owner_mode = Mode::Tournament;
         st.match_running = true;
-        assert!(st.stop_enabled(), "Stop enabled in Tournament while running");
+        assert!(st.pause_enabled());
         st.match_running = false;
-        assert!(!st.stop_enabled(), "idle Tournament has nothing to stop");
+        assert!(!st.pause_enabled(), "idle Tournament has no live runner to pause");
         for mode in [
             Mode::VsEngine,
             Mode::Analysis,
@@ -5508,7 +5791,7 @@ mod tests {
         ] {
             st.mode = mode;
             st.match_running = true;
-            assert!(!st.stop_enabled(), "Stop hidden outside Tournament ({mode:?})");
+            assert!(st.pause_enabled(), "Pause controls any live match ({mode:?})");
         }
     }
 
@@ -5705,6 +5988,324 @@ mod tests {
         assert!(!st.preserve_history_for_next_game);
         assert_eq!(st.board.to_fen(), AppBoard::startpos().to_fen());
         assert!(st.history.is_empty(), "fresh series starts from a clean board");
+        st.stop_match_internal();
+    }
+
+    #[test]
+    fn match_engine_change_restarts_running_single_game() {
+        let mut st = prepare_play_test_state();
+        st.settings.multicore = false;
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "glimmersc".into();
+        st.mode = Mode::EngineMatch;
+        st.trigger_play();
+        assert!(st.match_running);
+        assert_eq!(st.match_owner_mode, Mode::EngineMatch);
+        assert_eq!(st.match_total, 1);
+        let old_counter = st.match_counter;
+        let old_cancel = st.match_cancel.clone().expect("runner cancel token");
+        assert!(!old_cancel.load(Ordering::Relaxed));
+        // Simulate an in-progress game and stale series state.
+        st.history = vec!["e2e4".into()];
+        st.san_history = vec!["e4".into()];
+        st.fen_stack = vec![AppBoard::startpos().to_fen()];
+        st.match_records = vec![test_record("1-0")];
+        st.preserve_history_for_next_game = true;
+        st.board = AppBoard::from_fen(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        )
+        .unwrap();
+        let new_white_idx = engine_index("argon", false);
+        st.match_white_changed(new_white_idx);
+        assert_eq!(st.settings.match_white, "argon");
+        assert!(st.match_running);
+        assert_eq!(st.match_owner_mode, Mode::EngineMatch);
+        assert_eq!(st.match_total, 1);
+        assert_eq!(st.match_white_id, "argon");
+        assert_eq!(st.match_black_id, "glimmersc");
+        assert!(st.match_counter > old_counter);
+        assert!(old_cancel.load(Ordering::Relaxed), "old runner cancelled");
+        assert!(!st.match_paused, "restarted match runs unpaused");
+        assert!(!st.preserve_history_for_next_game);
+        assert_eq!(st.board.to_fen(), AppBoard::startpos().to_fen());
+        assert!(st.history.is_empty());
+        assert!(st.san_history.is_empty());
+        assert!(st.fen_stack.is_empty());
+        assert!(st.match_records.is_empty());
+        // Stale events from the cancelled runner are discarded after a
+        // restart (old match id).
+        st.on_match_event(MatchEventMsg::MovePlayed {
+            match_id: old_counter,
+            game_index: 0,
+            ply: 99,
+            uci: "a2a3".into(),
+            engine_id: "qwen4sc".into(),
+            nodes: 0,
+            score: Score::Cp(0),
+            book: false,
+        });
+        st.on_match_event(MatchEventMsg::Ended {
+            match_id: old_counter,
+            games: vec![test_record("0-1")],
+        });
+        assert!(st.match_running, "live restarted match still running");
+        assert_eq!(st.board.to_fen(), AppBoard::startpos().to_fen());
+        assert!(st.history.is_empty(), "stale move ignored");
+        assert!(st.match_records.is_empty(), "stale series end ignored");
+        // Re-selecting the active engine does not restart again.
+        let counter_after_restart = st.match_counter;
+        let current_cancel = st.match_cancel.clone().expect("new cancel token");
+        st.match_white_changed(new_white_idx);
+        assert_eq!(st.match_counter, counter_after_restart, "same selection is a no-op");
+        assert!(!current_cancel.load(Ordering::Relaxed), "live runner untouched");
+        st.stop_match_internal();
+
+        // Idle EngineMatch (no runner): selection updates settings only.
+        let mut idle = prepare_play_test_state();
+        idle.settings.multicore = false;
+        idle.settings.match_white = "qwen4sc".into();
+        idle.settings.match_black = "glimmersc".into();
+        idle.mode = Mode::EngineMatch;
+        idle.match_running = false;
+        idle.match_counter = 0;
+        idle.match_cancel = None;
+        idle.match_white_changed(new_white_idx);
+        assert_eq!(idle.settings.match_white, "argon");
+        assert!(!idle.match_running, "idle match is not started");
+        assert_eq!(idle.match_counter, 0, "no runner launched");
+    }
+
+    #[test]
+    fn match_engine_change_restarts_running_tournament() {
+        let mut st = prepare_play_test_state();
+        st.settings.multicore = false;
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "glimmersc".into();
+        st.mode = Mode::Tournament;
+        st.match_games = 4;
+        st.trigger_play();
+        assert!(st.match_running);
+        assert_eq!(st.match_owner_mode, Mode::Tournament);
+        assert_eq!(st.match_total, 4);
+        let old_counter = st.match_counter;
+        let old_cancel = st.match_cancel.clone().expect("runner cancel token");
+        // Stale series progress before the change.
+        st.match_records = vec![test_record("1-0")];
+        st.match_current = 2;
+        st.history = vec!["e2e4".into()];
+        let new_black_idx = engine_index("argon", false);
+        st.match_black_changed(new_black_idx);
+        assert_eq!(st.settings.match_black, "argon");
+        assert!(st.match_running);
+        assert_eq!(st.match_owner_mode, Mode::Tournament);
+        assert_eq!(st.match_total, 4, "fresh series keeps the configured Games count");
+        assert_eq!(st.match_black_id, "argon");
+        assert_eq!(st.match_white_id, "qwen4sc");
+        assert!(st.match_counter > old_counter);
+        assert!(old_cancel.load(Ordering::Relaxed), "old series cancelled");
+        assert!(!st.match_paused);
+        assert!(!st.preserve_history_for_next_game);
+        assert_eq!(st.board.to_fen(), AppBoard::startpos().to_fen());
+        assert!(st.history.is_empty());
+        assert!(st.match_records.is_empty(), "standings reset");
+        assert_eq!(st.match_current, 0);
+        st.stop_match_internal();
+    }
+
+    #[test]
+    fn match_engine_change_leaves_background_frozen_tournament_alone() {
+        let mut st = prepare_play_test_state();
+        st.settings.multicore = false;
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "glimmersc".into();
+        st.mode = Mode::Tournament;
+        st.match_games = 4;
+        st.trigger_play();
+        st.set_mode(Mode::Analysis);
+        assert!(st.match_running && st.match_paused);
+        assert_eq!(st.mode, Mode::Analysis);
+        assert_eq!(st.match_owner_mode, Mode::Tournament);
+        assert!(st.match_background_frozen());
+        let counter = st.match_counter;
+        let pause = st.match_pause.clone().expect("pause flag");
+        let old_cancel = st.match_cancel.clone().expect("cancel token");
+        let new_white_idx = engine_index("argon", false);
+        st.match_white_changed(new_white_idx);
+        assert_eq!(st.settings.match_white, "argon", "setting still updates");
+        assert_eq!(st.match_counter, counter, "background runner not restarted");
+        assert_eq!(st.match_white_id, "qwen4sc", "live runner keeps old engine");
+        assert_eq!(st.match_owner_mode, Mode::Tournament);
+        assert!(st.match_running && st.match_paused);
+        assert!(pause.load(Ordering::Relaxed), "pause flag untouched");
+        assert!(!old_cancel.load(Ordering::Relaxed), "runner not cancelled");
+        st.cancel_searches();
+        st.stop_match_internal();
+    }
+
+    #[test]
+    fn opponent_engine_change_restarts_pending_search_only_on_opponent_turn() {
+        let mut st = prepare_play_test_state();
+        st.settings.multicore = false;
+        st.settings.analysis_engine = "auto".into();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.settings.opponent_engine = "qwen4sc".into();
+        st.mode = Mode::VsEngine;
+        st.player_color = PieceColor::White;
+        st.board = AppBoard::from_fen(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        )
+        .unwrap();
+        st.after_position_change();
+        let old = st.opponent_pending.as_ref().expect("pending opponent search");
+        let old_id = old.id;
+        let old_cancel = old.cancel.clone();
+        assert_eq!(old.engine_id, "qwen4sc");
+        let second_idx = engine_index("argon", false);
+        st.opponent_changed(second_idx);
+        assert_eq!(st.settings.opponent_engine, "argon");
+        assert!(old_cancel.load(Ordering::Relaxed), "old opponent search cancelled");
+        let new = st.opponent_pending.as_ref().expect("restarted opponent search");
+        assert_ne!(new.id, old_id);
+        assert_eq!(new.engine_id, "argon");
+        assert!(!new.cancel.load(Ordering::Relaxed));
+        assert!(st.request_counter >= new.id);
+        // Re-selecting the same Analysis engine does not restart the
+        // pending opponent search.
+        let pending_id = new.id;
+        let pending_cancel = new.cancel.clone();
+        st.analysis_engine_changed(-1);
+        assert_eq!(
+            st.opponent_pending.as_ref().map(|p| p.id),
+            Some(pending_id),
+            "same analysis engine keeps pending search"
+        );
+        assert!(!pending_cancel.load(Ordering::Relaxed));
+        st.cancel_searches();
+
+        // Human's turn: selection updates settings without a search.
+        st.board = AppBoard::startpos();
+        let third_idx = engine_index("glimmersc", false);
+        st.opponent_changed(third_idx);
+        assert_eq!(st.settings.opponent_engine, "glimmersc");
+        assert!(st.opponent_pending.is_none(), "no search on human turn");
+
+        // Terminal position with the opponent side to move: no search either.
+        st.board = AppBoard::from_fen("4R1k1/5ppp/8/8/8/8/8/6K1 b - - 1 1").unwrap();
+        assert!(st.is_game_over());
+        assert_ne!(st.board.turn(), st.player_color);
+        let fourth_idx = engine_index("mistral5nanosc", false);
+        st.opponent_changed(fourth_idx);
+        assert_eq!(st.settings.opponent_engine, "mistral5nanosc");
+        assert!(st.opponent_pending.is_none(), "no search on a finished game");
+        st.cancel_searches();
+    }
+
+    #[test]
+    fn analysis_engine_change_updates_live_match_evaluator() {
+        let mut st = prepare_play_test_state();
+        st.settings.multicore = false;
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "glimmersc".into();
+        st.settings.analysis_engine = "auto".into();
+        st.mode = Mode::EngineMatch;
+        st.trigger_play();
+        let arc = st.match_eval_engine.clone().expect("live evaluator Arc");
+        assert_eq!(
+            *arc.lock().unwrap(),
+            "glimmersc",
+            "auto resolves to match_black in a match"
+        );
+        let idx = engine_index("argon", false);
+        st.analysis_engine_changed(idx);
+        assert_eq!(st.settings.analysis_engine, "argon");
+        assert_eq!(*arc.lock().unwrap(), "argon", "live evaluator switched");
+        st.analysis_engine_changed(-1);
+        assert_eq!(st.settings.analysis_engine, "auto");
+        assert_eq!(
+            *arc.lock().unwrap(),
+            "glimmersc",
+            "auto resolves to match_black again"
+        );
+        assert!(st.match_running);
+        st.stop_match_internal();
+        assert!(st.match_eval_engine.is_none(), "stopped runner clears the evaluator Arc");
+    }
+
+    #[test]
+    fn multicore_toggle_restarts_running_match_and_syncs_evaluator() {
+        let mut st = prepare_play_test_state();
+        st.settings.multicore = true;
+        st.settings.match_white = "qwen4".into();
+        st.settings.match_black = "glimmer".into();
+        st.settings.analysis_engine = "auto".into();
+        st.mode = Mode::EngineMatch;
+        st.trigger_play();
+        assert!(st.match_running);
+        assert_eq!(st.match_white_id, "qwen4");
+        assert_eq!(st.match_black_id, "glimmer");
+        let old_counter = st.match_counter;
+        let old_cancel = st.match_cancel.clone().expect("runner cancel token");
+        st.set_multicore(false);
+        assert_eq!(st.settings.match_white, "qwen4sc");
+        assert_eq!(st.settings.match_black, "glimmersc");
+        assert!(st.match_running);
+        assert_eq!(st.match_owner_mode, Mode::EngineMatch);
+        assert_eq!(st.match_total, 1);
+        assert_eq!(st.match_white_id, "qwen4sc");
+        assert_eq!(st.match_black_id, "glimmersc");
+        assert!(st.match_counter > old_counter);
+        assert!(old_cancel.load(Ordering::Relaxed));
+        let arc = st.match_eval_engine.clone().expect("fresh evaluator Arc");
+        assert_eq!(
+            *arc.lock().unwrap(),
+            "glimmersc",
+            "auto evaluator follows the new match_black"
+        );
+        st.stop_match_internal();
+    }
+
+    #[test]
+    fn background_paused_tournament_evaluator_stays_on_runner_black_engine() {
+        let mut st = prepare_play_test_state();
+        st.settings.multicore = false;
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "glimmersc".into();
+        st.settings.analysis_engine = "auto".into();
+        st.mode = Mode::Tournament;
+        st.match_games = 4;
+        st.trigger_play();
+        st.set_mode(Mode::Analysis);
+        assert!(st.match_running && st.match_paused);
+        assert!(st.match_background_frozen());
+        assert_eq!(st.match_black_id, "glimmersc");
+        let arc = st.match_eval_engine.clone().expect("live evaluator Arc");
+        assert_eq!(*arc.lock().unwrap(), "glimmersc", "auto follows runner black");
+        // Re-selecting Auto while background-paused keeps the runner's black.
+        st.analysis_engine_changed(-1);
+        assert_eq!(st.settings.analysis_engine, "auto");
+        assert_eq!(*arc.lock().unwrap(), "glimmersc", "Auto keeps runner black");
+        // Explicit analysis engine still applies globally.
+        let argon_idx = engine_index("argon", false);
+        st.analysis_engine_changed(argon_idx);
+        assert_eq!(st.settings.analysis_engine, "argon");
+        assert_eq!(*arc.lock().unwrap(), "argon", "explicit engine applies");
+        st.analysis_engine_changed(-1);
+        assert_eq!(*arc.lock().unwrap(), "glimmersc", "back to runner black");
+        // Toggling Multi-core while frozen keeps auto on the old runner pair.
+        st.set_multicore(true);
+        assert_eq!(st.settings.match_white, "qwen4");
+        assert_eq!(st.settings.match_black, "glimmer");
+        assert_eq!(st.match_black_id, "glimmersc", "frozen runner keeps old pair");
+        assert_eq!(*arc.lock().unwrap(), "glimmersc", "auto still follows runner black");
+        assert!(st.match_background_frozen());
+        st.set_mode(Mode::Tournament);
+        assert!(!st.match_background_frozen());
+        assert_eq!(*arc.lock().unwrap(), "glimmersc", "still runner black on return");
+        st.toggle_match_pause();
+        assert!(!st.match_paused);
+        assert_eq!(*arc.lock().unwrap(), "glimmersc");
+        st.cancel_searches();
         st.stop_match_internal();
     }
 

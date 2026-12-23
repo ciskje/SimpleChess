@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use crate::board::{Board, Color, Move, PieceKind, Square};
 use crate::engine::{
     to_white_score, Candidate, ChessEngine, EngineInfo, SearchContext, SearchOutput, SearchRequest,
@@ -14,7 +16,7 @@ pub fn info() -> EngineInfo {
         id: "mistral5nanosc",
         name: "Mistral 5 Nano",
         author: "Mistral 5 Nano",
-        version: "0.1.0",
+        version: "0.1.1",
         description_key: "engine.mistral5nanosc.desc",
         multicore: false,
     }
@@ -37,6 +39,9 @@ impl ChessEngine for Mistral5NanoScEngine {
         req: &SearchRequest,
         ctx: &mut SearchContext<'_>,
     ) -> Option<SearchOutput> {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut root_moves = board.legal_moves();
         if root_moves.is_empty() {
             ctx.nodes = 0;
@@ -76,10 +81,13 @@ impl ChessEngine for Mistral5NanoScEngine {
         root_moves.sort_by(|a, b| a.uci.cmp(&b.uci));
 
         if max_depth == 0 {
-            let results = match static_root_search(board, &root_moves, ctx) {
+            let results = match static_root_search(board, &root_moves) {
                 Some(results) => results,
                 None => return None,
             };
+            if ctx.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
             let ranked = make_candidates(&root_moves, results, 0, root_turn);
             return Some(SearchOutput {
                 depth: 0,
@@ -102,11 +110,25 @@ impl ChessEngine for Mistral5NanoScEngine {
             }
         }
 
-        last_completed.map(|(depth, ranked)| SearchOutput {
-            depth,
-            nodes: ctx.nodes,
-            ranked,
-        })
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        match last_completed {
+            Some((depth, ranked)) => Some(SearchOutput {
+                depth,
+                nodes: ctx.nodes,
+                ranked,
+            }),
+            None => {
+                let results = static_root_search(board, &root_moves)?;
+                let ranked = make_candidates(&root_moves, results, 0, root_turn);
+                Some(SearchOutput {
+                    depth: 0,
+                    nodes: ctx.nodes,
+                    ranked,
+                })
+            }
+        }
     }
 }
 
@@ -170,13 +192,9 @@ fn static_move_result(board: &Board, root_move: &Move) -> Option<SearchResult> {
 fn static_root_search(
     board: &Board,
     root_moves: &[Move],
-    ctx: &mut SearchContext<'_>,
 ) -> Option<Vec<SearchResult>> {
     let mut output = Vec::with_capacity(root_moves.len());
     for root_move in root_moves {
-        if ctx.tick() {
-            return None;
-        }
         output.push(static_move_result(board, root_move)?);
     }
     Some(output)

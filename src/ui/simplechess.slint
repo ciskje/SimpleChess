@@ -50,8 +50,97 @@ component CpuSpinner inherits Rectangle {
 
 component TurquoiseDivider inherits Rectangle {
     height: 1px;
-    width: 60%;
+    width: 100%;
     background: #2ec6b6;
+}
+
+// Small button-like label chip shared by every InfoRow and combo
+// label in the right column. One fixed width keeps all chip right
+// edges and the value column aligned.
+component LabelChip inherits Rectangle {
+    in property <string> text;
+    height: 26px;
+    clip: true;
+    border-radius: 4px;
+    // Theme-following chip surface: clearly distinct from the panel
+    // background in both schemes (dark gray on the dark theme, light
+    // gray on the light theme), keeping Palette.foreground readable.
+    background: Palette.color-scheme == ColorScheme.dark
+        ? #333a42
+        : Palette.color-scheme == ColorScheme.light ? #d3dae2 : Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: Palette.foreground;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Label chip on the left, right-aligned datum on the same grid.
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <length> chip-width: 100px;
+    horizontal-stretch: 1;
+    spacing: 8px;
+    alignment: stretch;
+    VerticalLayout {
+        width: root.chip-width;
+        alignment: center;
+        LabelChip {
+            width: root.chip-width;
+            text: root.label;
+        }
+    }
+    Text {
+        text: root.value;
+        color: Palette.foreground;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+// Full-width delineated section header bar with turquoise accent.
+component SectionTitle inherits Rectangle {
+    in property <string> title;
+    height: 30px;
+    border-radius: 3px;
+    background: Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 3px;
+            height: 16px;
+            border-radius: 1px;
+            background: #2ec6b6;
+        }
+        Text {
+            text: root.title;
+            color: Palette.foreground;
+            font-size: 14px;
+            font-weight: 600;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+    }
 }
 
 component CheckOption inherits Rectangle {
@@ -157,17 +246,35 @@ export component AppWindow inherits Window {
     min-height: 640px;
     max-width: 10000px;
     max-height: 10000px;
+    // One fixed label-chip width for the whole right column grid.
+    property <length> label-chip-width: 100px;
     in property <[SquareData]> squares;
     in property <string> status;
-    in property <string> score-text;
+    in property <string> score-label;
+    in property <string> score-value;
+    in property <string> depth-label;
+    in property <string> depth-value;
     in property <bool> show-score;
+    in property <string> opening-label;
     in property <string> opening-text;
-    in property <string> material-text;
+    in property <string> material-label;
+    in property <string> material-value;
+    in property <string> material-captures;
     in property <string> coach-heading-label;
     in property <string> coach-text;
     in property <bool> show-coach;
     in property <string> thinking-label;
-    in property <string> thinking-text;
+    in property <string> engine-label;
+    in property <string> thinking-engine;
+    in property <string> thinking-depth;
+    in property <string> nodes-label;
+    in property <string> thinking-nodes;
+    in property <string> elapsed-label;
+    in property <string> thinking-elapsed;
+    in property <string> best-label;
+    in property <string> thinking-best;
+    in property <string> pv-label;
+    in property <string> thinking-pv;
     in property <bool> show-thinking;
     in property <string> history-label;
     in property <string> history-text;
@@ -184,7 +291,6 @@ export component AppWindow inherits Window {
     in property <string> tip-multicore;
     in property <bool> play-enabled;
     in property <bool> pause-enabled;
-    in property <bool> stop-enabled;
     in property <bool> back-enabled;
     in property <bool> forward-enabled;
     in property <bool> opening-end-enabled;
@@ -195,7 +301,6 @@ export component AppWindow inherits Window {
     in property <string> tip-hint;
     in property <string> tip-play;
     in property <string> tip-pause;
-    in property <string> tip-stop;
     in property <string> tip-history-back;
     in property <string> tip-history-forward;
     in property <string> tip-opening-end;
@@ -223,6 +328,8 @@ export component AppWindow inherits Window {
     in property <string> hint-label;
     in property <string> difficulty-label;
     in property <string> opponent-label;
+    in property <string> white-engine-label;
+    in property <string> black-engine-label;
     in property <string> analysis-label;
     in property <string> auto-label;
     in property <bool> analysis-auto: true;
@@ -233,6 +340,7 @@ export component AppWindow inherits Window {
     in property <[string]> level-labels;
     in property <[string]> color-labels;
     in property <[string]> engines;
+    in property <[string]> analysis-choices;
     in property <[string]> languages;
     in property <[string]> themes;
     in-out property <int> mode: 0;
@@ -253,7 +361,6 @@ export component AppWindow inherits Window {
     in-out property <int> match-games-index: 0;
     in property <string> match-play-label;
     in property <string> match-pause-label;
-    in property <string> match-stop-label;
     in property <string> file-menu-label;
     in property <string> game-menu-label;
     in property <string> view-menu-label;
@@ -273,10 +380,14 @@ export component AppWindow inherits Window {
     in property <string> view-move-colors-label;
     in property <string> help-about-label;
     in property <string> help-log-label;
-    in property <bool> analysis-on;
-    in property <bool> coach-on;
-    in property <bool> show-hints;
-    in property <bool> move-colors;
+    // These five flags are written by Rust in refresh() and linked
+    // two-way from native checkable menu items, so the Slint 1.19
+    // activate toggle updates the property without killing the binding
+    // (two-way links require an in-out property target).
+    in-out property <bool> analysis-on;
+    in-out property <bool> coach-on;
+    in-out property <bool> show-hints;
+    in-out property <bool> move-colors;
     in property <bool> can-hint;
     in property <string> score-chart-label;
     in property <string> eval-chart-label;
@@ -315,7 +426,6 @@ export component AppWindow inherits Window {
     callback theme-changed(int);
     callback match-play();
     callback match-pause();
-    callback match-stop();
     callback match-white-changed(int);
     callback match-black-changed(int);
     callback match-games-changed(int);
@@ -439,7 +549,8 @@ export component AppWindow inherits Window {
                     root.mode-changed(idx);
                 }
             }
-            Menu {
+            MenuSeparator {}
+            if root.mode == 0: Menu {
                 title: root.opponent-label;
                 for name[i] in root.engines: MenuItem {
                     title: name;
@@ -450,23 +561,37 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            Menu {
-                title: root.analysis-label;
-                MenuItem {
-                    title: root.auto-label;
-                    checkable: true;
-                    checked: root.analysis-auto;
-                    activated => {
-                        root.analysis-changed(-1);
-                    }
-                }
-                MenuSeparator {}
+            if root.mode == 1 || root.mode == 4: Menu {
+                title: root.white-engine-label;
                 for name[i] in root.engines: MenuItem {
                     title: name;
                     checkable: true;
-                    checked: !root.analysis-auto && root.analysis-index == i;
+                    checked: root.match-white-index == i;
                     activated => {
-                        root.analysis-changed(i);
+                        root.match-white-changed(i);
+                    }
+                }
+            }
+            if root.mode == 1 || root.mode == 4: Menu {
+                title: root.black-engine-label;
+                for name[i] in root.engines: MenuItem {
+                    title: name;
+                    checkable: true;
+                    checked: root.match-black-index == i;
+                    activated => {
+                        root.match-black-changed(i);
+                    }
+                }
+            }
+            if root.mode == 0 || root.mode == 1 || root.mode == 4: MenuSeparator {}
+            Menu {
+                title: root.analysis-label;
+                for name[i] in root.analysis-choices: MenuItem {
+                    title: name;
+                    checkable: true;
+                    checked: i == 0 ? root.analysis-auto : (!root.analysis-auto && root.analysis-index == i - 1);
+                    activated => {
+                        root.analysis-changed(i == 0 ? -1 : i - 1);
                     }
                 }
             }
@@ -476,7 +601,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: root.view-analysis-label;
                 checkable: true;
-                checked: root.analysis-on;
+                checked <=> root.analysis-on;
                 activated => {
                     root.toggle-analysis();
                 }
@@ -484,7 +609,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: root.view-coach-label;
                 checkable: true;
-                checked: root.coach-on;
+                checked <=> root.coach-on;
                 activated => {
                     root.toggle-coach();
                 }
@@ -492,7 +617,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: root.view-hints-label;
                 checkable: true;
-                checked: root.show-hints;
+                checked <=> root.show-hints;
                 activated => {
                     root.toggle-hints();
                 }
@@ -500,7 +625,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: root.view-move-colors-label;
                 checkable: true;
-                checked: root.move-colors;
+                checked <=> root.move-colors;
                 activated => {
                     root.toggle-move-colors();
                 }
@@ -803,46 +928,6 @@ export component AppWindow inherits Window {
                     text: @markdown("\{root.tip-pause}");
                 }
             }
-            if root.mode == 4: Rectangle {
-                height: 38px;
-                background: Palette.control-background;
-                border-width: 1px;
-                border-color: Palette.border;
-                border-radius: 4px;
-                opacity: root.stop-enabled ? 1 : 0.55;
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 7px;
-                    alignment: center;
-                    Path {
-                        width: 14px;
-                        height: 14px;
-                        cross-axis-self-alignment: center;
-                        viewbox-width: 14;
-                        viewbox-height: 14;
-                        fill: root.stop-enabled ? #e14137 : #787878;
-                        commands: "M 1 1 L 13 1 L 13 13 L 1 13 Z";
-                    }
-                    Text {
-                        text: root.match-stop-label;
-                        color: Palette.foreground;
-                        vertical-alignment: center;
-                    }
-                }
-                TouchArea {
-                    width: parent.width;
-                    height: parent.height;
-                    enabled: root.stop-enabled;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.match-stop();
-                    }
-                }
-                Tooltip {
-                    text: @markdown("\{root.tip-stop}");
-                }
-            }
         }
         HorizontalLayout {
             spacing: 14px;
@@ -1113,6 +1198,8 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 spacing: 8px;
                 horizontal-stretch: 1;
+                padding-left: 6px;
+                padding-right: 6px;
                 // Minimum reserved width in the board-size formula
                 // (root.width - 416px): 320 panel + 12 gap + 24
                 // padding + 60 label-row overhang.
@@ -1123,15 +1210,38 @@ export component AppWindow inherits Window {
                     text: "SimpleChess";
                     font-size: 20px;
                     font-weight: 700;
+                    color: Palette.foreground;
                 }
-                Text {
-                    text: root.status;
-                    wrap: word-wrap;
+                Rectangle {
+                    background: Palette.alternate-background;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    border-radius: 4px;
+                    HorizontalLayout {
+                        padding: 6px;
+                        Text {
+                            text: root.status;
+                            color: Palette.foreground;
+                            font-size: 13px;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                    }
                 }
-                if root.show-score: Text {
-                    text: root.score-text;
-                    font-weight: 600;
-                    font-size: 15px;
+                if root.show-score: VerticalLayout {
+                    spacing: 6px;
+                    InfoRow {
+                        horizontal-stretch: 1;
+                        chip-width: root.label-chip-width;
+                        label: root.score-label;
+                        value: root.score-value;
+                    }
+                    InfoRow {
+                        horizontal-stretch: 1;
+                        chip-width: root.label-chip-width;
+                        label: root.depth-label;
+                        value: root.depth-value;
+                    }
                 }
                 TurquoiseDivider {}
                 CheckOption {
@@ -1145,9 +1255,9 @@ export component AppWindow inherits Window {
                 if root.mode != 3: TurquoiseDivider {}
                 if (root.mode == 1 || root.mode == 4) && root.board-flipped: HorizontalLayout {
                     spacing: 8px;
-                    Text {
+                    LabelChip {
+                        width: root.label-chip-width;
                         text: root.color-labels[0];
-                        vertical-alignment: center;
                     }
                     ComboBox {
                         horizontal-stretch: 1;
@@ -1161,9 +1271,9 @@ export component AppWindow inherits Window {
                 }
                 if (root.mode == 1 || root.mode == 4) && root.board-flipped: HorizontalLayout {
                     spacing: 8px;
-                    Text {
+                    LabelChip {
+                        width: root.label-chip-width;
                         text: root.color-labels[1];
-                        vertical-alignment: center;
                     }
                     ComboBox {
                         horizontal-stretch: 1;
@@ -1177,9 +1287,9 @@ export component AppWindow inherits Window {
                 }
                 if (root.mode == 1 || root.mode == 4) && !root.board-flipped: HorizontalLayout {
                     spacing: 8px;
-                    Text {
+                    LabelChip {
+                        width: root.label-chip-width;
                         text: root.color-labels[1];
-                        vertical-alignment: center;
                     }
                     ComboBox {
                         horizontal-stretch: 1;
@@ -1193,9 +1303,9 @@ export component AppWindow inherits Window {
                 }
                 if (root.mode == 1 || root.mode == 4) && !root.board-flipped: HorizontalLayout {
                     spacing: 8px;
-                    Text {
+                    LabelChip {
+                        width: root.label-chip-width;
                         text: root.color-labels[0];
-                        vertical-alignment: center;
                     }
                     ComboBox {
                         horizontal-stretch: 1;
@@ -1209,9 +1319,9 @@ export component AppWindow inherits Window {
                 }
                 if root.mode != 3: HorizontalLayout {
                     spacing: 8px;
-                    Text {
+                    LabelChip {
+                        width: root.label-chip-width;
                         text: root.budget-label;
-                        vertical-alignment: center;
                     }
                     ComboBox {
                         model: root.opp-budget-kind-options;
@@ -1231,192 +1341,235 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.mode != 3: TurquoiseDivider {}
-            ScrollView {
-                horizontal-stretch: 1;
-                vertical-stretch: 1;
-                min-height: 0px;
-                VerticalLayout {
-                    padding: 6px;
-                    spacing: 8px;
-                    // Keep the panel content compact at the top: the
-                    // taller board row now gives the scroll viewport
-                    // extra height, which must not stretch sections
-                    // or buttons (owner request 2026-12-16).
-                    alignment: start;
-                    if root.mode == 1 || root.mode == 4: VerticalLayout {
-                        spacing: 4px;
-                        Text {
-                            text: root.standings-label;
-                            font-weight: 600;
-                            font-size: 15px;
-                        }
-                        Text {
-                            text: root.standings-text;
-                            wrap: word-wrap;
-                            font-size: 14px;
-                        }
-                        TurquoiseDivider {}
-                    }
-                    if root.opening-text != "": VerticalLayout {
-                        spacing: 4px;
-                        Text {
-                            text: root.opening-text;
-                            wrap: word-wrap;
-                            font-size: 14px;
-                        }
-                        TurquoiseDivider {}
-                    }
+                ScrollView {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    horizontal-scrollbar-policy: always-off;
                     VerticalLayout {
-                        spacing: 4px;
-                        Text {
-                            text: root.material-text;
-                            wrap: word-wrap;
-                            font-size: 14px;
-                        }
-                        TurquoiseDivider {}
-                    }
-                    if root.show-coach: VerticalLayout {
-                        spacing: 4px;
-                        Text {
-                            text: root.coach-heading-label;
-                            font-weight: 600;
-                            font-size: 15px;
-                        }
-                        Text {
-                            text: root.coach-text;
-                            wrap: word-wrap;
-                            font-size: 14px;
-                        }
-                        TurquoiseDivider {}
-                    }
-                    if root.show-thinking: VerticalLayout {
-                        spacing: 4px;
-                        Text {
-                            text: root.thinking-label;
-                            font-weight: 600;
-                            font-size: 15px;
-                        }
-                        Text {
-                            text: root.thinking-text;
-                            wrap: word-wrap;
-                            font-size: 14px;
-                        }
-                        TurquoiseDivider {}
-                    }
-                    if root.mode == 1 || root.mode == 4: VerticalLayout {
-                        spacing: 6px;
-                        Text {
-                            text: root.mode-labels[root.mode];
-                            font-weight: 600;
-                            font-size: 15px;
-                        }
-                        if root.match-progress-text != "": Text {
-                            text: root.match-progress-text;
-                            wrap: word-wrap;
-                            font-size: 14px;
-                        }
-                        if root.match-colors-text != "": Text {
-                            text: root.match-colors-text;
-                            wrap: word-wrap;
-                            font-weight: 600;
-                            font-size: 16px;
-                        }
-                        if root.mode == 4: HorizontalLayout {
-                            spacing: 8px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        padding-left: 0px;
+                        padding-right: 0px;
+                        spacing: 10px;
+                        // Keep the panel content compact at the top: the
+                        // taller board row now gives the scroll viewport
+                        // extra height, which must not stretch sections
+                        // or buttons (owner request 2026-12-16).
+                        alignment: start;
+                        if root.mode == 4: VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.standings-label;
+                            }
                             Text {
-                                text: root.games-label;
-                                vertical-alignment: center;
+                                text: root.standings-text;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-size: 14px;
                             }
-                            ComboBox {
+                        }
+                        if root.opening-text != "": VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.opening-label;
+                            }
+                            Text {
+                                text: root.opening-text;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-size: 14px;
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.material-label;
+                            }
+                            Text {
+                                text: root.material-value;
+                                color: Palette.foreground;
+                                font-size: 14px;
+                                font-weight: 600;
+                                horizontal-alignment: right;
                                 horizontal-stretch: 1;
-                                min-width: 70px;
-                                model: root.match-games-options;
-                                current-index <=> root.match-games-index;
-                                selected => {
-                                    root.match-games-changed(self.current-index);
+                                wrap: word-wrap;
+                            }
+                            if root.material-captures != "": Text {
+                                text: root.material-captures;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-size: 13px;
+                            }
+                        }
+                        if root.show-coach: VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.coach-heading-label;
+                            }
+                            Text {
+                                text: root.coach-text;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-size: 14px;
+                            }
+                        }
+                        if root.show-thinking: VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.thinking-label;
+                            }
+                            InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.engine-label;
+                                value: root.thinking-engine;
+                            }
+                            InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.depth-label;
+                                value: root.thinking-depth;
+                            }
+                            InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.nodes-label;
+                                value: root.thinking-nodes;
+                            }
+                            InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.elapsed-label;
+                                value: root.thinking-elapsed;
+                            }
+                            if root.thinking-best != "": InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.best-label;
+                                value: root.thinking-best;
+                            }
+                            if root.thinking-pv != "": InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.pv-label;
+                                value: root.thinking-pv;
+                            }
+                        }
+                        if root.mode == 1 || root.mode == 4: VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.mode-labels[root.mode];
+                            }
+                            if root.match-progress-text != "": Text {
+                                text: root.match-progress-text;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-size: 14px;
+                            }
+                            if root.match-colors-text != "": Text {
+                                text: root.match-colors-text;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-weight: 600;
+                                font-size: 16px;
+                            }
+                            if root.mode == 4: HorizontalLayout {
+                                spacing: 8px;
+                                LabelChip {
+                                    width: root.label-chip-width;
+                                    text: root.games-label;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    min-width: 70px;
+                                    model: root.match-games-options;
+                                    current-index <=> root.match-games-index;
+                                    selected => {
+                                        root.match-games-changed(self.current-index);
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button {
+                                    text: root.speed-instant-label;
+                                    clicked => {
+                                        root.speed-changed(0);
+                                    }
+                                }
+                                Button {
+                                    text: root.speed-watch-label;
+                                    clicked => {
+                                        root.speed-changed(1);
+                                    }
+                                }
+                                Button {
+                                    text: root.speed-calm-label;
+                                    clicked => {
+                                        root.speed-changed(2);
+                                    }
                                 }
                             }
                         }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Button {
-                                text: root.speed-instant-label;
-                                clicked => {
-                                    root.speed-changed(0);
+                        VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.history-label;
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                spacing: 8px;
+                                Button {
+                                    text: "◀";
+                                    enabled: root.back-enabled;
+                                    clicked => {
+                                        root.history-back();
+                                    }
+                                    Tooltip {
+                                        text: @markdown("\{root.tip-history-back}");
+                                    }
+                                }
+                                Button {
+                                    text: "▶";
+                                    enabled: root.forward-enabled;
+                                    clicked => {
+                                        root.history-forward();
+                                    }
+                                    Tooltip {
+                                        text: @markdown("\{root.tip-history-forward}");
+                                    }
+                                }
+                                Button {
+                                    text: "▶▶";
+                                    enabled: root.opening-end-enabled;
+                                    clicked => {
+                                        root.history-opening-end();
+                                    }
+                                    Tooltip {
+                                        text: @markdown("\{root.tip-opening-end}");
+                                    }
+                                }
+                                Button {
+                                    text: "🎲";
+                                    enabled: root.random-opening-enabled;
+                                    clicked => {
+                                        root.random-opening();
+                                    }
+                                    Tooltip {
+                                        text: @markdown("\{root.tip-random-opening}");
+                                    }
                                 }
                             }
-                            Button {
-                                text: root.speed-watch-label;
-                                clicked => {
-                                    root.speed-changed(1);
-                                }
-                            }
-                            Button {
-                                text: root.speed-calm-label;
-                                clicked => {
-                                    root.speed-changed(2);
-                                }
+                            Text {
+                                text: root.history-text;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-size: 14px;
                             }
                         }
-                        TurquoiseDivider {}
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: root.history-label;
-                            font-weight: 600;
-                            font-size: 15px;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
-                        Button {
-                            text: "◀";
-                            enabled: root.back-enabled;
-                            clicked => {
-                                root.history-back();
-                            }
-                            Tooltip {
-                                text: @markdown("\{root.tip-history-back}");
-                            }
-                        }
-                        Button {
-                            text: "▶";
-                            enabled: root.forward-enabled;
-                            clicked => {
-                                root.history-forward();
-                            }
-                            Tooltip {
-                                text: @markdown("\{root.tip-history-forward}");
-                            }
-                        }
-                        Button {
-                            text: "▶▶";
-                            enabled: root.opening-end-enabled;
-                            clicked => {
-                                root.history-opening-end();
-                            }
-                            Tooltip {
-                                text: @markdown("\{root.tip-opening-end}");
-                            }
-                        }
-                        Button {
-                            text: "🎲";
-                            enabled: root.random-opening-enabled;
-                            clicked => {
-                                root.random-opening();
-                            }
-                            Tooltip {
-                                text: @markdown("\{root.tip-random-opening}");
-                            }
-                        }
-                    }
-                    Text {
-                        text: root.history-text;
-                        wrap: word-wrap;
-                        font-size: 14px;
                     }
                 }
-            }
             }
         }
         // Fixed-height charts bar (owner request 2026-12-16): the

@@ -2,6 +2,8 @@
 //! seeded shuffle. Exists only to smoke-test matches and the CLI fast;
 //! excluded from `--diag` benches and from playing-engine conformance.
 
+use std::sync::atomic::Ordering;
+
 use crate::board::Board;
 use crate::engine::{
     Candidate, ChessEngine, EngineInfo, Score, SearchContext, SearchOutput, SearchRequest,
@@ -15,7 +17,7 @@ pub fn info() -> EngineInfo {
         id: "random",
         name: "Random",
         author: "SimpleChess (dev)",
-        version: "0.1.0",
+        version: "0.1.1",
         description_key: "engine.random.desc",
         multicore: false,
     }
@@ -36,7 +38,7 @@ impl ChessEngine for RandomEngine {
         req: &SearchRequest,
         ctx: &mut SearchContext<'_>,
     ) -> Option<SearchOutput> {
-        if ctx.timed_out_or_cancelled() {
+        if ctx.cancel.load(Ordering::Relaxed) {
             return None;
         }
         let mut moves = board.legal_moves();

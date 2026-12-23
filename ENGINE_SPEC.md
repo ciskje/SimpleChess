@@ -136,7 +136,8 @@ impl ChessEngine for <Name>Engine {
         req: &SearchRequest,
         ctx: &mut SearchContext<'_>,
     ) -> Option<SearchOutput> {
-        // TODO: your search. Return None only when aborted via ctx.
+        // TODO: your search. Return None only when cancelled via ctx (`ctx.cancel`);
+        // deadline expiry returns the best available complete ranking (§3.4/§3.5).
         let _ = (board, req, ctx);
         None
     }
@@ -312,14 +313,25 @@ impl Board {
    computed at.
 4. **Depth & time**: search up to `req.max_depth`; stop at
    `ctx.deadline`. If time runs out mid-iteration, return the ranking
-   of the last *completed* depth. A single legal move needs no search:
-   return it ranked first. No legal moves (mate/stalemate/drawn
+   of the last *completed* depth; if no depth has completed yet
+   (including when the deadline is already past at entry), return a
+   complete deterministic depth-0 static ranking of all legal root
+   moves (deadline expiry must never yield `None` or an incomplete
+   ranking while legal moves exist). A single legal move needs no
+   search: return it ranked first. No legal moves (mate/stalemate/drawn
    terminal): return `Some` with empty `ranked`, `depth` 0.
-5. **Abort**: poll `ctx.tick()` throughout the search; on `true`
-   unwind and return `None` promptly (conformance: with a 1 ms budget
-   from the start position your search must return — `Some` or `None`
-   — within 2 s, never hang). With a merely 50 ms budget from the
-   start position, depth 1 must complete and be returned.
+5. **Abort**: poll `ctx.tick()` throughout the search promptly. When
+   the poll reports only that `ctx.deadline` has passed, stop deepening
+   and return the best available complete ranking per §3.4 (last
+   completed depth, else the deterministic depth-0 static ranking) —
+   never `None`. When `ctx.cancel` is set (user/match cancellation),
+   unwind promptly and return `None` so callers discard the search
+   silently. Conformance: with a 1 ms budget from the start position
+   your search must return within 2 s, never hang, and must return
+   `Some` with a complete legal ranking (a static depth-0 ranking is
+   fine when the deadline was already past). With a merely 50 ms
+   budget from the start position, depth 1 must complete and be
+   returned.
 6. **Determinism**: same board + same `max_depth` + same `seed` →
   -identical top move and identical scores, **independent of the
    worker-thread count** (1..N threads give identical rankings at
@@ -339,8 +351,9 @@ impl Board {
    complete output before playing anything. An illegal ranked move,
    a duplicate move, an empty ranking while legal moves exist, a PV
    that does not start with its move or leaves the legal tree, a
-   panic, or returning `None` without being aborted all count as an
-   engine fault: in a human game the engine loses by forfeit with a
+   panic, or returning `None` when `ctx.cancel` is not set (deadline
+   expiry is not an excuse: see §3.4/§3.5) all count as an engine
+   fault: in a human game the engine loses by forfeit with a
    prominent dialog; in matches the game is scored as a loss. There
    is no partial credit and no silent discard — validate mentally
    against §4 before delivering.
@@ -415,7 +428,7 @@ least (the twin's tests may duplicate the same conformance table):
 | `4r1k1/8/8/8/8/8/5PPP/6K1 b - - 0 1` | **Black to move**: best move `e8e1`, score `Mate(-1)` |
 | `k7/8/1Q6/8/8/8/8/K7 b - - 0 1` | stalemate: `ranked` empty |
 | start position, `time_ms = 50`, depth 4 | returns completed depth ≥ 1, never panics |
-| start position, `time_ms = 1` | returns within 2 s (`Some` or `None`) |
+| start position, `time_ms = 1` | returns within 2 s with `Some` complete legal ranking (depth 0 static is fine; `None` only if cancelled) |
 | any position above | every returned `ranked` move is legal; PVs start with their move |
 
 (These are behavioral tests only — they constrain *what* your engine
@@ -463,7 +476,7 @@ integrator:
    `src/engines/mod.rs` (`all_engines()` + `create_engine()` arms).
 2. Runs the project conformance loop (it automatically covers every
    registered engine, both variants included: mate-in-1, free queen,
-   legality, deadline abort), `--selfcheck`, and `--diag` (per-engine
+   legality, tiny-deadline complete fallback), `--selfcheck`, and `--diag` (per-engine
    depth-3 bench showing both your variants next to the others).
 3. Records the delivery in `TODO.md`/`CHANGELOG.md` with your engine
    version from `info()`.

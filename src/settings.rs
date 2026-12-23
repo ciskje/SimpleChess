@@ -211,6 +211,7 @@ impl Settings {
         s
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     pub fn load() -> Settings {
         if let Some(path) = Self::path() {
             if let Some(dir) = path.parent() {
@@ -223,6 +224,7 @@ impl Settings {
         }
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     pub fn save(&self) {
         // Best effort: never block closing, never crash (AGENTS.md).
         if let Some(path) = Self::path() {
@@ -230,6 +232,7 @@ impl Settings {
         }
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     pub fn path() -> Option<PathBuf> {
         Self::data_dir().map(|d| d.join("settings.json"))
     }
