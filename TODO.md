@@ -12,6 +12,193 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: stop the single-game Engine vs Engine runner when leaving
+      EngineMatch so background freeze never locks human modes without
+      a Stop button — leaving Engine vs Engine stops the single-game
+      runner at the current position (board/history/fen_stack kept,
+      `can_user_move()` true, Undo works immediately); only a running
+      Tournament series pauses in the background and stays frozen until
+      resumed/stopped; `set_mode` checks `match_owner_mode ==
+      Mode::EngineMatch && mode != Mode::EngineMatch` and calls
+      `stop_match_internal()`, docs PLAN §6.4/§6.6 aligned with
+      `play_enabled()` — done in 0.13.0.0: Verified: new test
+      `leaving_engine_match_stops_single_game_and_keeps_undoable_board`;
+      background-runner tests switched to the Tournament owner; suite
+      green (285 passed, release, 0 warnings, three consecutive runs),
+      `--selfcheck` PASS, gate ALL CHECKS OK (2026-12-23)
+- [x] `match`: review-round fixes for match/continuation state and
+      runner cancel hygiene — every UI `MovePlayed` pushes its pre-move
+      FEN onto `fen_stack` so `fen_stack.len() == history.len()` always
+      holds (Undo stays disabled in match-like modes; after switching to
+      a human mode it matches `history.len() - 1`); stale match
+      records/progress/traces/handover clear on `reset_board`,
+      `load_fen`, `load_named_inner` and at the top of
+      `start_single_or_continue`; continuation provenance
+      `match_handover` emits `[Event "SimpleChess handover"]` and manual
+      PGN emits `[SetUp "1"]`/`[FEN "..."]` for custom `game_start_fen`;
+      the runner stops book plies and ignores post-cancel faults/output
+      without forfeiting; resolves the `Tournament` vs continuation
+      separation row; update PLAN §6.6 — done in 0.13.0.0: Verified:
+      new tests `undo_after_continuation_matches_history`,
+      `reset_and_load_clear_stale_match_records`,
+      `pgn_emits_setup_and_fen_for_custom_start`,
+      `pgn_labels_continuation_as_handover`,
+      `cancel_during_game_started_aborts_without_moves`; suite green
+      (284 passed, release, 0 warnings, three consecutive runs),
+      `--selfcheck` PASS, gate OK `version=0.13.0.280` (2026-12-23)
+- [x] `engine`: tagged engine-thread failure events and console
+      transport — `EngineEvent::SearchFailed { request_id, message }`
+      and `EngineEvent::MatchFailed { match_id, message }` replace
+      `Failed(String)` (stale/cancelled failures never pop error
+      dialogs; the UI clears only the matching pending slot or stops
+      only the current runner); console `play` / `startmatch` /
+      `starttournament` clean semantics (`play` = Play transport,
+      `startmatch` = fresh single game from startpos, `starttournament`
+      = fresh Tournament series) in `ConsoleHost` + `app.rs`; docs
+      `PLAN.md` §4.2/§5.1 and `AGENTS.md` §Error dialogs/§Feedback port
+      — done in 0.13.0.0: Verified: new tests
+      `stale_match_failed_does_not_stop_new_match`,
+      `stale_search_failure_is_ignored_without_dialog`,
+      `search_failure_is_tagged_and_stale_failure_suppressed`;
+      `EngineEvent::Failed` references gone from src/PLAN/AGENTS; suite
+      green (284 passed, release, 0 warnings, three consecutive runs),
+      `--selfcheck` PASS, gate OK `version=0.13.0.280` (2026-12-23)
+- [x] `engine`: review-fix pass for cancellation concurrency, en
+      passant destination tint, square cache and CHANGELOG structure:
+      per-command write-once cancel tokens (`EngineCmd::Search(SearchRequest,
+      Arc<AtomicBool>)`, `StartMatch(MatchRequest, Arc<AtomicBool>)`)
+      replace the shared `engine_cancel` flag; `EngineEvent::EngineFault`
+      carries `request_id` and the UI ignores stale faults while
+      clearing only the matching pending slot; `Failed` cancels tokens
+      and stops any runner; cancelled/superseded searches emit no
+      `Done`/`EngineFault`; en passant captures of a double-pushed pawn
+      turn its destination yellow (safe when the capturer is pinned);
+      `squares`/destination tints rebuild only when the signature
+      changes (FEN, raw EP target, selection, targets, last move, flip,
+      view ply, `move_colors`, `show_hints`, hanging squares);
+      restored the `## v0.12.0.0 — 2026-12-22` heading above released
+      entries; updated PLAN §4.2/§5.1/§6.4 — done in 0.13.0.0:
+      Verified: new tests
+      `cancelled_queued_search_is_skipped_and_thread_moves_on`,
+      `pre_cancelled_match_does_not_run_or_block_following_search`,
+      `search_cancel_tokens_are_per_request_not_shared`,
+      `stale_engine_fault_ignores_newer_pending_and_other_kind`,
+      `double_pushed_pawn_is_yellow_when_en_passant_can_capture_it`,
+      `destination_tints_partition_legal_and_pseudo_legal`,
+      `square_bg_tints_and_legacy_target`, and board queenside/black
+      castling, castling-in-check and black double-push tests; suite
+      green (276 passed, release, 0 warnings, three consecutive runs),
+      `--selfcheck` PASS, gate OK (2026-12-23)
+- [x] `match`: Tournament mode + Play continuation (owner-approved
+      2026-12-23): new `Tournament` mode (radio/menu index 4 after the
+      existing four modes, settings code `"tournament"`, fresh launch
+      starts in VsEngine) is the multi-game series mode (Games selector,
+      alternating colors, standings, cumulative score-by-game chart,
+      Speed buttons, Budget controls, White/Black engine selectors, Play
+      starts a fresh series from startpos or resumes a paused one, Pause,
+      and the Stop button only here); `Engine vs Engine` becomes the
+      single-game mode on the shared board: Play when idle starts one
+      fresh game from startpos at startpos or a terminal position, or
+      continues the current game from the current board/turn preserving
+      the existing move list when a continuable position exists (engines
+      come from the White/Black match selectors, `GameStarted` keeps the
+      history on continuation), resuming a paused live runner when
+      paused; Stop is removed from every non-Tournament mode
+      (`stop_enabled` only in Tournament, slint renders it only for
+      mode 4); Play is enabled in every mode unless a background-frozen
+      runner owns the board or a match runs unpaused, and pressing Play
+      from VsEngine/Analysis/TwoPlayers switches to Engine vs Engine and
+      runs the single-game/continue logic; console `mode tournament`
+      added; `match_pgn` emits `[SetUp "1"]` /
+      `[FEN "..."]` and correct move numbers for non-startpos records
+      — done in 0.13.0.0: Verified: `Mode::Tournament` + `is_match_like`,
+      settings `Mode: "tournament"` whitelist + test, `app.mode_tournament`
+      l10n row/KEYS + `tip.play` in five languages, `UiState` runner
+      launch helpers (`send_match_request`/`start_tournament`/
+      `start_single_or_continue`/`trigger_play`) with `match_owner_mode`
+      and `preserve_history_for_next_game`, `GameStarted` continuation
+      keeps board/history, slint Stop only at `mode == 4` plus
+      Tournament Games/standings/score-chart/selector blocks, mode index
+      4; new tests `play_is_enabled_when_idle_and_no_background_runner`,
+      `play_in_engine_match_continues_current_game_preserving_history`,
+      `play_in_engine_match_at_startpos_starts_one_fresh_game`,
+      `play_on_terminal_board_starts_fresh_single_game`,
+      `play_from_human_modes_switches_to_engine_match_and_continues`,
+      `play_in_tournament_starts_fresh_series_from_startpos`,
+      `tournament_mode_index_is_4_and_old_indices_unchanged`,
+      `pgn_numbers_moves_from_custom_start_fen`; suite green
+      (266 passed, release, 0 warnings, run twice), `--selfcheck` PASS,
+      gate OK `version=0.13.0.280` (2026-12-23), GUI check 2026-12-23
+      (isolated profile, Italian UI, SimpleChess v0.13): human moves
+      e4 e5 Nf3 d6 in Two players -> play (same trigger as Play button)
+      switched to Engine vs Engine and continued from that exact
+      position (`games=1`, move list kept the human plies and appended
+      engine moves `b1c3 b8c6 d2d4`); switching back to Two players
+      stopped the single-game runner (board not frozen) and Undo popped
+      the last engine move restoring the exact prior board FEN and side
+      to move; clicking the on-screen Play icon in Engine vs Engine
+      started a single game and its command bar showed Play + Pause
+      with no Stop button; Tournament mode showed Games=4 series
+      controls, standings, score-by-game chart and the red Stop button
+      ("Ferma"), and clicking Stop on screen stopped the running series
+      immediately (`running=false`, board no longer advancing);
+      Destination colors also live-checked earlier (pinned rook e2: e8
+      green, e3-e7 yellow, rank-2 sideways squares red, View menu
+      checkmark persisted MoveColors false and restored legacy target
+      tint when toggled off).
+- [x] `ui`: Destination colors option in the View menu (owner-approved
+      2026-12-23): when a human selects a piece of the side to move,
+      legal destinations are tinted green (safe) or yellow (a legal
+      opponent reply can capture the moved piece there), and
+      pseudo-legal squares excluded only because own king would remain
+      or land in check are tinted red (pins, check evasion, king into
+      attack, castling through/out of check, illegal en passant pin);
+      all other squares keep the normal background and the last-move
+      highlight; `View -> Destination colors` is checkable, default on,
+      persisted as `MoveColors`; off restores the previous plain target
+      tint exactly — done in 0.13.0.0: Verified:
+      `Board::pseudo_legal_from` + 8 board tests,
+      `analysis::destination_tints`/`DestTint` + 3 tests, `MoveColors`
+      settings roundtrip/default tests, `view.move_colors` in all five
+      languages and About sentence, Slint View menu item + handler;
+      suite green
+      (259 passed, release, 0 warnings), `--selfcheck` PASS, gate OK
+      (2026-12-23)
+- [x] `ui`: Analysis mode always runs analysis regardless of
+      `View -> Automatic analysis`, and stale `Engine thinking` state
+      clears whenever a mode/position change or disabling automatic
+      analysis leaves no active search for the current position
+      (owner-approved fix 2026-12-22) — done: Verified:
+      `after_position_change` starts analysis in Analysis mode
+      unconditionally, `clear_thinking` resets engine/nodes/max
+      depth/timer/book flag from `cancel_searches`/`reset_board`,
+      `set_mode`/`apply_user_move` discard leftovers, `start_search`
+      resets counters, toggle-off and finished-search refresh updated,
+      `src/main.rs` selfcheck default-engine assert aligned to
+      `qwen4sc`; new tests
+      `analysis_mode_always_searches_regardless_of_analysis_toggle`,
+      `mode_and_position_changes_clear_stale_thinking_state`; suite
+      green (248 passed, release, 0 warnings), `--selfcheck` PASS,
+      gate OK (2026-12-22)
+- [x] `ui`: green/yellow arrow shafts misaligned with arrowhead
+      centers on horizontal moves (owner report 2026-12-22) — root
+      cause: Slint Path fit subtracts stroke-width from the target box
+      and offsets by half, so stroked shafts mapped differently from
+      fill-only heads; fixed by growing stroked Paths by one stroke
+      width and offsetting x/y by -half stroke (heads stroke-width:
+      0px) in `src/ui/simplechess.slint`; done: Verified: live
+      horizontal hint pixel check shaft/head centers aligned (854.0 vs
+      854.5), suite green (246 passed, release, 0 warnings), gate OK
+      (2026-12-22)
+- [x] `ui`: review and reorganize the About dialog (owner request
+      2026-12-22: too confusing) — done: Verified: AboutWindow header
+      (SimpleChess vX.Y, tagline, build/GPL/offline line, turquoise
+      rule) + scroll body with Controls and Engines grouped by
+      Multi-core / Single-core headings, one bullet line per engine
+      (`Name version [id] — description`); l10n keys about.tagline,
+      about.version, about.controls, about.singlecore added, shortcuts
+      text expanded; test `about_text_groups_controls_and_engines_by_core_mode`;
+      suite green (246 passed, release, 0 warnings), gate OK (2026-12-22)
 - [x] `ui`: remove the legacy egui/eframe fallback window (owner
       request 2026-12-22: Slint only) — done: Verified: deleted
       `--egui`/`run_gui`/`window_icon` from `main.rs` and the egui
@@ -360,7 +547,7 @@ version + `Verified:` evidence and are deleted at each release
       `--diag` depth 3: deepseek1214 startpos 6608 nodes 3 ms /
       kiwipete 368365 nodes 150 ms, deepseek1214sc startpos 6608
       nodes 4 ms / kiwipete 368365 nodes 641 ms (2026-12-16)
-- [ ] `match`: tournament mode stays distinct from continuing
+- [x] `match`: tournament mode stays distinct from continuing
       a game in which one side was human (owner statement
       2026-12-15) — a tournament series (engines only, clean
       start positions, its own mode/entry point) must never be
@@ -368,7 +555,23 @@ version + `Verified:` evidence and are deleted at each release
       position/history where one side was played by a human:
       different provenance, start FEN, move history and
       labelling, to be kept separate in mode selection, runner
-      and PGN/event records
+      and PGN/event records — done in 0.13.0.0 (owner-approved
+      2026-12-23): the dedicated `Tournament` series mode is engines
+      only with its own fresh startpos series, Games selector,
+      standings, cumulative score chart, Stop UI and
+      `start_tournament` runner entry, separated from `Engine vs
+      Engine` single-game handover/continuation
+      (`start_single_or_continue` with `games = 1`, keeps the
+      position and prior history, `match_handover` provenance);
+      the manual PGN labels a continuation
+      `[Event "SimpleChess handover"]` and emits `[SetUp "1"]` /
+      `[FEN "..."]` for non-startpos games; Verified: tests
+      `play_in_tournament_starts_fresh_series_from_startpos`,
+      `play_in_engine_match_continues_current_game_preserving_history`,
+      `pgn_labels_continuation_as_handover`,
+      `pgn_emits_setup_and_fen_for_custom_start`,
+      `reset_and_load_clear_stale_match_records`,
+      `pgn_numbers_moves_from_custom_start_fen` (2026-12-23)
 - [x] `ui`: 0.5s budget preset (owner request 2026-12-14) —
       `MATCH_TIME_PRESETS_MS` gains 500 (0.5s/1s/2s/4s/8s/16s);
       new shared `format_time_budget` (whole seconds `2s`,

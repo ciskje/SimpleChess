@@ -152,15 +152,14 @@ File:       New game as White (Cmd+N) | New game as Black | New game (random col
                Copy FEN | PGN… (Cmd+S, opens the export dialog) | — | Exit (Cmd+Q)
 Game:       Hint (shortcut undecided — see below)
             — | Undo move (Cmd+Z) | Flip board | —
-            ○ Against engine / ○ Engine vs engine / ○ Analysis / ○ Two players
-                                                              (round radios in the
-                                                              egui menu; persisted.
-                                                              Native macOS menu keeps
-                                                              the Mode ▸ check submenu)
+            ○ Against engine / ○ Engine vs engine / ○ Analysis /
+            ○ Two players / ○ Tournament                       (round radios in the mode
+                                                               row and Game menu; persisted)
             Difficulty ▸ ✓1 Beginner … ✓5 Advanced             (radio, persisted)
             Opponent engine ▸ ✓<each registered engine>        (radio, persisted)
             Analysis engine ▸ ✓<each registered engine>        (radio, persisted)
-View:       ✓ Automatic analysis | ✓ Coach | ✓ Visual hints    (checkable, persisted)
+View:       ✓ Automatic analysis | ✓ Coach | ✓ Visual hints |
+            ✓ Destination colors                                (checkable, persisted)
             — | Language ▸ ✓System default, English, Français, Italiano,
                             Deutsch, Español                   (see §Languages)
             Theme ▸ ✓System / Light / Dark                     (radio, persisted;
@@ -254,7 +253,7 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.12.0.0`** (released 2026-12-22). Update this line
+- **Current: `0.13.0.0`** (unreleased; latest tag 0.12.0.0 released 2026-12-22). Update this line
   in the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
@@ -371,18 +370,24 @@ appears in the file):
   `$XDG_CONFIG_HOME/simplechess/` or `~/.config/simplechess/`, Windows
   `%APPDATA%/SimpleChess/`. File: `settings.json`.
 - Fields (defaults): `Language` (`"auto"`), `Theme`
-  (`"system"|"light"|"dark"`, default `"system"` → Slint
+  (`"system"|"light"|"dark"`, default `"dark"` → Slint
   `ColorScheme`), `Level` (3, clamp 1..5),
-  `Mode` (`"engine"|"match"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
-  `ShowHints` (true), `Flipped` (false), `Multicore` (true: engine
-  selectors list multi-core engines; false: single-core engines),
+  `Mode` (`"engine"|"match"|"tournament"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
+  `ShowHints` (true), `MoveColors` (true), `Flipped` (false),
+  `Multicore` (false: engine
+  selectors list single-core engines; true: multi-core engines),
   `PlayerColor` (`"white"|"black"|"random"`),
-  `OpponentEngine`/`AnalysisEngine` (`"qwen4"`),
-  `MatchWhite`/`MatchBlack` (`"qwen4"`/`"glimmer"`),
-  `WindowWidth`/`WindowHeight`/`WindowX`/`WindowY` (0 = unset;
-  logical px, written by the Slint UI only).
+  `OpponentEngine` (`"qwen4sc"`), `AnalysisEngine` (`"auto"`: second
+  match engine in Engine vs Engine mode, otherwise the first engine of
+  the active core pool; only selectable from the Game menu),
+  `MatchWhite`/`MatchBlack` (`"qwen4sc"`/`"glimmersc"`),
+  `MatchGames` (2, presets 2–128), `MatchDelayMs` (0/500/1500),
+  `BudgetTime` (false), `BudgetDepth` (2: 1/2/4/8), `BudgetTimeMs`
+  (1000: 250..16000 presets), `WindowWidth`/`WindowHeight`/`WindowX`/
+  `WindowY` (0 = unset; logical px, written by the Slint UI only).
+  Every settings change is saved immediately.
   Engine ids unknown to the registry (engine removed/renamed) →
-  fall back to `"qwen4"`, never a crash.
+  fall back to the default engine (`"qwen4sc"`), never a crash.
 - **Load tolerance**: missing/corrupt file → defaults, no error shown;
   ints clamped, unknown enum strings → defaults. **Save**: on window
   close and on any settings change, best-effort (never blocks closing,
@@ -461,8 +466,11 @@ Current error sites and their actions:
 - Same engine on both match sides → action **Set Black to \<first
   different engine\>** (repairs the pair; settings load also
   auto-repairs a persisted same-vs-same pair)
-- Engine thread failure (`EngineEvent::Failed`) → action **New game**
-  (reset position) plus a secondary **Show log / diagnostics** button
+- Engine thread failure (`EngineEvent::SearchFailed` or
+  `EngineEvent::MatchFailed`) → action **New game** (reset position)
+  plus a secondary **Show log / diagnostics** button; stale failures
+  (`request_id` matches no pending slot, or `match_id` is not the
+  current runner) are logged and ignored without a dialog
 - Illegal engine output (`EngineEvent::EngineFault`, or a match game
   ending `IllegalMove`) → title "Illegal move by engine", message
   naming engine + offending move + reason, hint that the game is lost
@@ -512,9 +520,14 @@ The running program exposes everything needed to analyze its behavior
   command thread feeds the UI thread; commands execute on the main
   thread and print to stdout: `ping`, `state`, `fen`, `board`,
   `moves`, `eval`, `engines`, `settings`, `log [N]`, `new [color]`,
-  `undo`, `hint`, `mode <vs|match|analysis|two>`, `load <FEN>`,
-  `matchengines <white> <black>`, `startmatch`, `stopmatch`,
-  `quit`, `help`. With a FIFO it drives a running GUI from scripts:
+  `undo`, `hint`, `mode <vs|match|tournament|analysis|two>`,
+  `load <FEN>`, `matchengines <white> <black>`, `play`,
+  `startmatch`, `starttournament`, `stopmatch`, `quit`, `help`.
+  `play` is the Play transport (resume a paused runner / continue the
+  current position in Engine vs Engine / start a series in Tournament);
+  `startmatch` starts a fresh single Engine vs Engine game from
+  startpos; `starttournament` starts a fresh Tournament series in
+  Tournament mode. With a FIFO it drives a running GUI from scripts:
   `./run.sh --console < fifo > out.log &`.
 
 ## Source language & commits

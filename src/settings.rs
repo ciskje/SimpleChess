@@ -16,6 +16,7 @@ pub struct Settings {
     pub analysis_on: bool,
     pub coach_on: bool,
     pub show_hints: bool,
+    pub move_colors: bool,
     pub flipped: bool,
     /// Engine-selector filter: true shows multi-core engines in the
     /// engine dropdowns/lists, false shows single-core engines.
@@ -25,6 +26,11 @@ pub struct Settings {
     pub analysis_engine: String,
     pub match_white: String,
     pub match_black: String,
+    pub match_games: u32,
+    pub match_delay_ms: u64,
+    pub opp_budget_time: bool,
+    pub opp_depth: u32,
+    pub opp_time_ms: u64,
     pub window_width: i32,
     pub window_height: i32,
     pub window_x: i32,
@@ -35,19 +41,25 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             language: "auto".into(),
-            theme: "system".into(),
+            theme: "dark".into(),
             level: 3,
             mode: "engine".into(),
             analysis_on: true,
             coach_on: true,
             show_hints: true,
+            move_colors: true,
             flipped: false,
-            multicore: true,
+            multicore: false,
             player_color: "white".into(),
-            opponent_engine: engines::normalize_engine_id(engines::DEFAULT_ENGINE, true),
-            analysis_engine: engines::normalize_engine_id(engines::DEFAULT_ENGINE, true),
-            match_white: "qwen4".into(),
-            match_black: "glimmer".into(),
+            opponent_engine: engines::normalize_engine_id(engines::DEFAULT_ENGINE, false),
+            analysis_engine: "auto".into(),
+            match_white: "qwen4sc".into(),
+            match_black: "glimmersc".into(),
+            match_games: 2,
+            match_delay_ms: 0,
+            opp_budget_time: false,
+            opp_depth: 2,
+            opp_time_ms: 1000,
             window_width: 0,
             window_height: 0,
             window_x: 0,
@@ -62,15 +74,17 @@ impl Settings {
     pub fn enforce_multicore_engines(&mut self) {
         self.opponent_engine =
             engines::normalize_engine_id(&self.opponent_engine, self.multicore);
-        self.analysis_engine =
-            engines::normalize_engine_id(&self.analysis_engine, self.multicore);
+        if self.analysis_engine != "auto" {
+            self.analysis_engine =
+                engines::normalize_engine_id(&self.analysis_engine, self.multicore);
+        }
         self.match_white = engines::normalize_engine_id(&self.match_white, self.multicore);
         self.match_black = engines::normalize_engine_id(&self.match_black, self.multicore);
     }
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
+            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
             self.language,
             self.theme,
             self.level,
@@ -78,6 +92,7 @@ impl Settings {
             self.analysis_on,
             self.coach_on,
             self.show_hints,
+            self.move_colors,
             self.flipped,
             self.multicore,
             self.player_color,
@@ -85,6 +100,11 @@ impl Settings {
             self.analysis_engine,
             self.match_white,
             self.match_black,
+            self.match_games,
+            self.match_delay_ms,
+            self.opp_budget_time,
+            self.opp_depth,
+            self.opp_time_ms,
             self.window_width,
             self.window_height,
             self.window_x,
@@ -107,7 +127,7 @@ impl Settings {
             s.level = v.clamp(1, 5) as u8;
         }
         if let Some(v) = get_str(text, "Mode") {
-            if ["engine", "match", "analysis", "two"].contains(&v.as_str()) {
+            if ["engine", "match", "tournament", "analysis", "two"].contains(&v.as_str()) {
                 s.mode = v;
             }
         }
@@ -120,11 +140,37 @@ impl Settings {
         if let Some(v) = get_bool(text, "ShowHints") {
             s.show_hints = v;
         }
+        if let Some(v) = get_bool(text, "MoveColors") {
+            s.move_colors = v;
+        }
         if let Some(v) = get_bool(text, "Flipped") {
             s.flipped = v;
         }
         if let Some(v) = get_bool(text, "Multicore") {
             s.multicore = v;
+        }
+        if let Some(v) = get_int(text, "MatchGames") {
+            if [2, 4, 8, 16, 32, 64, 128].contains(&v) {
+                s.match_games = v as u32;
+            }
+        }
+        if let Some(v) = get_int(text, "MatchDelayMs") {
+            if [0, 500, 1500].contains(&v) {
+                s.match_delay_ms = v as u64;
+            }
+        }
+        if let Some(v) = get_bool(text, "BudgetTime") {
+            s.opp_budget_time = v;
+        }
+        if let Some(v) = get_int(text, "BudgetDepth") {
+            if [1, 2, 4, 8].contains(&v) {
+                s.opp_depth = v as u32;
+            }
+        }
+        if let Some(v) = get_int(text, "BudgetTimeMs") {
+            if [250, 500, 1000, 2000, 4000, 8000, 16000].contains(&v) {
+                s.opp_time_ms = v as u64;
+            }
         }
         if let Some(v) = get_str(text, "PlayerColor") {
             if ["white", "black", "random"].contains(&v.as_str()) {
@@ -139,7 +185,9 @@ impl Settings {
             ("MatchBlack", &mut s.match_black),
         ] {
             if let Some(v) = get_str(text, key) {
-                if ids.contains(&v.as_str()) {
+                if ids.contains(&v.as_str())
+                    || (key == "AnalysisEngine" && v == "auto")
+                {
                     *slot = v;
                 }
             }
@@ -300,29 +348,49 @@ mod tests {
         s.window_height = 900;
         s.window_x = -50;
         s.window_y = 30;
+        s.match_games = 16;
+        s.match_delay_ms = 500;
+        s.opp_budget_time = true;
+        s.opp_depth = 8;
+        s.opp_time_ms = 4000;
+        s.move_colors = false;
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back.level, 5);
         assert!(back.flipped);
+        assert!(!back.move_colors, "MoveColors false round-trips");
         assert_eq!(back.language, "it");
         assert_eq!(back.theme, "dark");
         assert_eq!(back.opponent_engine, "random");
-        assert_eq!(back.match_black, "glimmer");
-        assert!(back.multicore);
-        s.multicore = false;
-        let off = Settings::from_json(&s.to_json());
-        assert!(!off.multicore);
+        assert_eq!(back.match_black, "glimmersc");
+        assert_eq!(back.analysis_engine, "auto");
+        assert!(!back.multicore, "multi-core off by default and round-tripped");
+        assert_eq!(back.match_games, 16);
+        assert_eq!(back.match_delay_ms, 500);
+        assert!(back.opp_budget_time);
+        assert_eq!(back.opp_depth, 8);
+        assert_eq!(back.opp_time_ms, 4000);
+        let fallback = Settings::default();
+        assert_eq!(fallback.theme, "dark");
+        assert!(fallback.move_colors, "destination colors on by default");
+        assert!(!fallback.multicore);
+        assert_eq!(fallback.opponent_engine, "qwen4sc");
         let mut mismatched = Settings::default();
-        mismatched.opponent_engine = "random".into();
+        mismatched.multicore = true;
+        mismatched.opponent_engine = "qwen4sc".into();
         mismatched.match_white = "glimmer".into();
         mismatched.match_black = "random".into();
         mismatched.enforce_multicore_engines();
         assert_eq!(mismatched.match_white, "glimmer", "matching engine kept");
-        assert!(mismatched.opponent_engine != "random", "single-core id leaves multicore mode");
+        assert!(mismatched.opponent_engine != "qwen4sc", "single-core id leaves multicore mode");
         assert!(mismatched.match_black != "random", "single-core id leaves multicore mode");
+        assert_eq!(mismatched.analysis_engine, "auto", "auto stays valid");
         mismatched.multicore = false;
         mismatched.enforce_multicore_engines();
         assert_eq!(mismatched.opponent_engine, "qwen4sc");
         assert!("glimmer" != mismatched.match_white);
+        assert_eq!(mismatched.analysis_engine, "auto");
+        let explicit = Settings::from_json("{\"AnalysisEngine\": \"qwen4\"}");
+        assert_eq!(explicit.analysis_engine, "qwen4");
         assert_eq!(back.window_width, 1400);
         assert_eq!(back.window_height, 900);
         assert_eq!(back.window_x, -50);
@@ -335,14 +403,21 @@ mod tests {
         let back = Settings::from_json("not json at all {{{");
         assert_eq!(back.level, d.level);
         assert_eq!(back.language, "auto");
-        assert_eq!(back.theme, "system");
+        assert_eq!(back.theme, "dark");
+        assert!(back.move_colors, "missing MoveColors keeps the true default");
+        let off = Settings::from_json("{\"MoveColors\": false}");
+        assert!(!off.move_colors, "explicit false is honored");
         let bogus_theme = Settings::from_json("{\"Theme\": \"bogus\"}");
-        assert_eq!(bogus_theme.theme, "system");
+        assert_eq!(bogus_theme.theme, "dark");
         let clamped = Settings::from_json("{\"Level\": 99, \"Mode\": \"bogus\"}");
         assert_eq!(clamped.level, 5);
         assert_eq!(clamped.mode, "engine");
+        let tournament = Settings::from_json("{\"Mode\": \"tournament\"}");
+        assert_eq!(tournament.mode, "tournament", "tournament mode persists");
+        let bogus_mode = Settings::from_json("{\"Mode\": \"bogus\"}");
+        assert_eq!(bogus_mode.mode, "engine", "unknown mode falls back to engine");
         let unknown_engine = Settings::from_json("{\"OpponentEngine\": \"ghost\"}");
-        assert_eq!(unknown_engine.opponent_engine, "qwen4");
+        assert_eq!(unknown_engine.opponent_engine, "qwen4sc");
         let same_pair =
             Settings::from_json("{\"MatchWhite\": \"qwen4\", \"MatchBlack\": \"qwen4\"}");
         assert_eq!(same_pair.match_white, "qwen4");

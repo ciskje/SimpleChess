@@ -15,6 +15,15 @@ pub enum Mode {
     EngineMatch,
     Analysis,
     TwoPlayers,
+    Tournament,
+}
+
+impl Mode {
+    /// Runner-driven board modes: a match/tournament runner owns the
+    /// board (read-only, engine labels, match transport).
+    pub fn is_match_like(self) -> bool {
+        matches!(self, Mode::EngineMatch | Mode::Tournament)
+    }
 }
 
 
@@ -314,10 +323,14 @@ pub(crate) trait ConsoleHost {
     fn console_set_mode(&mut self, mode: Mode);
     fn console_load(&mut self, fen: &str);
     fn console_engine_status(&self) -> &str;
-    fn console_start_match(&mut self);
+    /// Start one fresh Engine vs Engine game from startpos; true on success.
+    fn console_start_match(&mut self) -> bool;
+    /// Run the Play transport (resume / continue / start series); true
+    /// when Play was enabled and acted.
+    fn console_trigger_play(&mut self) -> bool;
+    /// Start a fresh Tournament series in Tournament mode; true on success.
+    fn console_start_tournament(&mut self) -> bool;
     fn console_stop_match(&mut self);
-    fn console_match_running(&self) -> bool;
-    fn console_match_games(&self) -> u32;
 }
 
 /// Shared console/feedback command dispatch (both UIs). Returns
@@ -334,7 +347,7 @@ pub(crate) fn execute_console_shared<H: ConsoleHost>(host: &mut H, raw: &str) ->
     let mut quit = false;
     match cmd {
         "help" => out.push_str(
-            "commands: ping | state | fen | board | moves | eval | engines | settings | log [N] | new [white|black|random] | undo | hint | mode <vs|match|analysis|two> | load <FEN> | matchengines <white> <black> | startmatch | stopmatch | quit\n",
+            "commands: ping | state | fen | board | moves | eval | engines | settings | log [N] | new [white|black|random] | undo | hint | mode <vs|match|tournament|analysis|two> | load <FEN> | matchengines <white> <black> | play | startmatch | starttournament | stopmatch | quit\n",
         ),
         "ping" => out.push_str("pong\n"),
         "state" => {
@@ -413,9 +426,10 @@ pub(crate) fn execute_console_shared<H: ConsoleHost>(host: &mut H, raw: &str) ->
         "mode" => match rest {
             "vs" => host.console_set_mode(Mode::VsEngine),
             "match" => host.console_set_mode(Mode::EngineMatch),
+            "tournament" => host.console_set_mode(Mode::Tournament),
             "analysis" => host.console_set_mode(Mode::Analysis),
             "two" => host.console_set_mode(Mode::TwoPlayers),
-            _ => out.push_str("usage: mode <vs|match|analysis|two>\n"),
+            _ => out.push_str("usage: mode <vs|match|tournament|analysis|two>\n"),
         },
         "load" => {
             host.console_load(rest);
@@ -442,16 +456,29 @@ pub(crate) fn execute_console_shared<H: ConsoleHost>(host: &mut H, raw: &str) ->
                 out.push_str("error: usage: matchengines <white-id> <black-id> (two registered engines)\n");
             }
         }
+        "play" => {
+            if host.console_trigger_play() {
+                out.push_str("play triggered\n");
+            } else {
+                out.push_str("error: play is not available right now\n");
+            }
+        }
         "startmatch" => {
-            host.console_set_mode(Mode::EngineMatch);
-            host.console_start_match();
-            if host.console_match_running() {
+            if host.console_start_match() {
                 out.push_str(&format!(
-                    "match started: {} vs {} games={}\n",
+                    "match started: {} vs {} (1 game)\n",
                     host.console_settings().match_white,
-                    host.console_settings().match_black,
-                    host.console_match_games()
+                    host.console_settings().match_black
                 ));
+            } else {
+                out.push_str("error: could not start match\n");
+            }
+        }
+        "starttournament" => {
+            if host.console_start_tournament() {
+                out.push_str("tournament started\n");
+            } else {
+                out.push_str("error: tournament start not available\n");
             }
         }
         "stopmatch" => {
@@ -551,9 +578,9 @@ impl GameSave {
             opponent_engine: crate::settings::get_str(text, "opponent_engine")
                 .unwrap_or_else(|| engines::DEFAULT_ENGINE.into()),
             analysis_engine: crate::settings::get_str(text, "analysis_engine")
-                .unwrap_or_else(|| engines::DEFAULT_ENGINE.into()),
-            match_white: crate::settings::get_str(text, "match_white").unwrap_or_else(|| "qwen4".into()),
-            match_black: crate::settings::get_str(text, "match_black").unwrap_or_else(|| "glimmer".into()),
+                .unwrap_or_else(|| "auto".into()),
+            match_white: crate::settings::get_str(text, "match_white").unwrap_or_else(|| "qwen4sc".into()),
+            match_black: crate::settings::get_str(text, "match_black").unwrap_or_else(|| "glimmersc".into()),
         })
     }
 }
@@ -715,7 +742,7 @@ mod tests {
             level: 3,
             flipped: true,
             opponent_engine: "qwen4".into(),
-            analysis_engine: "qwen4".into(),
+            analysis_engine: "auto".into(),
             match_white: "qwen4".into(),
             match_black: "glimmer".into(),
         };

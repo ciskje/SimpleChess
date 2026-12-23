@@ -49,9 +49,9 @@ component CpuSpinner inherits Rectangle {
 }
 
 component TurquoiseDivider inherits Rectangle {
-    height: 2px;
+    height: 1px;
+    width: 60%;
     background: #2ec6b6;
-    border-radius: 1px;
 }
 
 component CheckOption inherits Rectangle {
@@ -224,6 +224,8 @@ export component AppWindow inherits Window {
     in property <string> difficulty-label;
     in property <string> opponent-label;
     in property <string> analysis-label;
+    in property <string> auto-label;
+    in property <bool> analysis-auto: true;
     in property <string> language-label;
     in property <string> theme-label;
     in property <string> load-label;
@@ -268,11 +270,13 @@ export component AppWindow inherits Window {
     in property <string> view-analysis-label;
     in property <string> view-coach-label;
     in property <string> view-hints-label;
+    in property <string> view-move-colors-label;
     in property <string> help-about-label;
     in property <string> help-log-label;
     in property <bool> analysis-on;
     in property <bool> coach-on;
     in property <bool> show-hints;
+    in property <bool> move-colors;
     in property <bool> can-hint;
     in property <string> score-chart-label;
     in property <string> eval-chart-label;
@@ -326,6 +330,7 @@ export component AppWindow inherits Window {
     callback toggle-analysis();
     callback toggle-coach();
     callback toggle-hints();
+    callback toggle-move-colors();
     callback escape-pressed();
     callback f1-pressed();
     callback promotion-picked(int);
@@ -447,10 +452,19 @@ export component AppWindow inherits Window {
             }
             Menu {
                 title: root.analysis-label;
+                MenuItem {
+                    title: root.auto-label;
+                    checkable: true;
+                    checked: root.analysis-auto;
+                    activated => {
+                        root.analysis-changed(-1);
+                    }
+                }
+                MenuSeparator {}
                 for name[i] in root.engines: MenuItem {
                     title: name;
                     checkable: true;
-                    checked: root.analysis-index == i;
+                    checked: !root.analysis-auto && root.analysis-index == i;
                     activated => {
                         root.analysis-changed(i);
                     }
@@ -481,6 +495,14 @@ export component AppWindow inherits Window {
                 checked: root.show-hints;
                 activated => {
                     root.toggle-hints();
+                }
+            }
+            MenuItem {
+                title: root.view-move-colors-label;
+                checkable: true;
+                checked: root.move-colors;
+                activated => {
+                    root.toggle-move-colors();
                 }
             }
             MenuSeparator {}
@@ -781,7 +803,7 @@ export component AppWindow inherits Window {
                     text: @markdown("\{root.tip-pause}");
                 }
             }
-            Rectangle {
+            if root.mode == 4: Rectangle {
                 height: 38px;
                 background: Palette.control-background;
                 border-width: 1px;
@@ -956,9 +978,17 @@ export component AppWindow inherits Window {
                             color: data.coord-dark ? #ffffffb3 : #5a3a1acc;
                         }
                     }
+                    // Slint's Path fit subtracts stroke-width from the
+                    // target box and offsets by half of it, which shifts
+                    // stroked shafts off the fill-only arrowheads. Compensate
+                    // by growing the stroked path by one stroke width and
+                    // moving it back by half, so both map the 512 viewbox
+                    // exactly onto the board squares.
                     Path {
-                        width: 100%;
-                        height: 100%;
+                        x: root.board-cell * -0.0390625;
+                        y: root.board-cell * -0.0390625;
+                        width: root.board-size + root.board-cell * 0.078125;
+                        height: root.board-size + root.board-cell * 0.078125;
                         viewbox-width: 512;
                         viewbox-height: 512;
                         fit: ImageFit.fill;
@@ -975,12 +1005,15 @@ export component AppWindow inherits Window {
                         viewbox-width: 512;
                         viewbox-height: 512;
                         fit: ImageFit.fill;
+                        stroke-width: 0px;
                         fill: #eab308d9;
                         commands: root.thinking-arrow-head;
                     }
                     Path {
-                        width: 100%;
-                        height: 100%;
+                        x: root.board-cell * -0.0390625;
+                        y: root.board-cell * -0.0390625;
+                        width: root.board-size + root.board-cell * 0.078125;
+                        height: root.board-size + root.board-cell * 0.078125;
                         viewbox-width: 512;
                         viewbox-height: 512;
                         fit: ImageFit.fill;
@@ -994,6 +1027,7 @@ export component AppWindow inherits Window {
                         viewbox-width: 512;
                         viewbox-height: 512;
                         fit: ImageFit.fill;
+                        stroke-width: 0px;
                         fill: #28b450c8;
                         commands: root.board-arrow-head;
                     }
@@ -1100,22 +1134,6 @@ export component AppWindow inherits Window {
                     font-size: 15px;
                 }
                 TurquoiseDivider {}
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: root.analysis-label;
-                        vertical-alignment: center;
-                    }
-                    ComboBox {
-                        horizontal-stretch: 1;
-                        min-width: 70px;
-                        model: root.engines;
-                        current-index <=> root.analysis-index;
-                        selected => {
-                            root.analysis-changed(self.current-index);
-                        }
-                    }
-                }
                 CheckOption {
                     text: root.multicore-label;
                     tip: root.tip-multicore;
@@ -1125,7 +1143,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.mode != 3: TurquoiseDivider {}
-                if root.mode == 1 && root.board-flipped: HorizontalLayout {
+                if (root.mode == 1 || root.mode == 4) && root.board-flipped: HorizontalLayout {
                     spacing: 8px;
                     Text {
                         text: root.color-labels[0];
@@ -1141,7 +1159,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.mode == 1 && root.board-flipped: HorizontalLayout {
+                if (root.mode == 1 || root.mode == 4) && root.board-flipped: HorizontalLayout {
                     spacing: 8px;
                     Text {
                         text: root.color-labels[1];
@@ -1157,7 +1175,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.mode == 1 && !root.board-flipped: HorizontalLayout {
+                if (root.mode == 1 || root.mode == 4) && !root.board-flipped: HorizontalLayout {
                     spacing: 8px;
                     Text {
                         text: root.color-labels[1];
@@ -1173,7 +1191,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.mode == 1 && !root.board-flipped: HorizontalLayout {
+                if (root.mode == 1 || root.mode == 4) && !root.board-flipped: HorizontalLayout {
                     spacing: 8px;
                     Text {
                         text: root.color-labels[0];
@@ -1225,7 +1243,7 @@ export component AppWindow inherits Window {
                     // extra height, which must not stretch sections
                     // or buttons (owner request 2026-12-16).
                     alignment: start;
-                    if root.mode == 1: VerticalLayout {
+                    if root.mode == 1 || root.mode == 4: VerticalLayout {
                         spacing: 4px;
                         Text {
                             text: root.standings-label;
@@ -1285,10 +1303,10 @@ export component AppWindow inherits Window {
                         }
                         TurquoiseDivider {}
                     }
-                    if root.mode == 1: VerticalLayout {
+                    if root.mode == 1 || root.mode == 4: VerticalLayout {
                         spacing: 6px;
                         Text {
-                            text: root.mode-labels[1];
+                            text: root.mode-labels[root.mode];
                             font-weight: 600;
                             font-size: 15px;
                         }
@@ -1303,7 +1321,7 @@ export component AppWindow inherits Window {
                             font-weight: 600;
                             font-size: 16px;
                         }
-                        HorizontalLayout {
+                        if root.mode == 4: HorizontalLayout {
                             spacing: 8px;
                             Text {
                                 text: root.games-label;
@@ -1408,7 +1426,7 @@ export component AppWindow inherits Window {
             spacing: 16px;
             height: 134px;
             vertical-stretch: 0;
-            if root.mode == 1: VerticalLayout {
+            if root.mode == 4: VerticalLayout {
                 spacing: 4px;
                 horizontal-stretch: 1;
             Text {
@@ -1706,21 +1724,43 @@ export component AboutWindow inherits Window {
     in property <image> win-icon;
     icon: root.win-icon;
     in property <string> about-title: "About";
+    in property <string> about-heading;
+    in property <string> about-tagline;
+    in property <string> about-version;
     in property <string> about-text;
     in property <string> close-label;
     callback close-window();
     title: root.about-title;
-    width: 540px;
-    height: 380px;
+    width: 620px;
+    height: 520px;
     VerticalLayout {
-        padding: 14px;
-        spacing: 10px;
+        padding: 16px;
+        spacing: 8px;
+        Text {
+            text: root.about-heading;
+            font-size: 22px;
+            font-weight: 700;
+        }
+        Text {
+            text: root.about-tagline;
+            wrap: word-wrap;
+            font-size: 14px;
+        }
+        Text {
+            text: root.about-version;
+            wrap: word-wrap;
+            font-size: 12px;
+            opacity: 0.7;
+        }
+        TurquoiseDivider {}
         ScrollView {
             VerticalLayout {
                 padding: 4px;
+                spacing: 6px;
                 Text {
                     text: root.about-text;
                     wrap: word-wrap;
+                    font-size: 13px;
                 }
             }
         }

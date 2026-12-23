@@ -5,6 +5,189 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
+## v0.13.0.0 — 2026-12-23
+
+- Leaving *Engine vs Engine* now stops its single-game runner at the
+  current position (board, move list and `fen_stack` preserved, so Undo
+  and human moves work immediately in the human modes and Play continues
+  from the current board); background pause/freeze on mode change now
+  applies only to a running *Tournament* series. New test
+  `leaving_engine_match_stops_single_game_and_keeps_undoable_board`;
+  PLAN §6.4/§6.6 updated; background-runner tests now exercise the
+  Tournament owner. Verified: suite green (285 passed, release,
+  0 warnings, three consecutive runs), `--selfcheck` PASS, gate OK
+  (2026-12-23). Live GUI check 2026-12-23 on isolated profile
+  (SimpleChess v0.13, Italian UI): handover from human moves e4 e5
+  Nf3 d6 continued the same game with engines (`games=1`), returning
+  to a human mode released the board and Undo restored the exact
+  prior position, on-screen Play click started a single game with no
+  Stop button in Engine vs Engine, and Tournament Play started a
+  4-game series with Stop/standings/score chart where clicking Stop
+  ended it immediately.
+- Final review-round fixes (2026-12-23): match/continuation state and
+  runner cancel hygiene — every UI `MovePlayed` pushes its pre-move FEN
+  onto `fen_stack` so `fen_stack.len() == history.len()` always holds
+  (Undo stays disabled in match-like modes and restores the exact
+  `history.len() - 1` position after switching to a human mode); stale
+  match records/progress/traces/handover clear on `reset_board`,
+  `load_fen`, `load_named_inner` and at the top of
+  `start_single_or_continue`; continuation provenance (`match_handover`)
+  labels the manual PGN `[Event "SimpleChess handover"]`, and manual PGN
+  adds `[SetUp "1"]`/`[FEN "..."]` for non-startpos `game_start_fen`;
+  `GameStarted` clears any browsed-back view; a remaining pending search
+  after an engine fault gets its timer and depth cap refreshed and
+  `trigger_play` drops an unreachable mode-switch branch; the runner
+  stops post-cancel book plies and never records cancelled output or
+  panics as a forfeit. `EngineEvent::Failed` is replaced by tagged
+  `SearchFailed { request_id, message }` and `MatchFailed { match_id,
+  message }` (stale/cancelled failures are logged and ignored without a
+  dialog; only the matching pending slot clears or the current runner
+  stops). Console `play` / `startmatch` / `starttournament` have clean
+  semantics (`play` = Play transport, `startmatch` = fresh single game
+  from startpos, `starttournament` = fresh Tournament series) through
+  `ConsoleHost` (`console_start_match` returns success, new
+  `console_trigger_play`/`console_start_tournament`). Closed the
+  long-standing `Tournament`-vs-handover separation TODO row; updated
+  PLAN §4.2/§5.1/§6.6 and AGENTS §Error dialogs/§Feedback port. New
+  tests: `undo_after_continuation_matches_history`,
+  `reset_and_load_clear_stale_match_records`,
+  `pgn_emits_setup_and_fen_for_custom_start`,
+  `pgn_labels_continuation_as_handover`,
+  `stale_match_failed_does_not_stop_new_match`,
+  `stale_search_failure_is_ignored_without_dialog`,
+  `search_failure_is_tagged_and_stale_failure_suppressed`,
+  `cancel_during_game_started_aborts_without_moves`. Verified: suite
+  green (284 passed, release, 0 warnings, three consecutive runs),
+  `--selfcheck` PASS, gate OK (2026-12-23).
+- Review-fix pass (independent review, 2026-12-23): per-request
+  write-once cancel tokens (`EngineCmd::Search(SearchRequest,
+  Arc<AtomicBool>)`, `StartMatch(MatchRequest, Arc<AtomicBool>)`)
+  replace the shared `engine_cancel` flag the engine thread used to
+  reset. Cancelled/superseded searches now emit neither `Done` nor
+  `EngineFault` (even after a panic); `EngineEvent::EngineFault`
+  carries `request_id`, and the UI ignores stale/mismatched faults and
+  clears only the matching pending slot; `Failed` cancels live tokens
+  and stops any runner. En passant counts as capturing the moved
+  double-pushed pawn in destination tints (yellow, or `Safe` when the
+  capturing pawn is pinned). The `squares` model and destination tints
+  are rebuilt only when a signature changes (FEN, raw en passant
+  target, selection, targets, last move, flip, view ply, `move_colors`,
+  `show_hints`, hanging squares), so the 10 ms poll no longer
+  recomputes them. Restored the `## v0.12.0.0 — 2026-12-22` heading
+  above the released 0.12.0.0 entries; updated PLAN §4.2/§5.1/§6.4.
+  New tests: `cancelled_queued_search_is_skipped_and_thread_moves_on`,
+  `pre_cancelled_match_does_not_run_or_block_following_search`,
+  `search_cancel_tokens_are_per_request_not_shared`,
+  `stale_engine_fault_ignores_newer_pending_and_other_kind`,
+  `double_pushed_pawn_is_yellow_when_en_passant_can_capture_it`,
+  `destination_tints_partition_legal_and_pseudo_legal`,
+  `square_bg_tints_and_legacy_target`, plus board queenside/black
+  castling, castling-in-check and black double-push tests. Verified:
+  suite green (276 passed, release, 0 warnings, three consecutive
+  runs), `--selfcheck` PASS, gate OK (2026-12-23).
+- Tournament mode and Play continuation (owner-approved 2026-12-23): new
+  `Tournament` mode (radio/menu index 4, settings `Mode: "tournament"`,
+  fresh launch still starts in `VsEngine`) is the multi-game series mode
+  with the Games selector, alternating colors, standings, cumulative
+  score-by-game chart, Speed and Budget controls, White/Black selectors,
+  Play (fresh series or resume), Pause, and the only Stop button.
+  `Engine vs Engine` is now the single-game mode: Play starts one fresh
+  game from startpos at startpos/terminal, or continues the current
+  position from the current board/turn with the game's move list
+  preserved (`GameStarted` keeps the history); resuming a paused live
+  runner returns to the mode that owns it (new `match_owner_mode`).
+  Stop is removed from every non-Tournament mode; Play is enabled in all
+  modes unless a background runner freezes the board or a match runs
+  unpaused, and Play from VsEngine/Analysis/Two players switches to
+  Engine vs Engine. `match_pgn` now emits `[SetUp "1"]`/`[FEN "..."]`
+  and correct move numbers for non-startpos records; console
+  `mode tournament` added. Verified: new tests
+  `play_is_enabled_when_idle_and_no_background_runner`,
+  `play_in_engine_match_continues_current_game_preserving_history`,
+  `play_in_engine_match_at_startpos_starts_one_fresh_game`,
+  `play_on_terminal_board_starts_fresh_single_game`,
+  `play_from_human_modes_switches_to_engine_match_and_continues`,
+  `play_in_tournament_starts_fresh_series_from_startpos`,
+  `tournament_mode_index_is_4_and_old_indices_unchanged`,
+  `pgn_numbers_moves_from_custom_start_fen`, settings `Mode` whitelist
+  asserts; suite green (266 passed, release, 0 warnings, run twice),
+  `--selfcheck` PASS, gate OK (2026-12-23). Live GUI check 2026-12-23
+  on isolated profile (SimpleChess v0.13, Italian UI): handover from
+  human moves e4 e5 Nf3 d6 continued the same game with engines
+  (`games=1`), returning to a human mode released the board and Undo
+  restored the exact prior position, on-screen Play click started a
+  single game with no Stop button in Engine vs Engine, and Tournament
+  Play started a 4-game series with Stop/standings/score chart where
+  clicking Stop ended it immediately.
+- Destination colors (owner-approved option 2026-12-23):
+  `View -> Destination colors` (checkable, default on, persisted as
+  `MoveColors`) tints the selected piece's destinations: green when the
+  move is legal and no legal opponent reply can capture the piece on its
+  destination, yellow when a legal opponent capture exists, and red for
+  pseudo-legal squares excluded only because own king would remain or
+  land in check (pins, check evasion, king into attack, castling out
+  of/through check, illegal en passant pin); all other squares stay
+  unchanged and turning the option off restores the previous target
+  tint exactly. New `Board::pseudo_legal_from`,
+  `analysis::destination_tints`/`DestTint`, `view.move_colors` l10n in
+  the five languages and an About-dialog sentence. Minor version stamp
+  to 0.13.0.0 for the new user-visible function set (menus/interface
+  change). Verified: tests `pseudo_legal_from_*` (8) and
+  `destination_tints_*` (3), settings `MoveColors` roundtrip/default
+  asserts; suite green (259 passed, release, 0 warnings), `--selfcheck`
+  PASS, gate OK (2026-12-23). Also fixed a cancel race between
+  `UiState::cancel_searches` and `run_engine_thread` that could reset a
+  cancellation for a queued search (latest request ids invalidated
+  before the cancel flag; engine re-checks the request id after
+  clearing it). Live GUI check (2026-12-22/23): pinned rook on e2
+  tinted e8 green, e3-e7 yellow, rank-2 sideways squares red, other
+  squares unchanged; `Visualizza -> Colori delle destinazioni`
+  checkmark toggled off persisted `MoveColors: false` and restored the
+  exact legacy target tint; menu label verified in Italian and English.
+- Analysis mode always analyzes and stale `Engine thinking` state
+  clears (owner-approved fix 2026-12-22): `Mode::Analysis` runs an
+  analysis search on every non-terminal position regardless of
+  `View -> Automatic analysis` (`analysis_on` keeps governing playing
+  modes such as VsEngine; TwoPlayers runs no automatic analysis); mode,
+  position and checkmating-move changes cancel in-flight searches and
+  reset engine/nodes/max depth/timer/book state so finished match data
+  never lingers, toggling automatic analysis off clears leftover
+  analysis state when no opponent search is active, and a finished
+  search publishes its best move and score immediately instead of
+  waiting for the 400 ms throttle. Verified: new tests
+  `analysis_mode_always_searches_regardless_of_analysis_toggle`,
+  `mode_and_position_changes_clear_stale_thinking_state`; suite green
+  (248 passed, release, 0 warnings), `--selfcheck` PASS, gate OK
+  (2026-12-22).
+- Defaults and persistence (owner request 2026-12-22): default
+  multi-core filter off (single-core engines, default opponent/match
+  `qwen4sc`/`glimmersc`), default theme dark, and every UI setting is
+  now saved/restored — including match games, speed delay, depth/time
+  budget kind and values (`MatchGames`, `MatchDelayMs`, `BudgetTime`,
+  `BudgetDepth`, `BudgetTimeMs`) alongside the existing settings.
+  Verified: settings roundtrip tests updated, 246 tests green, 0
+  warnings, gate OK.
+- Arrow shaft/head alignment fixed (owner report 2026-12-22, green and
+  yellow arrows): Slint's `Path` fit subtracts `stroke-width` from the
+  target box and offsets by half of it, so stroked shafts were mapped
+  differently from fill-only arrowheads (horizontal arrows sat ~4px
+  above the head). Stroked arrow paths now grow by one stroke width and
+  shift back by half (head paths use `stroke-width: 0px`), making both
+  map the 512 viewbox exactly onto the board squares. Verified: live
+  horizontal hint screenshot head/shaft centers match; suite green
+  (246 passed, release, 0 warnings), gate OK.
+- About dialog reorganized (owner request 2026-12-22): header with app
+  version, tagline and build line; body split into Controls (expanded
+  shortcuts) and Engines grouped under Multi-core / Single-core with
+  bullet lines `Name version [id] — description`; wider 620×520 window
+  with turquoise header rule. Verified: 246 tests, 0 warnings, gate OK.
+- Engine selection tweaks (owner request 2026-12-22): the analysis
+  engine selector moved to the Game menu only (panel dropdown removed);
+  analysis engine defaults to *Auto* — in Engine vs Engine it follows
+  the second chosen match engine (`match_black`), otherwise `qwen4`;
+  turquoise section dividers are thinner (1px) and shorter (60% width).
+  Verified: 245 tests, release, 0 warnings (2026-12-22).
+
 ## v0.12.0.0 — 2026-12-22
 
 - Legacy egui/eframe fallback removed (owner request 2026-12-22):

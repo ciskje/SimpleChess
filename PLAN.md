@@ -48,9 +48,12 @@ needs nothing else:
   (§5.9 registry in `src/engines/mod.rs` — the single source of truth
   for the current engine list), with 5 difficulty levels;
 - you can pit **two registered engines** against each other in
-  automatic games (colors alternate every game, identical move budget
-  for both, standings and exportable PGN; §6.6) — also from the
-  command line (`--match qwen4 <engine-id>`, §5.9), without opening the window;
+  automatic games: `Engine vs Engine` for a single game (fresh from
+  startpos, or continuing the current board position with its move
+  history) and `Tournament` for a multi-game series (colors alternate
+  every game, identical move budget for both, standings and exportable
+  PGN; §6.6) — also from the command line
+  (`--match qwen4 <engine-id>`, §5.9), without opening the window;
 - a comfortable board, legal moves highlighted on click;
 - while you play, the app helps you: suggested best move, position
   evaluation, hanging pieces, comments on your moves ("good",
@@ -296,23 +299,35 @@ pub struct SearchRequest {
 }
 
 pub enum EngineCmd {
-    Search(SearchRequest),
-    StartMatch(MatchRequest),   // type defined in match.rs (§6.6)
+    Search(SearchRequest, Arc<AtomicBool>),
+    StartMatch(MatchRequest, Arc<AtomicBool>),   // type in match.rs (§6.6)
     Quit,
 }
 
 pub enum EngineEvent {
-    Info { request_id: u64, depth: u32, candidates: Vec<Candidate> },
-    Done { request_id: u64, depth: u32, candidates: Vec<Candidate>,
-           chosen_uci: String },
-    MatchStarted { match_id: u64, total_games: u32 },
+    Info { request_id: u64, depth: u32, nodes: u64,
+           candidates: Vec<Candidate> },
+    Done { request_id: u64, depth: u32, nodes: u64,
+           candidates: Vec<Candidate>, chosen_uci: String },
     MatchGameStarted { match_id: u64, game_index: u32,
                        white: EngineId, black: EngineId, fen: String },
-    MatchMove { match_id: u64, game_index: u32, ply: u32,
-                uci: String, fen_after: String },
-    MatchGameEnded { match_id: u64, game_index: u32, record: GameRecord },
+    MatchMove { match_id: u64, game_index: u32, ply: u32, uci: String,
+                engine_id: EngineId, nodes: u64, score: Score,
+                book: bool },
+    MatchMoveEvaluated { match_id: u64, game_index: u32, ply: u32,
+                         score: Score },
+    MatchSearchProgress { match_id: u64, engine_id: EngineId, depth: u32,
+                          nodes: u64, candidates: Vec<Candidate> },
+    MatchGameEnded { match_id: u64, record: GameRecord },
     MatchEnded { match_id: u64, games: Vec<GameRecord> },
-    Failed(String),   // e.g. received FEN invalid: the UI shows it
+    EngineFault { request_id: u64, engine_id: EngineId, move_uci: String,
+                  reason: String, purpose: SearchPurpose },
+    SearchFailed { request_id: u64, message: String },
+                      // invalid FEN / unknown engine id: UI shows it,
+                      // stale request ids are ignored
+    MatchFailed { match_id: u64, message: String },
+                      // engine thread panicked during a match; ignored
+                      // when the runner was already stopped/cancelled
 }
 ```
 
@@ -380,16 +395,21 @@ pub const DEFAULT_ENGINE: EngineId = "qwen4";
 ```
 
 `App`/thread never know the individual engines: unknown id →
-`create_engine` returns `None` → `EngineEvent::Failed` shown in UI.
+`create_engine` returns `None` → `EngineEvent::SearchFailed` shown in UI.
 
 ### 4.3 App state (`app.rs`)
 
 ```rust
 enum Mode {
     VsEngine { player: Color },   // you play the chosen engine
-    EngineMatch,                  // two registered engines clash (§6.6)
+    EngineMatch,                  // one engine-vs-engine game on the shared
+                                  // board: starts fresh, or continues the
+                                  // current position preserving the move
+                                  // list (§6.6)
     Analysis,                     // free board (study)
     TwoPlayers,                   // two humans on one screen
+    Tournament,                   // multi-game engine series (colors
+                                  // alternate, standings, score chart, §6.6)
 }
 
 struct App {
@@ -431,6 +451,12 @@ struct App {
 }
 ```
 
+`EngineMatch` is the single-game mode on the shared board: Play starts
+one fresh game from startpos at startpos or a terminal position, or
+continues the current game from the current board/turn with its move
+history preserved. `Tournament` is the multi-game series mode (Games
+selector, alternating colors, standings and score-by-game chart, §6.6).
+
 ---
 
 ## 5. The engines (`engine.rs` = framework + baseline, `src/engines/` = one multi-core + one single-core file per AI)
@@ -463,20 +489,27 @@ one frame, search runs on a dedicated thread.
 
 - One thread owns everything: receives `EngineCmd` over `mpsc`, runs
   searches synchronously, sends `EngineEvent` over another `mpsc`.
-- `Arc<AtomicBool> cancel`: shared with the UI. When the UI sends a
-  new `Search` it first sets `cancel = true`, increments `request_id`,
-  then sends the command. The running search notices the flag
-  (periodic check, §5.3) and aborts quickly; the thread then reads
-  the next command. At the start of every search: `cancel = false`.
-- `Quit`: sets `cancel = true`, sends `Quit`, the thread exits
-  (called when the window is about to close).
-- Invalid FEN in a `Search`: sends `Failed(...)` and continues
-  (the thread never dies on bad input).
+- Per-request cancel tokens: each `Search`/`StartMatch` command carries
+  its own write-once `Arc<AtomicBool>` token created by the UI (created
+  cleared, set to `true` to cancel); the engine thread only reads it and
+  never resets a token. This replaces the former single shared cancel
+  flag; the `ChessEngine` trait and `SearchRequest` are unchanged. A
+  cancelled or superseded search emits neither `Done` nor `EngineFault`.
+  The UI tracks the latest request ids per kind (sentinel `0` means
+  none) so queued stale searches are skipped.
+- `Quit`: the UI cancels its live search/match tokens, sends `Quit`,
+  and the thread exits (called when the window is about to close).
+- Invalid FEN in a `Search`: sends `SearchFailed { request_id,
+  message }` only while that request is still current and uncancelled
+  (a stale/cancelled bad request is silent) and continues (the thread
+  never dies on bad input).
+- Match failure: a panic in `StartMatch` sends `MatchFailed { match_id,
+  message }` only while the match's cancel token is still cleared.
 - Every event carries `request_id`: **the UI silently discards events
   with a stale id** (the user moved while the engine was thinking).
   This prevents "phantom" moves.
 - `Search(req)`: the thread creates the engine via
-  `engines::create_engine(req.engine_id)` (unknown id → `Failed`),
+  `engines::create_engine(req.engine_id)` (unknown id → `SearchFailed`),
   builds `Board` from the FEN and
   `SearchContext{deadline: now + req.time_ms, cancel, nodes: 0}`, calls
   `engine.search(...)`. The baseline emits `Info` as it completes
@@ -488,7 +521,7 @@ one frame, search runs on a dedicated thread.
   synchronously, translating progress into `EngineEvent::Match*`
   (discarded if `match_id` is stale). During a match a `Search` does
   not interrupt the sequence: the UI in `EngineMatch` sends no single
-  searches; *Stop match* sets `cancel = true`.
+  searches; stopping the match sets its own cancel token.
 - Final choice: `choose_candidate(output.ranked, req.purpose, req.seed)`
   (§4.2bis) produces `Done.chosen_uci`. Engines never choose "at what
   level to play": they only rank.
@@ -583,7 +616,7 @@ Rules (follow literally):
 **Root (iterative deepening)** — in `run_search(req)`:
 
 ```text
-board = Board::from_fen(req.fen)          // or Failed(...)
+board = Board::from_fen(req.fen)          // or SearchFailed { .. }
 moves = board.legal_moves()
 if moves.is_empty() → Done with chosen_uci = "" (game over, UI handles)
 if moves.len() == 1 → immediate Done with that single move (no search)
@@ -956,7 +989,8 @@ window bounds persist in settings (AGENTS.md §Persistence). Layout:
 ┌──────────────────────────────────────────────────────────────┐
 │ File   Game   View   Help                                    │  menu bar (AGENTS.md §Menus)
 │ [New game ▾ color] [Undo] [Flip] [Hint]                      │  command bar
-│  Mode: ● Against engine ○ Engine vs Engine ○ Analysis ○ Two  │
+│  Mode: ● Against engine ○ Engine vs Engine ○ Analysis        │
+│        ○ Two players ○ Tournament                            │
 │  Difficulty: [Beginner|Easy|Medium|Hard|Advanced]            │
 │  Opponent engine: [Qwen4 ▾]   Analysis engine: [Qwen4 ▾]     │
 ├──────────┬───────────────────────────────────┬───────────────┤
@@ -1002,6 +1036,19 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
   2. selected square: thick border;
   3. legal destinations of the selected piece: dot in the square,
      ring if it is a capture;
+  3b. destination colors (owner-approved option, `View -> Destination
+      colors`, default on and persisted): when a human selects a piece
+      of the side to move, every legal destination is tinted green when
+      the moved piece could not be captured by a legal opponent reply,
+      yellow when such a capture exists, and pseudo-legal squares that
+      are excluded only because the move would leave/place own king in
+      check (pinned piece off its ray, failure to block/capture a
+      checking piece, king into an attacked square, castling out of or
+      through check, illegal en passant pin) are tinted red; all other
+      squares keep their normal background and the last-move highlight.
+      The destination colors take precedence over the plain target tint
+      while enabled; turning the option off restores the previous plain
+      target tint exactly;
   4. king in check: red background on the king's square;
   5. hanging piece (if `show_hints`): small red triangle/dot in a
      corner of the square;
@@ -1034,8 +1081,8 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
 - Player labels above and below the board (top = the side sitting on
   top, following *Flip*): the engine name for an engine-driven side,
   "Human" for a human-driven one (both sides in Analysis/Two players;
-  in matches the current game's assignment, or the selected pair
-  before the first game starts).
+  in Engine vs Engine and Tournament the current game's assignment, or
+  the selected pair before the first game starts).
 - Slint window layout (owner request, 2026-12-16): the bottom
   charts strip has a fixed height (20px titles + 4px + 110px plots)
   and the board row is the resizable band — the board scales square
@@ -1070,7 +1117,9 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
   the last completed one): which engine, current/max depth, node count,
   elapsed seconds, and the best move + score + PV seen so far. Fed by
   `Info` events, which carry depth, nodes and engine id in addition to
-  the candidates. Spinner shown while pending.
+  the candidates. Spinner shown while pending. Stale thinking state is
+  cleared whenever a mode or position change, or disabling automatic
+  analysis, leaves no active search for the current position.
 
 ### 6.4 Command bar and settings
 
@@ -1084,30 +1133,60 @@ Difficulty: 5 radio buttons or a 1–5 slider:
 `Beginner · Easy · Medium · Hard · Advanced` (§5.2/§5.7). Default: Medium (3).
 
 Toggles (checkboxes): *Automatic analysis*, *Coach*,
-*Visual hints*. All on by default. A *Multi-core* checkbox (default
-on, persisted in settings) filters every engine selector/menu
+*Visual hints* and *Destination colors* are `View` menu items, all
+default on (persisted in settings, destination colors as `MoveColors`).
+A *Multi-core* checkbox in the panel (default off, persisted in
+settings) filters every engine selector/menu
 (`engines::engines_for_mode`): checked lists multi-core engines only,
 unchecked lists single-core engines only; selections outside the
 active mode are normalized to the first engine of that mode.
 
 **Engine selectors** (data from `engines::engines_for_mode(multicore)`,
 `name` shown, `author`+`version` in the tooltip; choice persisted in
-settings): *Opponent engine* for VsEngine and *Analysis engine* for
-analysis/coach/hint (§5.2), both defaulting to `qwen4`. In
-*Engine vs Engine* mode the two selectors become *White* / *Black*
-with the match controls of §6.6 in their place. The right panel's
-moves/history list sits at the bottom of the panel; the old engine
-catalogue section is removed (descriptions stay in the About dialog).
+settings): *Opponent engine* for VsEngine (default `qwen4sc`) and
+*Analysis engine* for analysis/coach/hint (§5.2), default `auto`:
+in *Engine vs Engine* and *Tournament* modes `auto` follows the second
+match engine (`match_black`), otherwise the first engine of the active
+core pool (`qwen4sc` by default with multi-core off). The analysis engine
+is selected only from the Game menu (menu item *Auto* + engines); the
+panel has no analysis dropdown. In *Engine vs Engine* and *Tournament*
+the two selectors become *White* / *Black* with the match controls of
+§6.6 in their place. The
+right panel's moves/history list sits at the bottom of the panel; the
+old engine catalogue section is removed (descriptions stay in the About
+dialog). Right-column sections are separated by thin, short turquoise
+rules.
 
-**Match controls** (visible only in *Engine vs Engine* mode):
-*White* [selector], *Black* [selector], *Games* [2|4|6|10],
+**Match controls** (visible in *Engine vs Engine* and *Tournament*
+modes): *White* [selector], *Black* [selector],
 *Budget* [Fixed depth 1/2/4/8 | Fixed time
 0.5s/1s/2s/4s/8s/16s per move, shown in seconds], *Speed*
-[Instant|Watch 500 ms|Calm 1500 ms], *Start match* / *Stop* buttons.
-During a match the right panel shows `Game x/N`, the partial
-standings per engine and finished games' results; the board is
-read-only (clicks ignored, message in the status bar) and *Undo* is
-disabled (there is *Stop* instead).
+[Instant|Watch 500 ms|Calm 1500 ms], *Play* / *Pause* transport with
+Pause visible in every mode. *Games* [2|4|8|16|32|64|128], the
+`Game x/N` progress line and the cumulative score-by-game chart exist
+only in *Tournament*; *Engine vs Engine* runs a single game and shows
+its standings once finished. The *Stop* button is rendered only in
+*Tournament* (Stop cancels the running series; *New game* and
+*Load FEN* stop any runner internally). Switching away from *Engine vs
+Engine* while its single game is running stops the single-game runner
+at the current position (board and move list are preserved, `fen_stack`
+stays aligned so Undo and further moves work immediately in the human
+modes); pressing Play again continues from the current board. Leaving
+*Tournament* while its series is running only pauses the runner in the
+background (the series is never lost behind human modes and resumes or
+stops when returning to *Tournament*; while it is paused there the
+board stays frozen). Play is enabled when no background-frozen
+Tournament runner owns the board and no match is running unpaused
+(`!match_background_frozen() && (!match_running || match_paused)`): in
+*Engine vs Engine* it starts one fresh game from startpos
+at startpos/terminal or continues the current position keeping its move
+list, in *Tournament* it starts a fresh series (or resumes a paused
+one), and pressing Play from *VsEngine*, *Analysis* or *Two players*
+switches to *Engine vs Engine* and runs the single-game/continue logic;
+resuming a paused Tournament runner returns to *Tournament*. During a
+match the right panel shows the standings per engine and finished
+games' results; the board is read-only (clicks ignored, message in the
+status bar) and *Undo* is disabled.
 
 At the bottom: FEN field + *Load*; *Copy FEN*; *Copy PGN* (system
 clipboard via `arboard`). FEN errors → message under the field, the
@@ -1120,7 +1199,10 @@ game never breaks.
    `purpose = Opponent{level}` (Analysis parameters if
    `analysis_on`, otherwise the level's, §5.2) — if you play Black,
    the engine plays move 1 when `Done` arrives. In
-   Analysis/TwoPlayers: `purpose = Analysis` only if `analysis_on`.
+   Analysis: `purpose = Analysis` runs on every non-terminal position
+   regardless of `analysis_on` (`View -> Automatic analysis` governs
+   playing modes such as VsEngine). In TwoPlayers no automatic
+   analysis runs.
 2. The user moves an **own** piece → push FEN onto the stack, apply,
    update last move, save `eval_before` (best known `Score` **before**
    the move, for the coach §7.2), clear the hint arrow, then request
@@ -1136,10 +1218,10 @@ game never breaks.
    `analysis_on` — otherwise wait for the user's move. In
    Analysis/TwoPlayers `Done` never plays moves automatically.
 4. Checkmate/stalemate/draw → end-of-game banner, cancel the search
-   (`cancel = true`), no further requests.
-5. `Undo move`: `cancel = true`, increment `request_id` (in-flight
-   events become stale and are discarded), pop the FEN stack,
-   shorten history, clear coach, fresh Analysis search on the
+   (set its own token), no further requests.
+5. `Undo move`: cancel the search's token, increment `request_id`
+   (in-flight events become stale and are discarded), pop the FEN
+   stack, shorten history, clear coach, fresh Analysis search on the
    restored position.
 
 In *Analysis* mode you move both colors, analysis restarts after
@@ -1148,9 +1230,26 @@ automatic analysis.
 
 ### 6.6 Engine vs Engine flow (`src/match.rs`)
 
-The heart of the mode is `match::run_match`: pure, synchronous, no UI.
+The heart of both modes is `match::run_match`: pure, synchronous, no UI.
 The engine thread calls it (translating progress into `Match*` events,
-§4.2) and so does the `--match` CLI. The match panel shows the per-game
+§4.2) and so does the `--match` CLI. `Tournament` runs `match_games`
+games from startpos with alternating colors; `Engine vs Engine` runs
+`games = 1` from the current board when the position is continuable
+(keeping the game's existing UI move history: `GameStarted` does not
+clear it on a continuation) or from startpos when the board is at
+startpos or terminal. Transport controls are Play/Pause/Stop; the Stop
+button exists only in `Tournament` (Stop still aborts the series, and
+`New game` / `Load FEN` stop any runner internally). A mode change away
+from `Engine vs Engine` stops its single-game runner at the current
+position (board, move list and `fen_stack` kept; Undo and human moves
+work right away); only a running `Tournament` series is paused in the
+background by a mode change and resumes or stops when returning to
+`Tournament`. Play resumes a paused live Tournament runner, continues
+the current game in `Engine vs Engine`, starts a fresh series in
+`Tournament`, and is enabled when no background-frozen Tournament
+runner owns the board and no match is running unpaused
+(`!match_background_frozen() && (!match_running || match_paused)`).
+The match panel shows the per-game
 White/Black assignment, the standings, and a cumulative score-by-game
 chart (one line per engine, updated live as games end and final at match
 end). The per-ply evaluation chart (pinned in matches, also shown in
@@ -1162,7 +1261,7 @@ material balance (§7.6 values, red, with a legend carrying the current
 material value), point-aligned ply by ply (recorded at the same points
 as the evaluation; book plies excluded in matches); its horizontal
 axis carries numbered tick labels (1-based trace points at nice steps)
-with faint vertical gridlines. Transport controls are Play/Pause/Stop; Pause freezes the runner
+with faint vertical gridlines. Pause freezes the runner
 between moves (a search already running finishes its current move first).
 Displayed evaluations always come from one designated engine (the
 analysis engine in human modes; in matches the analysis engine if it is
@@ -1274,16 +1373,34 @@ Match PGN (`match_pgn`): one game after another, minimal headers per
 game: `[Event "SimpleChess engine match"]`, `[White "<id> <ver>"]`
 and `[Black ...]` (version from the registry, §5.9), `[Result "..."]`,
 `[Seed "..."]`, `[Budget "..."]` (e.g. `depth 3`), then the moves.
+A non-startpos `start_fen` record also emits `[SetUp "1"]` and
+`[FEN "<start_fen>"]`, and the movetext is numbered from the board's
+move number and side to move at each ply (White `N. `, Black on the
+first ply `N... `).
 
-UI: *Start match* builds the `MatchRequest` (fresh `match_id`,
-starting FEN = the FEN field below, startpos by default) and sends
-it; `Match*` events with the current id update the board (apply
-`uci` with no undo stack), progress and standings (`standings` over
-received records). *Stop* = `cancel = true` + UI-side `match_id`
-increment (in-flight events discarded). At match end, *Copy PGN*
-exports the full `match_pgn(...)`. Exact reproducibility holds with
-`FixedDepth`: with `FixedTimeMs` node counts depend on the machine,
-and the header declares it.
+UI: *Play* builds the `MatchRequest` (fresh `match_id`, starting FEN =
+current board for a continuation or startpos for a fresh game/series)
+and sends it; `Match*` events with the current id update the board
+(apply `uci` and push the pre-move FEN onto `fen_stack` alongside
+`history`, so the `fen_stack.len() == history.len()` invariant always
+holds: Undo stays disabled while a match-like mode is active, and after
+switching to Analysis/Two players/VsEngine the single-game runner stops
+at the current position so Undo restores the exact position matching
+`history.len() - 1`), progress and standings
+(`standings` over received records). Board reset, FEN load and saved
+game load clear stale match records/progress/traces/handover state, and
+a single-game continuation clears them at launch while keeping board
+and move list; it sets `match_handover` so `current_pgn` labels the
+continuation `[Event "SimpleChess handover"]` (a fresh game stays
+`[Event "SimpleChess"]`) and the manual PGN emits `[SetUp "1"]` /
+`[FEN "<game_start_fen>"]` whenever `game_start_fen` is not startpos.
+*Stop* (Tournament only): UI-side `match_id`
+increment (in-flight events discarded) and set the match's cancel
+token; a cancelled runner's remaining book plies and faults are
+suppressed (no move events, no forfeit, no panic dialog). At match
+end, *Copy PGN* exports the full `match_pgn(...)`. Exact
+reproducibility holds with `FixedDepth`: with `FixedTimeMs` node counts
+depend on the machine, and the header declares it.
 
 ---
 

@@ -173,7 +173,6 @@ struct UiState {
     fen_input: String,
     engine_tx: mpsc::Sender<EngineCmd>,
     engine_rx: mpsc::Receiver<EngineEvent>,
-    engine_cancel: Arc<AtomicBool>,
     latest_analysis: Arc<AtomicU64>,
     latest_opponent: Arc<AtomicU64>,
     console_rx: Option<Arc<Mutex<mpsc::Receiver<crate::feedback::ConsoleMsg>>>>,
@@ -209,6 +208,17 @@ struct UiState {
     match_black_id: EngineId,
     match_cancel: Option<Arc<AtomicBool>>,
     match_pause: Option<Arc<AtomicBool>>,
+    /// Mode that owns the live runner (a paused background runner is
+    /// resumed back into this mode).
+    match_owner_mode: Mode,
+    /// One-shot flag for a continuation launch: `GameStarted` keeps the
+    /// current board/history instead of starting a fresh game.
+    preserve_history_for_next_game: bool,
+    /// True while the single-game Engine vs Engine run is a handover
+    /// continuation of a game that already had moves (kept through the
+    /// run and after it, until the next game/load): `current_pgn` labels
+    /// the event "SimpleChess handover".
+    match_handover: bool,
     error_dialog: Option<SlintErrorAction>,
     export_text: String,
     game_name: String,
@@ -339,21 +349,23 @@ fn load_piece_images() -> HashMap<(Color, Role), slint::Image> {
     map
 }
 
-/// Fresh-launch mode from the persisted setting. A persisted
-/// `"match"` deliberately starts in VsEngine: no match is running at
-/// launch, so EngineMatch would leave the board frozen with dead
-/// clicks (the user switches to match mode and presses Play).
+/// Fresh-launch mode from the persisted setting. Persisted `"match"`
+/// and `"tournament"` deliberately start in VsEngine: no runner is
+/// running at launch, so those modes would leave the board frozen with
+/// dead clicks (the user switches to the mode and presses Play).
 fn initial_mode(persisted: &str) -> Mode {
     match persisted {
         "analysis" => Mode::Analysis,
         "two" => Mode::TwoPlayers,
+        "tournament" => Mode::VsEngine,
         _ => Mode::VsEngine,
     }
 }
 
 impl Drop for UiState {
     fn drop(&mut self) {
-        self.engine_cancel.store(true, Ordering::Relaxed);
+        self.cancel_searches();
+        self.stop_match_internal();
         let _ = self.engine_tx.send(EngineCmd::Quit);
     }
 }
@@ -369,23 +381,22 @@ impl UiState {
         } else {
             PieceColor::White
         };
+        let match_games = settings.match_games;
+        let match_delay_ms = settings.match_delay_ms;
+        let opp_budget_time = settings.opp_budget_time;
+        let opp_depth = settings.opp_depth;
+        let opp_time_ms = settings.opp_time_ms;
+        let match_white_id = crate::app::static_engine_id(&settings.match_white);
+        let match_black_id = crate::app::static_engine_id(&settings.match_black);
         let (engine_tx, engine_cmd_rx) = mpsc::channel();
         let (engine_event_tx, engine_rx) = mpsc::channel();
-        let engine_cancel = Arc::new(AtomicBool::new(false));
         let latest_analysis = Arc::new(AtomicU64::new(0));
         let latest_opponent = Arc::new(AtomicU64::new(0));
         {
-            let cancel = engine_cancel.clone();
             let la = latest_analysis.clone();
             let lo = latest_opponent.clone();
             std::thread::spawn(move || {
-                crate::engine::run_engine_thread(
-                    engine_cmd_rx,
-                    engine_event_tx,
-                    cancel,
-                    la,
-                    lo,
-                );
+                crate::engine::run_engine_thread(engine_cmd_rx, engine_event_tx, la, lo);
             });
         }
         let mut state = UiState {
@@ -433,7 +444,6 @@ impl UiState {
             fen_input: String::new(),
             engine_tx,
             engine_rx,
-            engine_cancel,
             latest_analysis,
             latest_opponent,
             console_rx: None,
@@ -448,11 +458,11 @@ impl UiState {
             pending_bounds: None,
             pending_bounds_since: None,
             images: load_piece_images(),
-            match_games: 2,
-            match_delay_ms: 0,
-            opp_budget_time: false,
-            opp_depth: 2,
-            opp_time_ms: 1000,
+            match_games,
+            match_delay_ms,
+            opp_budget_time,
+            opp_depth,
+            opp_time_ms,
             opp_budget_sig: RefCell::new(String::new()),
             engine_pool_sig: RefCell::new(String::new()),
             match_records: Vec::new(),
@@ -462,10 +472,13 @@ impl UiState {
             match_total: 0,
             match_seed: 1,
             match_counter: 0,
-            match_white_id: "qwen4",
-            match_black_id: "glimmer",
+            match_white_id,
+            match_black_id,
             match_cancel: None,
             match_pause: None,
+            match_owner_mode: Mode::EngineMatch,
+            preserve_history_for_next_game: false,
+            match_handover: false,
             error_dialog: None,
             export_text: String::new(),
             game_name: String::new(),
@@ -497,7 +510,7 @@ impl UiState {
         self.settings.multicore = multicore;
         self.settings.enforce_multicore_engines();
         self.save_settings();
-        if self.mode == Mode::EngineMatch {
+        if self.mode.is_match_like() {
             self.match_eval = None;
             self.eval_trace.clear();
             self.material_trace.clear();
@@ -516,8 +529,25 @@ impl UiState {
         self.board.is_checkmate() || self.board.is_stalemate() || self.board.is_draw()
     }
 
+    /// Effective analysis/evaluation engine: `auto` follows the second
+    /// match engine in Engine vs Engine mode, otherwise the first engine
+    /// of the active core-mode pool (qwen4sc by default, qwen4 when the
+    /// multi-core filter is on).
+    fn analysis_engine_id(&self) -> EngineId {
+        if self.settings.analysis_engine == "auto" {
+            if self.mode.is_match_like() {
+                return crate::app::static_engine_id(&self.settings.match_black);
+            }
+            return engines::engines_for_mode(self.settings.multicore)
+                .first()
+                .map(|i| i.id)
+                .unwrap_or(engines::DEFAULT_ENGINE);
+        }
+        crate::app::static_engine_id(&self.settings.analysis_engine)
+    }
+
     fn is_eval_engine(&self, id: &str) -> bool {
-        id == self.settings.analysis_engine
+        id == self.analysis_engine_id()
     }
 
     fn color_name(&self, c: PieceColor) -> String {
@@ -531,17 +561,18 @@ impl UiState {
         self.hanging = analysis::hanging_pieces(&self.board);
     }
 
-    /// A match paused in the background (mode switched away)
-    /// freezes the shared board until it is resumed or stopped.
+    /// A match/tournament paused in the background (mode switched
+    /// away from its owner mode) freezes the shared board until it is
+    /// resumed or stopped.
     fn match_background_frozen(&self) -> bool {
-        self.match_running && self.mode != Mode::EngineMatch
+        self.match_running && self.mode != self.match_owner_mode
     }
 
     fn can_user_move(&self) -> bool {
         if self.match_background_frozen()
             || self.view_ply.is_some()
             || self.is_game_over()
-            || self.mode == Mode::EngineMatch
+            || self.mode.is_match_like()
         {
             return false;
         }
@@ -557,7 +588,7 @@ impl UiState {
     /// position (live board, or the browsed-back view): in
     /// VsEngine only on the player's turn at that position.
     fn can_move_at_display(&self) -> bool {
-        if self.match_background_frozen() {
+        if self.match_background_frozen() || self.mode.is_match_like() {
             return false;
         }
         let board = self.display_board();
@@ -565,42 +596,42 @@ impl UiState {
             return false;
         }
         match self.mode {
-            Mode::EngineMatch => false,
+            Mode::EngineMatch | Mode::Tournament => false,
             Mode::VsEngine => board.turn() == self.player_color,
             _ => true,
         }
     }
 
-    /// Play (start/resume the match) is a match-only transport,
-    /// mirroring the egui match panel: in Analysis/VsEngine/Two
-    /// it must stay disabled so it can never start the
-    /// engine-vs-engine runner on the shared board.
+    /// Play is enabled in every mode unless a background runner owns
+    /// the frozen board or a match is running unpaused: it resumes a
+    /// paused game, continues the current position in Engine vs
+    /// Engine, or starts a new game/series.
     fn play_enabled(&self) -> bool {
-        self.mode == Mode::EngineMatch && (!self.match_running || self.match_paused)
+        !self.match_background_frozen() && (!self.match_running || self.match_paused)
     }
 
-    /// Pause/Stop control a match that exists, in any mode: a
-    /// match paused in the background by a mode change must stay
-    /// pausable/resumable and stoppable from Analysis/VsEngine
-    /// too (owner report) — only starting one is match-only.
+    /// Pause controls a match that exists, in any mode: a match paused
+    /// in the background by a mode change must stay pausable/resumable.
     fn pause_enabled(&self) -> bool {
         self.match_running
     }
 
+    /// Stop belongs to Tournament only: Engine vs Engine runs a single
+    /// game and every other mode has no series to stop.
     fn stop_enabled(&self) -> bool {
-        self.match_running
+        self.mode == Mode::Tournament && self.match_running
     }
 
     fn can_hint(&self) -> bool {
         !self.match_background_frozen()
             && !self.is_game_over()
-            && self.mode != Mode::EngineMatch
+            && !self.mode.is_match_like()
             && self.opponent_pending.is_none()
             && (self.mode != Mode::VsEngine || self.board.turn() == self.player_color)
     }
 
     fn thinking_best(&self) -> Option<&Candidate> {
-        if self.mode == Mode::EngineMatch {
+        if self.mode.is_match_like() {
             self.match_candidates.first()
         } else {
             self.candidates.first()
@@ -613,7 +644,7 @@ impl UiState {
             .first()
             .map(|c| c.score)
             .or_else(|| {
-                if self.mode == Mode::EngineMatch {
+                if self.mode.is_match_like() {
                     self.match_eval
                 } else {
                     None
@@ -631,7 +662,7 @@ impl UiState {
     fn board_side_labels(&self) -> [(PieceColor, String); 2] {
         let name_for = |color: PieceColor| -> String {
             match self.mode {
-                Mode::EngineMatch => {
+                Mode::EngineMatch | Mode::Tournament => {
                     if self.match_total > 0 {
                         engine_name_of(if color == PieceColor::White {
                             self.match_white_id
@@ -676,7 +707,7 @@ impl UiState {
     /// Whether `color` is played by a CPU in the current mode.
     fn side_is_cpu(&self, color: PieceColor) -> bool {
         match self.mode {
-            Mode::EngineMatch => true,
+            Mode::EngineMatch | Mode::Tournament => true,
             Mode::VsEngine => color != self.player_color,
             Mode::Analysis | Mode::TwoPlayers => false,
         }
@@ -695,7 +726,7 @@ impl UiState {
         }
         match self.mode {
             Mode::VsEngine => self.opponent_pending.is_some(),
-            Mode::EngineMatch => self.match_running && !self.match_paused,
+            Mode::EngineMatch | Mode::Tournament => self.match_running && !self.match_paused,
             Mode::Analysis | Mode::TwoPlayers => false,
         }
     }
@@ -722,7 +753,7 @@ impl UiState {
             .first()
             .map(|best| best.score)
             .or_else(|| {
-                if self.mode == Mode::EngineMatch {
+                if self.mode.is_match_like() {
                     self.match_eval
                 } else {
                     None
@@ -755,7 +786,20 @@ impl UiState {
         s
     }
 
+    fn clear_thinking(&mut self) {
+        self.thinking_engine = None;
+        self.thinking_nodes = 0;
+        self.thinking_max_depth = 0;
+        self.thinking_started = None;
+        self.book_active = false;
+    }
+
     fn cancel_searches(&mut self) {
+        // Invalidate queued requests with the sentinel id 0 (real ids
+        // start at 1) and flip each pending search's own write-once
+        // cancel token; the engine thread never resets tokens.
+        self.latest_analysis.store(0, Ordering::Relaxed);
+        self.latest_opponent.store(0, Ordering::Relaxed);
         if let Some(p) = &self.analysis_pending {
             p.cancel.store(true, Ordering::Relaxed);
         }
@@ -766,7 +810,7 @@ impl UiState {
         self.opponent_pending = None;
         self.opp_live_top.clear();
         self.opp_last_arrow = None;
-        self.thinking_started = None;
+        self.clear_thinking();
         self.pending_coach = None;
     }
 
@@ -792,17 +836,19 @@ impl UiState {
         }
         self.request_counter += 1;
         let id = self.request_counter;
-        let cancel = self.engine_cancel.clone();
+        // Fresh per-request write-once cancel token: cancelling one
+        // search never affects another pending search or match.
+        let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Mutex::new(ProgressSnap {
             depth: 0,
             nodes: 0,
             top: Vec::new(),
         }));
-        if self.thinking_started.is_none() || self.thinking_engine != Some(engine_id) {
-            self.thinking_started = Some(Instant::now());
-        }
+        self.thinking_started = Some(Instant::now());
         self.thinking_engine = Some(engine_id);
+        self.thinking_nodes = 0;
         self.thinking_max_depth = depth;
+        self.book_active = false;
         let pending = PendingSearch {
             id,
             engine_id,
@@ -820,16 +866,19 @@ impl UiState {
             JobKind::Opponent => self.latest_opponent.store(id, Ordering::Relaxed),
             JobKind::Analysis { .. } => self.latest_analysis.store(id, Ordering::Relaxed),
         }
-        let _ = self.engine_tx.send(EngineCmd::Search(SearchRequest {
-            engine_id,
-            fen,
-            request_id: id,
-            purpose,
-            multipv,
-            max_depth: depth,
-            time_ms,
-            seed,
-        }));
+        let _ = self.engine_tx.send(EngineCmd::Search(
+            SearchRequest {
+                engine_id,
+                fen,
+                request_id: id,
+                purpose,
+                multipv,
+                max_depth: depth,
+                time_ms,
+                seed,
+            },
+            cancel,
+        ));
     }
 
     /// The one header budget as a runner budget: single source
@@ -854,7 +903,7 @@ impl UiState {
     }
 
     fn start_analysis(&mut self, hint: bool) {
-        let engine_id = crate::app::static_engine_id(&self.settings.analysis_engine.clone());
+        let engine_id = self.analysis_engine_id();
         if self.mode == Mode::Analysis && !hint {
             // Continuous analysis: effectively unbounded (1h
             // deadline, depth cap 64), cancelled by any position
@@ -903,13 +952,14 @@ impl UiState {
     }
 
     fn after_position_change(&mut self) {
-        if self.match_background_frozen() || self.is_game_over() || self.mode == Mode::EngineMatch {
+        if self.match_background_frozen() || self.is_game_over() || self.mode.is_match_like() {
             return;
         }
         match self.mode {
             Mode::VsEngine => {
                 if self.board.turn() != self.player_color {
-                    let same_engine = self.settings.opponent_engine == self.settings.analysis_engine;
+                    let same_engine = crate::app::static_engine_id(&self.settings.opponent_engine)
+                        == self.analysis_engine_id();
                     if same_engine && self.settings.analysis_on {
                         self.start_opponent(true);
                     } else {
@@ -923,11 +973,9 @@ impl UiState {
                 }
             }
             Mode::Analysis => {
-                if self.settings.analysis_on {
-                    self.start_analysis(false);
-                }
+                self.start_analysis(false);
             }
-            Mode::TwoPlayers | Mode::EngineMatch => {}
+            Mode::TwoPlayers | Mode::EngineMatch | Mode::Tournament => {}
         }
     }
 
@@ -1019,6 +1067,7 @@ impl UiState {
         if !self.play_recorded(m, true) {
             return;
         }
+        self.cancel_searches();
         if let Some((before, best_san)) = coach_before {
             self.pending_coach = Some(PendingCoach {
                 before,
@@ -1223,7 +1272,7 @@ impl UiState {
     /// consistent with the current history, to the end of the
     /// opening; normal play (opponent/analysis) resumes after.
     fn play_random_opening(&mut self) {
-        if self.view_ply.is_some() || self.mode == Mode::EngineMatch || self.is_game_over() {
+        if self.view_ply.is_some() || self.mode.is_match_like() || self.is_game_over() {
             return;
         }
         let candidates = self.consistent_book_lines();
@@ -1282,11 +1331,28 @@ impl UiState {
         }
     }
 
+    /// Clear stale match series/progress/trace/handover state on board
+    /// reset, FEN load and saved-game load so standings, results and
+    /// handover provenance from a previous run never leak into the next
+    /// game.
+    fn clear_match_records_state(&mut self) {
+        self.match_records.clear();
+        self.match_current = 0;
+        self.match_total = 0;
+        self.match_eval = None;
+        self.eval_trace.clear();
+        self.material_trace.clear();
+        self.match_handover = false;
+    }
+
     fn reset_board(&mut self) {
+        self.preserve_history_for_next_game = false;
+        self.clear_match_records_state();
         self.forfeited = None;
         self.clear_view();
         self.coach_message = None;
         self.pending_coach = None;
+        self.clear_thinking();
         self.game_start_fen = AppBoard::startpos().to_fen();
         self.board = AppBoard::startpos();
         self.game_start_fullmove = 1;
@@ -1313,8 +1379,8 @@ impl UiState {
         if !self.match_running {
             return;
         }
-        if self.match_paused && self.mode != Mode::EngineMatch {
-            self.set_mode(Mode::EngineMatch);
+        if self.match_paused && self.mode != self.match_owner_mode {
+            self.set_mode(self.match_owner_mode);
         }
         self.match_paused = !self.match_paused;
         if let Some(p) = &self.match_pause {
@@ -1336,7 +1402,11 @@ impl UiState {
         }
         self.match_running = false;
         self.match_paused = false;
+        self.preserve_history_for_next_game = false;
         self.thinking_started = None;
+        // Invalidate the stopped runner: its late events carry the old
+        // match id and are discarded after a quick Play restart.
+        self.match_counter += 1;
     }
 
     fn new_game(&mut self) {
@@ -1360,7 +1430,7 @@ impl UiState {
     }
 
     fn undo(&mut self) {
-        if self.mode == Mode::EngineMatch || self.match_background_frozen() {
+        if self.mode.is_match_like() || self.match_background_frozen() {
             return;
         }
         self.cancel_searches();
@@ -1395,9 +1465,20 @@ impl UiState {
             return;
         }
         self.cancel_searches();
-        // Mode changes pause a running match instead of cancelling
-        // it: the runner stays alive (paused) and Play resumes it.
-        if self.match_running && !self.match_paused {
+        // Leaving Engine vs Engine stops its single-game runner at the
+        // current position: the board and move list stay intact (Play
+        // continues from here) and no paused runner can freeze a human
+        // mode that has no Stop button.
+        if self.match_running
+            && self.match_owner_mode == Mode::EngineMatch
+            && mode != Mode::EngineMatch
+        {
+            self.stop_match_internal();
+            log::add("single game stopped by mode change");
+        } else if self.match_running && !self.match_paused {
+            // A running Tournament series is paused in the background
+            // instead of cancelled: the runner stays alive (paused)
+            // and Play resumes it back in Tournament.
             self.match_paused = true;
             if let Some(p) = &self.match_pause {
                 p.store(true, Ordering::Relaxed);
@@ -1412,11 +1493,14 @@ impl UiState {
             Mode::EngineMatch => "match".into(),
             Mode::Analysis => "analysis".into(),
             Mode::TwoPlayers => "two".into(),
+            Mode::Tournament => "tournament".into(),
         };
         self.save_settings();
         log::add(&format!("mode -> {:?}", self.mode));
         self.selected = None;
         self.targets.clear();
+        self.candidates.clear();
+        self.search_depth = 0;
         self.hint_move = None;
         self.after_position_change();
     }
@@ -1426,6 +1510,7 @@ impl UiState {
             Ok(b) => {
                 self.cancel_searches();
                 self.stop_match_internal();
+                self.clear_match_records_state();
                 self.forfeited = None;
                 self.game_start_fullmove = b.fullmove_number();
                 self.game_start_fen = b.to_fen();
@@ -1524,22 +1609,24 @@ impl UiState {
     }
 
     fn about_text(&self) -> String {
-        let mut text = format!("SimpleChess v{}\n\n", crate::version::DISPLAY);
-        for info in engines::all_engines() {
-            text.push_str(&format!(
-                "{} {} ({}) — {}\n",
-                engines::display_name(&info),
-                info.version,
-                info.author,
-                self.tr(info.description_key, &[])
-            ));
+        let mut controls = self.tr("about.controls", &[]);
+        controls.push('\n');
+        controls.push_str(&self.tr("dialog.about_commands", &[]));
+        let mut engines_text = self.tr("app.engines", &[]);
+        for (multicore, heading) in [(true, "app.multicore"), (false, "about.singlecore")] {
+            engines_text.push_str("\n\n");
+            engines_text.push_str(&self.tr(heading, &[]));
+            for info in engines::engines_for_mode(multicore) {
+                engines_text.push_str(&format!(
+                    "\n• {} {} [{}] — {}",
+                    engines::display_name(&info),
+                    info.version,
+                    info.id,
+                    self.tr(info.description_key, &[])
+                ));
+            }
         }
-        text.push_str(&format!(
-            "\nv{}\n\n{}",
-            crate::version::FULL,
-            self.tr("dialog.about_commands", &[])
-        ));
-        text
+        format!("{controls}\n\n{engines_text}")
     }
 
     fn log_text(&self) -> String {
@@ -1582,6 +1669,11 @@ impl UiState {
         if let Some(win) = self.about_win.upgrade() {
             win.set_about_title(self.tr("help.about", &[]).into());
             win.set_win_theme(self.settings.theme.as_str().into());
+            win.set_about_heading(format!("SimpleChess v{}", crate::version::DISPLAY).into());
+            win.set_about_tagline(self.tr("about.tagline", &[]).into());
+            win.set_about_version(
+                self.tr("about.version", &[crate::version::FULL]).into(),
+            );
             win.set_about_text(self.about_text().into());
             win.set_close_label(self.tr("dialog.close", &[]).into());
             let _ = win.show();
@@ -1614,12 +1706,20 @@ impl UiState {
     }
 
     fn current_pgn(&self) -> String {
-        if self.mode == Mode::EngineMatch && !self.match_records.is_empty() {
+        if self.mode == Mode::Tournament && !self.match_records.is_empty() {
             let label = self.budget().label();
             return match_mod::match_pgn(&self.match_records, &label, self.match_seed);
         }
         let mut out = String::new();
-        out.push_str("[Event \"SimpleChess\"]\n");
+        // PGN tags stay unlocalized English (AGENTS.md §Languages). A
+        // single-game handover continuation is labelled as such so its
+        // provenance differs from a fresh game or a Tournament series.
+        let event = if self.mode == Mode::EngineMatch && self.match_handover {
+            "SimpleChess handover"
+        } else {
+            "SimpleChess"
+        };
+        out.push_str(&format!("[Event \"{event}\"]\n"));
         let (white_lbl, black_lbl) = match self.mode {
             Mode::VsEngine => {
                 let opp = engine_name_of(&self.settings.opponent_engine);
@@ -1629,15 +1729,30 @@ impl UiState {
                     (opp, "White".to_string())
                 }
             }
-            Mode::EngineMatch => (
-                engine_name_of(&self.settings.match_white),
-                engine_name_of(&self.settings.match_black),
+            Mode::EngineMatch | Mode::Tournament => (
+                engine_name_of(self.match_white_id),
+                engine_name_of(self.match_black_id),
             ),
             _ => ("White".to_string(), "Black".to_string()),
         };
+        let result = if self.mode == Mode::EngineMatch {
+            self.match_records
+                .last()
+                .map(|r| r.result)
+                .unwrap_or_else(|| self.result_token())
+        } else {
+            self.result_token()
+        };
         out.push_str(&format!("[White \"{white_lbl}\"]\n"));
         out.push_str(&format!("[Black \"{black_lbl}\"]\n"));
-        out.push_str(&format!("[Result \"{}\"]\n\n", self.result_token()));
+        out.push_str(&format!("[Result \"{result}\"]\n"));
+        // A custom start position needs SetUp/FEN so the PGN replays
+        // legally from that position; a startpos game omits them.
+        if self.game_start_fen != AppBoard::startpos().to_fen() {
+            out.push_str("[SetUp \"1\"]\n");
+            out.push_str(&format!("[FEN \"{}\"]\n", self.game_start_fen));
+        }
+        out.push('\n');
         let mut board =
             AppBoard::from_fen(&self.game_start_fen).unwrap_or_else(|_| AppBoard::startpos());
         let start_black = board.turn() == PieceColor::Black;
@@ -1660,7 +1775,7 @@ impl UiState {
             line.push(' ');
             let _ = board.play_uci(uci);
         }
-        out.push_str(&format!("{line}{}\n", self.result_token()));
+        out.push_str(&format!("{line}{result}\n"));
         out
     }
 
@@ -1743,6 +1858,7 @@ impl UiState {
             Mode::EngineMatch => "match",
             Mode::Analysis => "analysis",
             Mode::TwoPlayers => "two",
+            Mode::Tournament => "tournament",
         };
         let save = GameSave {
             game_start_fen: self.game_start_fen.clone(),
@@ -1858,6 +1974,7 @@ impl UiState {
 
         self.cancel_searches();
         self.stop_match_internal();
+        self.clear_match_records_state();
         self.game_start_fen = save.game_start_fen.clone();
         self.game_start_fullmove = start_fullmove;
         self.board = board;
@@ -1889,8 +2006,11 @@ impl UiState {
         self.settings.flipped = save.flipped;
         self.settings.opponent_engine =
             valid_engine(&save.opponent_engine, &self.settings.opponent_engine.clone());
-        self.settings.analysis_engine =
-            valid_engine(&save.analysis_engine, &self.settings.analysis_engine.clone());
+        self.settings.analysis_engine = if save.analysis_engine == "auto" {
+            "auto".into()
+        } else {
+            valid_engine(&save.analysis_engine, &self.settings.analysis_engine.clone())
+        };
         self.settings.match_white =
             valid_engine(&save.match_white, &self.settings.match_white.clone());
         self.settings.match_black =
@@ -1910,6 +2030,7 @@ impl UiState {
         };
         self.mode = match save.mode.as_str() {
             "match" => Mode::EngineMatch,
+            "tournament" => Mode::Tournament,
             "analysis" => Mode::Analysis,
             "two" => Mode::TwoPlayers,
             _ => Mode::VsEngine,
@@ -1951,7 +2072,7 @@ impl UiState {
                 return Some((m.from, m.to));
             }
         }
-        if self.mode == Mode::EngineMatch {
+        if self.mode.is_match_like() {
             self.last_move
         } else {
             None
@@ -1974,7 +2095,7 @@ impl UiState {
         if !self.settings.show_hints || self.view_ply.is_some() {
             return None;
         }
-        let uci: &str = if self.mode == Mode::EngineMatch {
+        let uci: &str = if self.mode.is_match_like() {
             if !self.match_running || self.thinking_started.is_none() {
                 return None;
             }
@@ -1995,7 +2116,7 @@ impl UiState {
             // No current ranking sampled (fast think already
             // played): keep the dashed arrow on the opponent's
             // just-played move until the next ranking lands.
-            None if self.mode != Mode::EngineMatch && self.opponent_pending.is_none() => {
+            None if !self.mode.is_match_like() && self.opponent_pending.is_none() => {
                 self.opp_last_arrow
             }
             None => None,
@@ -2009,7 +2130,7 @@ impl UiState {
     /// plies replay the real material (known without a search), so
     /// the red line stays point-aligned with the evaluation.
     fn record_human_eval(&mut self, score: Score) {
-        if self.mode == Mode::EngineMatch {
+        if self.mode.is_match_like() {
             return;
         }
         let ply = self.history.len();
@@ -2044,7 +2165,7 @@ impl UiState {
     }
 
     fn current_material_trace(&self) -> &[i32] {
-        if self.mode == Mode::EngineMatch {
+        if self.mode.is_match_like() {
             &self.material_trace
         } else {
             &self.human_material
@@ -2052,7 +2173,7 @@ impl UiState {
     }
 
     fn current_eval_trace(&self) -> &[i32] {
-        if self.mode == Mode::EngineMatch {
+        if self.mode.is_match_like() {
             &self.eval_trace
         } else {
             &self.human_eval
@@ -2074,7 +2195,7 @@ impl UiState {
     }
 
     fn pinned_score_series(&self) -> Option<match_mod::ScoreSeries> {
-        if self.mode != Mode::EngineMatch || self.match_total == 0 {
+        if self.mode != Mode::Tournament || self.match_total == 0 {
             return None;
         }
         Some(match_mod::score_series(&self.match_records).unwrap_or_else(|| {
@@ -2232,6 +2353,7 @@ impl UiState {
             Mode::EngineMatch => "match",
             Mode::Analysis => "analysis",
             Mode::TwoPlayers => "two",
+            Mode::Tournament => "tournament",
         };
         let fen = self.board.to_fen();
         let turn = format!("{:?}", self.board.turn());
@@ -2310,32 +2432,39 @@ impl UiState {
         crate::app::execute_console_shared(self, raw)
     }
 
-    fn start_match(&mut self) {
+    /// Common runner launch plumbing (fresh `match_id`, pause Arc,
+    /// request): records/traces and board setup belong to the caller.
+    fn send_match_request(
+        &mut self,
+        games: u32,
+        start_fen: String,
+        preserve_history: bool,
+        owner_mode: Mode,
+    ) {
+        self.stop_match_internal();
         self.cancel_searches();
         self.match_counter += 1;
         let match_id = self.match_counter;
-        self.match_records.clear();
         self.match_running = true;
         self.match_paused = false;
         self.match_current = 0;
-        self.match_total = self.match_games;
+        self.match_total = games;
         self.engine_status.clear();
-        self.eval_trace.clear();
-        self.material_trace.clear();
-        self.reset_board();
+        self.preserve_history_for_next_game = preserve_history;
+        self.match_owner_mode = owner_mode;
         let budget = self.budget();
         let seed = seed_now(77).max(1);
         self.match_seed = seed;
         self.match_white_id = crate::app::static_engine_id(&self.settings.match_white.clone());
         self.match_black_id = crate::app::static_engine_id(&self.settings.match_black.clone());
-        let eval_engine = Arc::new(Mutex::new(crate::app::static_engine_id(&self.settings.analysis_engine.clone())));
+        let eval_engine = Arc::new(Mutex::new(self.analysis_engine_id()));
         let pause = Arc::new(AtomicBool::new(false));
         let req = MatchRequest {
             match_id,
             engine_a: self.match_white_id,
             engine_b: self.match_black_id,
-            games: self.match_games,
-            start_fen: self.board.to_fen(),
+            games,
+            start_fen,
             budget,
             max_plies: 200,
             seed,
@@ -2344,15 +2473,85 @@ impl UiState {
             eval_engine: Some(eval_engine),
         };
         log::add(&format!(
-            "match start {} vs {} games={} budget={}",
+            "match start {} vs {} games={} budget={} owner={:?} fen={}",
             req.engine_a,
             req.engine_b,
             req.games,
-            req.budget.label()
+            req.budget.label(),
+            owner_mode,
+            req.start_fen
         ));
-        self.match_cancel = Some(self.engine_cancel.clone());
+        let match_cancel = Arc::new(AtomicBool::new(false));
+        self.match_cancel = Some(match_cancel.clone());
         self.match_pause = Some(pause);
-        let _ = self.engine_tx.send(EngineCmd::StartMatch(req));
+        let _ = self.engine_tx.send(EngineCmd::StartMatch(req, match_cancel));
+    }
+
+    /// Tournament Play: fresh series from startpos for all selected games.
+    fn start_tournament(&mut self) {
+        self.reset_board();
+        self.send_match_request(
+            self.match_games,
+            AppBoard::startpos().to_fen(),
+            false,
+            Mode::Tournament,
+        );
+    }
+
+    /// Engine vs Engine Play: continue the current position with the
+    /// engines (keeping the game's move list) when it is continuable,
+    /// otherwise start one fresh game from startpos.
+    fn start_single_or_continue(&mut self) {
+        let continue_current = !self.is_game_over()
+            && (!self.history.is_empty() || self.board.to_fen() != AppBoard::startpos().to_fen());
+        let handover = continue_current && !self.history.is_empty();
+        // Both paths start from a clean series/trace/handover state; the
+        // continuation path keeps only the board and move list.
+        self.clear_match_records_state();
+        if continue_current {
+            // Keep board, history, san_history, game_start_fen and
+            // game_start_fullmove; the runner starts from this position
+            // and GameStarted preserves the move list.
+            self.match_eval = self.candidates.first().map(|c| c.score);
+            let fen = self.board.to_fen();
+            self.send_match_request(1, fen, true, Mode::EngineMatch);
+        } else {
+            self.reset_board();
+            self.send_match_request(1, AppBoard::startpos().to_fen(), false, Mode::EngineMatch);
+        }
+        // Set after send_match_request (which stops/cancels the old
+        // runner) so the provenance flag sticks for the run and its PGN.
+        self.match_handover = handover;
+    }
+
+    /// Play transport (all modes): resume a paused live runner, or
+    /// start/continue the runner of the current mode (human modes
+    /// switch to Engine vs Engine first).
+    fn trigger_play(&mut self) {
+        if !self.play_enabled() {
+            return;
+        }
+        if self.match_running && self.match_paused {
+            // play_enabled() already rejects a background-frozen runner,
+            // so the paused runner belongs to the current mode here.
+            if let Some(p) = &self.match_pause {
+                p.store(false, Ordering::Relaxed);
+            }
+            self.match_paused = false;
+            log::add("match resumed by user");
+            return;
+        }
+        if self.match_running {
+            return;
+        }
+        if self.mode == Mode::Tournament {
+            self.start_tournament();
+        } else {
+            if self.mode != Mode::EngineMatch {
+                self.set_mode(Mode::EngineMatch);
+            }
+            self.start_single_or_continue();
+        }
     }
 
     fn on_match_event(&mut self, ev: MatchEventMsg) {
@@ -2361,16 +2560,32 @@ impl UiState {
                 if match_id != self.match_counter {
                     return;
                 }
+                // A history-back click between Play and GameStarted must
+                // not survive into the new game.
+                self.clear_view();
                 self.match_current = game_index + 1;
-                if let Ok(b) = AppBoard::from_fen(&fen) {
-                    self.board = b;
+                if self.preserve_history_for_next_game {
+                    // Continuation: keep the board and the game's move
+                    // list (history, san_history, fen_stack, start
+                    // position/number) so prior moves stay in the Moves
+                    // list and the runner's moves append to them.
+                    self.preserve_history_for_next_game = false;
+                } else {
+                    if let Ok(b) = AppBoard::from_fen(&fen) {
+                        self.board = b;
+                    }
+                    self.history.clear();
+                    self.san_history.clear();
+                    self.game_start_fullmove = self.board.fullmove_number();
+                    self.game_start_fen = fen;
+                    self.fen_stack.clear();
+                    self.last_move = None;
+                    self.match_eval = None;
+                    self.eval_trace.clear();
+                    self.material_trace.clear();
+                    self.human_eval.clear();
+                    self.human_material.clear();
                 }
-                self.history.clear();
-                self.san_history.clear();
-                self.game_start_fullmove = self.board.fullmove_number();
-                self.game_start_fen = fen;
-                self.fen_stack.clear();
-                self.last_move = None;
                 self.selected = None;
                 self.targets.clear();
                 self.match_white_id = white;
@@ -2378,12 +2593,6 @@ impl UiState {
                 self.thinking_engine = Some(if self.board.turn() == PieceColor::White { white } else { black });
                 self.thinking_nodes = 0;
                 self.search_depth = 0;
-                self.match_eval = None;
-                self.eval_trace.clear();
-                self.material_trace.clear();
-                self.clear_view();
-                self.human_eval.clear();
-                self.human_material.clear();
                 self.match_candidates.clear();
                 self.book_active = false;
                 self.thinking_max_depth = if self.opp_budget_time { 0 } else { self.opp_depth };
@@ -2395,7 +2604,11 @@ impl UiState {
                     return;
                 }
                 if let Some(m) = self.board.legal_moves().into_iter().find(|m| m.uci == uci) {
-                    self.play_recorded(m, false);
+                    // Push the pre-move FEN too so fen_stack stays aligned
+                    // with history (fen_stack.len() == history.len()):
+                    // Undo is disabled in match-like modes, and restores
+                    // the exact position once a human mode is active.
+                    self.play_recorded(m, true);
                 }
                 log::add(&format!("match g{} ply{} {} {}", game_index + 1, ply, engine_id, uci));
                 self.thinking_engine = Some(if engine_id == self.match_white_id {
@@ -2541,22 +2754,75 @@ impl UiState {
                     self.on_search_done(request_id, kind, Some(data));
                 }
             }
-            EngineEvent::EngineFault { engine_id, move_uci, reason, purpose } => {
-                self.on_engine_fault(engine_id, &move_uci, &reason, purpose);
+            EngineEvent::EngineFault { request_id, engine_id, move_uci, reason, purpose } => {
+                self.on_engine_fault(request_id, engine_id, &move_uci, &reason, purpose);
             }
-            EngineEvent::Failed(msg) => {
-                log::add(&msg);
-                self.match_running = false;
-                self.engine_status = msg.clone();
+            EngineEvent::SearchFailed { request_id, message } => {
+                // Clear only the pending slot whose id matches; failures
+                // of superseded or cancelled searches are stale and must
+                // not pop a dialog on newer positions.
+                let mut cleared = false;
+                if self
+                    .analysis_pending
+                    .as_ref()
+                    .map_or(false, |p| p.id == request_id)
+                {
+                    if let Some(p) = self.analysis_pending.take() {
+                        p.cancel.store(true, Ordering::Relaxed);
+                        cleared = true;
+                    }
+                }
+                if self
+                    .opponent_pending
+                    .as_ref()
+                    .map_or(false, |p| p.id == request_id)
+                {
+                    if let Some(p) = self.opponent_pending.take() {
+                        p.cancel.store(true, Ordering::Relaxed);
+                        cleared = true;
+                    }
+                }
+                if !cleared {
+                    log::add(&format!(
+                        "ignored stale search failure req={request_id}: {message}"
+                    ));
+                    return;
+                }
+                if self.analysis_pending.is_none() && self.opponent_pending.is_none() {
+                    self.clear_thinking();
+                } else if let Some(p) = self
+                    .opponent_pending
+                    .as_ref()
+                    .or(self.analysis_pending.as_ref())
+                {
+                    self.thinking_engine = Some(p.engine_id);
+                    self.thinking_started = Some(Instant::now());
+                }
+                self.engine_status = message.clone();
+                log::add(&message);
                 self.show_error(
                     self.tr("error.engine_failed", &[]),
-                    msg,
+                    message,
                     self.tr("error.engine_hint", &[]),
                     SlintErrorAction::ResetPosition,
                 );
-                self.analysis_pending = None;
-                self.opponent_pending = None;
-                self.thinking_started = None;
+            }
+            EngineEvent::MatchFailed { match_id, message } => {
+                if match_id != self.match_counter || !self.match_running {
+                    log::add(&format!(
+                        "ignored stale match failure match_id={match_id}: {message}"
+                    ));
+                    return;
+                }
+                self.stop_match_internal();
+                self.engine_status = message.clone();
+                log::add(&message);
+                self.show_error(
+                    self.tr("error.engine_failed", &[]),
+                    message,
+                    self.tr("error.engine_hint", &[]),
+                    SlintErrorAction::ResetPosition,
+                );
             }
             EngineEvent::MatchGameStarted { match_id, game_index, white, black, fen } => {
                 self.on_match_event(MatchEventMsg::GameStarted {
@@ -2608,21 +2874,53 @@ impl UiState {
     /// Engine produced unusable output (the engine thread already
     /// validated the full ranking, so Slint only reports it here —
     /// same dialog/forfeit logic as egui's EngineFault handler).
+    /// A fault whose request id is not the current pending search for
+    /// its purpose is stale and ignored.
     fn on_engine_fault(
         &mut self,
+        request_id: u64,
         engine_id: EngineId,
         move_uci: &str,
         reason: &str,
         purpose: SearchPurpose,
     ) {
+        let is_current = match purpose {
+            SearchPurpose::Opponent { .. } => self
+                .opponent_pending
+                .as_ref()
+                .map_or(false, |p| p.id == request_id),
+            SearchPurpose::Analysis | SearchPurpose::Match => self
+                .analysis_pending
+                .as_ref()
+                .map_or(false, |p| p.id == request_id),
+        };
+        if !is_current {
+            log::add(&format!(
+                "ignored stale engine fault req={request_id} engine={engine_id}"
+            ));
+            return;
+        }
         let opponent_fault = matches!(purpose, SearchPurpose::Opponent { .. });
         if opponent_fault {
             self.opponent_pending = None;
-        } else if matches!(purpose, SearchPurpose::Analysis) {
+        } else {
             self.analysis_pending = None;
         }
         if self.analysis_pending.is_none() && self.opponent_pending.is_none() {
-            self.thinking_started = None;
+            self.clear_thinking();
+        } else if let Some(p) = self
+            .opponent_pending
+            .as_ref()
+            .or(self.analysis_pending.as_ref())
+        {
+            self.thinking_engine = Some(p.engine_id);
+            // The remaining search keeps its own timer; its depth cap is
+            // the running budget for the opponent slot, or the current
+            // cap for a remaining analysis search.
+            self.thinking_started = Some(Instant::now());
+            if self.opponent_pending.is_some() {
+                self.thinking_max_depth = self.budget().search_params().0;
+            }
         }
         let who = engine_name_of(engine_id);
         let mv = if move_uci.is_empty() {
@@ -2718,9 +3016,9 @@ impl UiState {
                 }
             }
             JobKind::Analysis { hint } => {
-                let engine_id = self.settings.analysis_engine.clone();
+                let engine_id = self.analysis_engine_id();
                 let after_cands = data.top.clone();
-                if self.is_eval_engine(&engine_id) {
+                if self.is_eval_engine(engine_id) {
                     self.candidates = data.top.clone();
                 }
                 if let Some(best) = data.top.first() {
@@ -2790,7 +3088,11 @@ fn blend(base: slint::Color, over: slint::Color) -> slint::Color {
     )
 }
 
-fn square_bg(state: &UiState, sq: AppSquare) -> slint::Color {
+fn square_bg(
+    state: &UiState,
+    sq: AppSquare,
+    tint: Option<analysis::DestTint>,
+) -> slint::Color {
     let dark = (sq.file() + sq.rank()) % 2 == 0;
     let mut c = if dark {
         slint::Color::from_rgb_u8(138, 90, 51)
@@ -2802,12 +3104,27 @@ fn square_bg(state: &UiState, sq: AppSquare) -> slint::Color {
             c = blend(c, slint::Color::from_argb_u8(90, 255, 220, 80));
         }
     }
-    let is_target = state
-        .targets
-        .iter()
-        .any(|m| m.to == sq && state.selected == Some(m.from));
-    if is_target {
-        c = blend(c, slint::Color::from_argb_u8(110, 46, 125, 91));
+    if state.settings.move_colors {
+        match tint {
+            Some(analysis::DestTint::Safe) => {
+                c = blend(c, slint::Color::from_argb_u8(155, 40, 170, 80));
+            }
+            Some(analysis::DestTint::Attacked) => {
+                c = blend(c, slint::Color::from_argb_u8(165, 250, 200, 20));
+            }
+            Some(analysis::DestTint::Illegal) => {
+                c = blend(c, slint::Color::from_argb_u8(135, 230, 40, 40));
+            }
+            None => {}
+        }
+    } else {
+        let is_target = state
+            .targets
+            .iter()
+            .any(|m| m.to == sq && state.selected == Some(m.from));
+        if is_target {
+            c = blend(c, slint::Color::from_argb_u8(110, 46, 125, 91));
+        }
     }
     c
 }
@@ -3023,51 +3340,19 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         client_h,
         state.pending_promotion.is_some(),
     ));
-    // Squares in display order (row 0 = top of the window).
-    let disp_board = state.display_board();
-    let mut squares = Vec::with_capacity(64);
-    for row in 0..8u8 {
-        for col in 0..8u8 {
-            let file = if state.settings.flipped { 7 - col } else { col };
-            let rank = if state.settings.flipped { row } else { 7 - row };
-            let sq = AppSquare::from_coords(file, rank);
-            let img = disp_board
-                .piece_at(sq)
-                .and_then(|(color, kind)| {
-                    let scolor = match color {
-                        PieceColor::White => Color::White,
-                        PieceColor::Black => Color::Black,
-                    };
-                    let role = match kind {
-                        PieceKind::King => Role::King,
-                        PieceKind::Queen => Role::Queen,
-                        PieceKind::Rook => Role::Rook,
-                        PieceKind::Bishop => Role::Bishop,
-                        PieceKind::Knight => Role::Knight,
-                        PieceKind::Pawn => Role::Pawn,
-                    };
-                    state.images.get(&(scolor, role)).cloned()
-                })
-                .unwrap_or_default();
-            squares.push(SquareData {
-                bg: square_bg(state, sq),
-                img,
-                sel: state.selected == Some(sq),
-                hangdot: state.view_ply.is_none()
-                    && state.settings.show_hints
-                    && state.hanging.iter().any(|h| h.square == sq),
-                coord: square_coord(file, rank, col == 0, row == 7).into(),
-                // a1 is a dark square: (file+rank) even == dark.
-                coord_dark: (file + rank) % 2 == 0,
-            });
-        }
-    }
-    // Only reset the squares model when the board/selection actually
-    // changed: rebuilding it on every 50 ms poll would recreate the
-    // square elements under the mouse and cancel TouchArea clicks.
+    // Squares in display order (row 0 = top of the window). The
+    // signature covers every input of `squares`, and the square model
+    // is rebuilt only when it changes: rebuilding on every 10 ms poll
+    // would recreate the square elements under the mouse and cancel
+    // TouchArea clicks.
+    let sig_board = state.display_board();
     let sig = format!(
-        "{}|{}|{}|{}|{}|{}",
-        state.display_board().to_fen(),
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        sig_board.to_fen(),
+        sig_board
+            .raw_ep_square()
+            .map(|s| s.to_uci())
+            .unwrap_or_default(),
         state.selected.map(|s| s.to_uci()).unwrap_or_default(),
         state
             .targets
@@ -3081,11 +3366,80 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             .unwrap_or_default(),
         state.settings.flipped,
         state.view_ply.unwrap_or(usize::MAX),
+        state.settings.move_colors,
+        state.settings.show_hints,
+        state
+            .hanging
+            .iter()
+            .map(|h| h.square.to_uci())
+            .collect::<Vec<_>>()
+            .join(","),
     );
     {
         let mut cached = state.squares_sig.borrow_mut();
         if *cached != sig {
             *cached = sig;
+            let disp_board = state.display_board();
+            // Destination colors are computed once per rebuild from
+            // the shown position (never per square in square_bg).
+            let dest_tints: HashMap<AppSquare, analysis::DestTint> =
+                if state.settings.move_colors {
+                    match state.selected {
+                        Some(from)
+                            if disp_board
+                                .piece_at(from)
+                                .map(|(c, _)| c == disp_board.turn())
+                                .unwrap_or(false)
+                                && !disp_board.is_checkmate()
+                                && !disp_board.is_stalemate()
+                                && !disp_board.is_draw() =>
+                        {
+                            analysis::destination_tints(disp_board, from)
+                                .into_iter()
+                                .collect()
+                        }
+                        _ => HashMap::new(),
+                    }
+                } else {
+                    HashMap::new()
+                };
+            let mut squares = Vec::with_capacity(64);
+            for row in 0..8u8 {
+                for col in 0..8u8 {
+                    let file = if state.settings.flipped { 7 - col } else { col };
+                    let rank = if state.settings.flipped { row } else { 7 - row };
+                    let sq = AppSquare::from_coords(file, rank);
+                    let img = disp_board
+                        .piece_at(sq)
+                        .and_then(|(color, kind)| {
+                            let scolor = match color {
+                                PieceColor::White => Color::White,
+                                PieceColor::Black => Color::Black,
+                            };
+                            let role = match kind {
+                                PieceKind::King => Role::King,
+                                PieceKind::Queen => Role::Queen,
+                                PieceKind::Rook => Role::Rook,
+                                PieceKind::Bishop => Role::Bishop,
+                                PieceKind::Knight => Role::Knight,
+                                PieceKind::Pawn => Role::Pawn,
+                            };
+                            state.images.get(&(scolor, role)).cloned()
+                        })
+                        .unwrap_or_default();
+                    squares.push(SquareData {
+                        bg: square_bg(state, sq, dest_tints.get(&sq).copied()),
+                        img,
+                        sel: state.selected == Some(sq),
+                        hangdot: state.view_ply.is_none()
+                            && state.settings.show_hints
+                            && state.hanging.iter().any(|h| h.square == sq),
+                        coord: square_coord(file, rank, col == 0, row == 7).into(),
+                        // a1 is a dark square: (file+rank) even == dark.
+                        coord_dark: (file + rank) % 2 == 0,
+                    });
+                }
+            }
             ui.set_squares(slint::ModelRc::new(slint::VecModel::from(squares)));
         }
     }
@@ -3154,20 +3508,27 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         }
     }
     ui.set_opponent_index(engine_index(&state.settings.opponent_engine, multicore));
-    ui.set_analysis_index(engine_index(&state.settings.analysis_engine, multicore));
+    ui.set_analysis_auto(state.settings.analysis_engine == "auto");
+    let analysis_id = if state.settings.analysis_engine == "auto" {
+        state.analysis_engine_id()
+    } else {
+        state.settings.analysis_engine.as_str()
+    };
+    ui.set_analysis_index(engine_index(analysis_id, multicore));
     ui.set_language_index(language_index(&state.settings.language));
     ui.set_theme_index(theme_index(&state.settings.theme));
     ui.set_win_theme(state.settings.theme.as_str().into());
     ui.set_analysis_on(state.settings.analysis_on);
     ui.set_coach_on(state.settings.coach_on);
     ui.set_show_hints(state.settings.show_hints);
+    ui.set_move_colors(state.settings.move_colors);
     ui.set_can_hint(state.can_hint());
     // Match charts (pinned block above the panel scroll area,
     // egui parity): score series + per-ply eval trace.
     // Charts: score-by-game in match mode; the eval trace shows in
     // every mode (match trace in EngineMatch, per-ply analysis
     // values in human modes).
-    let show_charts = state.mode == Mode::EngineMatch && state.match_total > 0;
+    let show_charts = state.mode == Mode::Tournament && state.match_total > 0;
     let eval_trace = state.current_eval_trace();
     // The evaluation chart itself is always rendered (owner
     // request 2026-12-14): empty traces draw just the axes frame
@@ -3305,7 +3666,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         .first()
         .map(|best| (best.score, state.search_depth))
         .or_else(|| {
-            if state.mode == Mode::EngineMatch {
+            if state.mode.is_match_like() {
                 state.match_eval.map(|s| (s, state.search_depth))
             } else {
                 None
@@ -3423,6 +3784,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     let due = state.thinking_engine.is_none()
         || sig.is_empty()
         || *last_depth != state.search_depth
+        || (state.thinking_started.is_none() && *sig != thinking)
         || at.map_or(true, |t| {
             t.elapsed() >= std::time::Duration::from_millis(400)
         });
@@ -3458,9 +3820,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         out
     };
     ui.set_history_text(history_text.into());
-    let in_match = state.mode == Mode::EngineMatch;
+    let in_match = state.mode.is_match_like();
     ui.set_match_progress_text(
-        if in_match && state.match_total > 0 {
+        if state.mode == Mode::Tournament && state.match_total > 0 {
             state
                 .tr(
                     "app.match_progress",
@@ -3544,7 +3906,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     );
     ui.set_random_opening_enabled(
         state.view_ply.is_none()
-            && state.mode != Mode::EngineMatch
+            && !state.mode.is_match_like()
             && !state.is_game_over()
             && !state.consistent_book_lines().is_empty(),
     );
@@ -3557,6 +3919,7 @@ fn mode_index(m: Mode) -> i32 {
         Mode::EngineMatch => 1,
         Mode::Analysis => 2,
         Mode::TwoPlayers => 3,
+        Mode::Tournament => 4,
     }
 }
 
@@ -3565,6 +3928,7 @@ fn mode_from_index(i: i32) -> Mode {
         1 => Mode::EngineMatch,
         2 => Mode::Analysis,
         3 => Mode::TwoPlayers,
+        4 => Mode::Tournament,
         _ => Mode::VsEngine,
     }
 }
@@ -3612,6 +3976,7 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_difficulty_label(state.tr("app.difficulty", &[]).into());
     ui.set_opponent_label(state.tr("app.opponent_engine", &[]).into());
     ui.set_analysis_label(state.tr("app.analysis_engine", &[]).into());
+    ui.set_auto_label(state.tr("app.auto", &[]).into());
     ui.set_language_label(state.tr("app.language", &[]).into());
     ui.set_theme_label(state.tr("app.theme", &[]).into());
     ui.set_load_label(state.tr("app.load_position", &[]).into());
@@ -3620,6 +3985,7 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
         slint::SharedString::from(state.tr("app.mode_match", &[])),
         slint::SharedString::from(state.tr("app.mode_analysis", &[])),
         slint::SharedString::from(state.tr("app.mode_two", &[])),
+        slint::SharedString::from(state.tr("app.mode_tournament", &[])),
     ])));
     ui.set_level_labels(slint::ModelRc::new(slint::VecModel::from(
         (1..=5u8)
@@ -3673,6 +4039,7 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_view_analysis_label(state.tr("view.auto_analysis", &[]).into());
     ui.set_view_coach_label(state.tr("view.coach", &[]).into());
     ui.set_view_hints_label(state.tr("view.visual_hints", &[]).into());
+    ui.set_view_move_colors_label(state.tr("view.move_colors", &[]).into());
     ui.set_help_about_label(state.tr("help.about", &[]).into());
     ui.set_help_log_label(state.tr("help.show_log", &[]).into());
     ui.set_promotion_cancel_label(state.tr("dialog.close", &[]).into());
@@ -3774,18 +4141,38 @@ impl crate::app::ConsoleHost for UiState {
     fn console_engine_status(&self) -> &str {
         &self.engine_status
     }
-    fn console_start_match(&mut self) {
-        self.start_match()
+    fn console_start_match(&mut self) -> bool {
+        // Fresh single game from startpos: stop anything running, enter
+        // Engine vs Engine, clear old match state and launch one game.
+        self.stop_match_internal();
+        self.cancel_searches();
+        if self.mode != Mode::EngineMatch {
+            self.set_mode(Mode::EngineMatch);
+        }
+        self.reset_board();
+        self.send_match_request(1, AppBoard::startpos().to_fen(), false, Mode::EngineMatch);
+        true
+    }
+    fn console_trigger_play(&mut self) -> bool {
+        if !self.play_enabled() {
+            return false;
+        }
+        self.trigger_play();
+        true
+    }
+    fn console_start_tournament(&mut self) -> bool {
+        if self.match_background_frozen() {
+            return false;
+        }
+        if self.mode != Mode::Tournament {
+            self.set_mode(Mode::Tournament);
+        }
+        self.start_tournament();
+        true
     }
     fn console_stop_match(&mut self) {
         log::add("match stopped by user");
         self.stop_match_internal()
-    }
-    fn console_match_running(&self) -> bool {
-        self.match_running
-    }
-    fn console_match_games(&self) -> u32 {
-        self.match_games
     }
 }
 
@@ -4032,7 +4419,11 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         if let Some(ui) = ui_weak.upgrade() {
             let mut s = st.borrow_mut();
             let multicore = s.settings.multicore;
-            s.settings.analysis_engine = engine_name_at(idx, multicore).to_string();
+            s.settings.analysis_engine = if idx < 0 {
+                "auto".to_string()
+            } else {
+                engine_name_at(idx, multicore).to_string()
+            };
             s.save_settings();
             s.after_position_change();
             drop(s);
@@ -4110,24 +4501,7 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let st = state.clone();
     ui.on_match_play(move || {
         if let Some(ui) = ui_weak.upgrade() {
-            let mut s = st.borrow_mut();
-            if !s.play_enabled() {
-                drop(s);
-                refresh(&ui, &st.borrow());
-                return;
-            }
-            if s.match_running {
-                if s.match_paused {
-                    if let Some(p) = &s.match_pause {
-                        p.store(false, Ordering::Relaxed);
-                    }
-                    s.match_paused = false;
-                    log::add("match resumed by user");
-                }
-            } else {
-                s.start_match();
-            }
-            drop(s);
+            st.borrow_mut().trigger_play();
             refresh(&ui, &st.borrow());
         }
     });
@@ -4170,6 +4544,8 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     ui.on_match_games_changed(move |idx| {
         let mut s = st.borrow_mut();
         s.match_games = MATCH_GAME_PRESETS.get(idx.max(0) as usize).copied().unwrap_or(2);
+        s.settings.match_games = s.match_games;
+        s.save_settings();
     });
 
     // Menu actions (AGENTS.md §Menus parity with the egui bar).
@@ -4219,7 +4595,19 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             let on = s.settings.analysis_on;
             s.save_settings();
             if on {
-                s.after_position_change();
+                if !(s.mode == Mode::Analysis && s.analysis_pending.is_some()) {
+                    s.after_position_change();
+                }
+            } else if s.mode != Mode::Analysis {
+                if let Some(p) = s.analysis_pending.take() {
+                    s.latest_analysis.store(0, Ordering::Relaxed);
+                    p.cancel.store(true, Ordering::Relaxed);
+                }
+                s.candidates.clear();
+                s.search_depth = 0;
+                if s.opponent_pending.is_none() {
+                    s.clear_thinking();
+                }
             }
             drop(s);
             refresh(&ui, &st.borrow());
@@ -4243,6 +4631,19 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             let mut s = st.borrow_mut();
             s.settings.show_hints = !s.settings.show_hints;
             s.save_settings();
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_toggle_move_colors(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.move_colors = !s.settings.move_colors;
+            s.save_settings();
+            log::add(&format!("move colors -> {}", s.settings.move_colors));
+            s.squares_sig.replace(String::new());
             drop(s);
             refresh(&ui, &st.borrow());
         }
@@ -4378,11 +4779,14 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
 
     let st = state.clone();
     ui.on_speed_changed(move |idx| {
-        st.borrow_mut().match_delay_ms = match idx {
+        let mut s = st.borrow_mut();
+        s.match_delay_ms = match idx {
             1 => 500,
             2 => 1500,
             _ => 0,
         };
+        s.settings.match_delay_ms = s.match_delay_ms;
+        s.save_settings();
     });
 
     let ui_weak = ui.as_weak();
@@ -4409,7 +4813,9 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
             {
                 let mut s = st.borrow_mut();
                 s.opp_budget_time = idx == 1;
+                s.settings.opp_budget_time = s.opp_budget_time;
                 s.opp_budget_sig.replace(String::new());
+                s.save_settings();
             }
             refresh_opp_budget_values(&ui, &st.borrow());
             refresh(&ui, &st.borrow());
@@ -4421,9 +4827,12 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         let i = idx.max(0) as usize;
         if s.opp_budget_time {
             s.opp_time_ms = MATCH_TIME_PRESETS_MS.get(i).copied().unwrap_or(1000);
+            s.settings.opp_time_ms = s.opp_time_ms;
         } else {
             s.opp_depth = MATCH_DEPTH_PRESETS.get(i).copied().unwrap_or(2);
+            s.settings.opp_depth = s.opp_depth;
         }
+        s.save_settings();
     });
 
     let ui_weak = ui.as_weak();
@@ -4463,13 +4872,70 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
 mod tests {
     use super::*;
 
+    fn test_move(board: &AppBoard, uci: &str) -> Move {
+        board
+            .legal_moves()
+            .into_iter()
+            .find(|m| m.uci == uci)
+            .unwrap_or_else(|| panic!("legal test move {uci}"))
+    }
+
+    #[test]
+    fn about_text_groups_controls_and_engines_by_core_mode() {
+        let mut st = UiState::new();
+        st.lang = "en".into();
+        let text = st.about_text();
+        assert!(text.starts_with("Controls\n"), "{text}");
+        let engines = text.find("Engines\n").expect("engines section");
+        let multi = text.find("Multi-core\n").expect("multi-core heading");
+        let single = text.find("Single-core\n").expect("single-core heading");
+        assert!(text.find("• Qwen4 ⚡").expect("multi-core entry") > multi);
+        assert!(text.find("• Argon").expect("single-core entry") > single);
+        assert!(engines < multi && multi < single, "{text}");
+    }
+
+    #[test]
+    fn analysis_auto_follows_second_match_engine() {
+        let mut st = UiState::new();
+        st.settings.analysis_engine = "auto".into();
+        st.mode = Mode::VsEngine;
+        st.settings.multicore = true;
+        assert_eq!(st.analysis_engine_id(), "qwen4");
+        st.settings.multicore = false;
+        assert_eq!(st.analysis_engine_id(), "qwen4sc");
+        st.mode = Mode::EngineMatch;
+        st.settings.match_white = "qwen4".into();
+        st.settings.match_black = "glimmer".into();
+        assert_eq!(st.analysis_engine_id(), "glimmer");
+        st.mode = Mode::Tournament;
+        assert_eq!(st.analysis_engine_id(), "glimmer", "tournament follows match_black too");
+        st.mode = Mode::EngineMatch;
+        st.settings.analysis_engine = "mistral5nano".into();
+        assert_eq!(st.analysis_engine_id(), "mistral5nano");
+    }
+
     #[test]
     fn initial_mode_never_starts_frozen_match() {
         assert_eq!(initial_mode("match"), Mode::VsEngine);
+        assert_eq!(initial_mode("tournament"), Mode::VsEngine);
         assert_eq!(initial_mode("analysis"), Mode::Analysis);
         assert_eq!(initial_mode("two"), Mode::TwoPlayers);
         assert_eq!(initial_mode("engine"), Mode::VsEngine);
         assert_eq!(initial_mode("bogus"), Mode::VsEngine);
+    }
+
+    #[test]
+    fn tournament_mode_index_is_4_and_old_indices_unchanged() {
+        assert_eq!(mode_index(Mode::VsEngine), 0);
+        assert_eq!(mode_index(Mode::EngineMatch), 1);
+        assert_eq!(mode_index(Mode::Analysis), 2);
+        assert_eq!(mode_index(Mode::TwoPlayers), 3);
+        assert_eq!(mode_index(Mode::Tournament), 4);
+        assert_eq!(mode_from_index(0), Mode::VsEngine);
+        assert_eq!(mode_from_index(1), Mode::EngineMatch);
+        assert_eq!(mode_from_index(2), Mode::Analysis);
+        assert_eq!(mode_from_index(3), Mode::TwoPlayers);
+        assert_eq!(mode_from_index(4), Mode::Tournament);
     }
 
     #[test]
@@ -4849,15 +5315,93 @@ mod tests {
         st.match_pause = Some(pause.clone());
         st.match_running = true;
         st.match_paused = false;
-        st.mode = Mode::EngineMatch;
+        st.match_owner_mode = Mode::Tournament;
+        st.mode = Mode::Tournament;
         st.set_mode(Mode::VsEngine);
         assert!(st.match_running, "runner must stay alive (paused, not cancelled)");
         assert!(st.match_paused);
         assert!(pause.load(Ordering::Relaxed));
         assert!(st.match_background_frozen());
-        st.set_mode(Mode::EngineMatch);
+        st.set_mode(Mode::Tournament);
         assert!(st.match_paused, "switching back keeps the pause");
         assert!(!st.match_background_frozen());
+    }
+
+    #[test]
+    fn leaving_engine_match_stops_single_game_and_keeps_undoable_board() {
+        let mut st = prepare_play_test_state();
+        st.mode = Mode::TwoPlayers;
+        for uci in ["e2e4", "e7e5"] {
+            let m = test_move(&st.board, uci);
+            assert!(st.play_recorded(m, true), "played {uci}");
+        }
+        // Simulate a live single-game runner without a thread: Engine
+        // vs Engine handover on the current position.
+        st.mode = Mode::EngineMatch;
+        st.match_owner_mode = Mode::EngineMatch;
+        st.match_running = true;
+        st.match_paused = false;
+        let pause = Arc::new(AtomicBool::new(false));
+        st.match_pause = Some(pause.clone());
+        st.match_counter += 1;
+        st.preserve_history_for_next_game = true;
+        st.on_match_event(MatchEventMsg::GameStarted {
+            match_id: st.match_counter,
+            game_index: 0,
+            white: "qwen4sc".into(),
+            black: "glimmersc".into(),
+            fen: "unused".into(),
+        });
+        for (ply, uci) in [(2u32, "b1c3"), (3, "b8c6")] {
+            st.on_match_event(MatchEventMsg::MovePlayed {
+                match_id: st.match_counter,
+                game_index: 0,
+                ply,
+                uci: uci.into(),
+                engine_id: if ply == 2 { "qwen4sc" } else { "glimmersc" }.into(),
+                nodes: 0,
+                score: Score::Cp(0),
+                book: false,
+            });
+        }
+        let fen_before_leave = st.board.to_fen();
+        let hist_before_leave = st.history.len();
+        assert_eq!(hist_before_leave, 4);
+        st.set_mode(Mode::TwoPlayers);
+        assert!(!st.match_running, "single-game runner stops on leaving EngineMatch");
+        assert!(!st.match_paused);
+        assert!(!pause.load(Ordering::Relaxed));
+        assert!(!st.match_background_frozen(), "human mode is not frozen");
+        assert_eq!(st.board.to_fen(), fen_before_leave, "position preserved");
+        assert_eq!(st.history.len(), hist_before_leave, "move list preserved");
+        assert!(!st.board.is_checkmate(), "sanity: board not terminal");
+        assert!(st.can_user_move(), "human can move right away");
+        st.undo();
+        assert_eq!(st.history.len(), hist_before_leave - 1);
+        let (expected, _) = board_after_ply(&st.game_start_fen, &st.history, st.history.len());
+        assert_eq!(st.board.to_fen(), expected.to_fen(), "Undo restores exact position");
+        assert_eq!(st.fen_stack.len(), st.history.len(), "fen_stack stays aligned");
+
+        // A Tournament series still pauses in the background and keeps
+        // the human mode frozen (Undo is a no-op until resumed/stopped).
+        st.mode = Mode::Tournament;
+        st.match_owner_mode = Mode::Tournament;
+        st.match_running = true;
+        st.match_paused = false;
+        let pause = Arc::new(AtomicBool::new(false));
+        st.match_pause = Some(pause.clone());
+        st.set_mode(Mode::Analysis);
+        assert!(st.match_running && st.match_paused, "Tournament runner pauses");
+        assert!(pause.load(Ordering::Relaxed));
+        assert!(st.match_background_frozen());
+        assert!(!st.can_user_move());
+        let before = st.history.len();
+        st.undo();
+        assert_eq!(st.history.len(), before, "Undo blocked by background Tournament");
+        assert!(!st.stop_enabled(), "Stop stays Tournament-only");
+        assert!(st.pause_enabled());
+        st.cancel_searches();
+        st.stop_match_internal();
     }
 
     #[test]
@@ -4883,23 +5427,50 @@ mod tests {
     }
 
     #[test]
-    fn play_is_match_mode_only() {
+    fn play_is_enabled_when_idle_and_no_background_runner() {
         let mut st = UiState::new();
+        st.match_owner_mode = Mode::EngineMatch;
         st.match_running = false;
         st.match_paused = false;
-        for mode in [Mode::VsEngine, Mode::Analysis, Mode::TwoPlayers] {
+        for mode in [
+            Mode::VsEngine,
+            Mode::Analysis,
+            Mode::TwoPlayers,
+            Mode::EngineMatch,
+            Mode::Tournament,
+        ] {
             st.mode = mode;
-            assert!(
-                !st.play_enabled(),
-                "Play must stay disabled outside EngineMatch ({mode:?})"
-            );
+            assert!(st.play_enabled(), "Play enabled when idle ({mode:?})");
         }
+        // Paused in its owner mode: Play resumes (live runner).
+        for owner in [Mode::EngineMatch, Mode::Tournament] {
+            st.mode = owner;
+            st.match_owner_mode = owner;
+            st.match_running = true;
+            st.match_paused = true;
+            assert!(st.play_enabled(), "Play resumes the paused owner ({owner:?})");
+        }
+        // Running unpaused in the owner mode: Play disabled.
         st.mode = Mode::EngineMatch;
-        assert!(st.play_enabled(), "Play starts the match in EngineMatch");
+        st.match_owner_mode = Mode::EngineMatch;
         st.match_running = true;
+        st.match_paused = false;
         assert!(!st.play_enabled(), "disabled while running unpaused");
+        // Background Tournament runner (mode switched away): frozen
+        // board blocks Play.
+        st.match_owner_mode = Mode::Tournament;
+        st.mode = Mode::Tournament;
+        assert!(!st.play_enabled(), "running unpaused in Tournament owner");
+        st.mode = Mode::Analysis;
+        assert!(st.match_background_frozen());
+        assert!(!st.play_enabled(), "blocked by the background-frozen runner");
         st.match_paused = true;
-        assert!(st.play_enabled(), "enabled to resume when paused");
+        assert!(
+            !st.play_enabled(),
+            "a paused background runner still blocks Play in another mode"
+        );
+        st.mode = Mode::Tournament;
+        assert!(st.play_enabled(), "back in the owner mode Play resumes");
     }
 
     #[test]
@@ -4907,19 +5478,38 @@ mod tests {
         let mut st = UiState::new();
         // Idle human mode: the whole transport is off.
         st.mode = Mode::Analysis;
+        st.match_owner_mode = Mode::Tournament;
         st.match_running = false;
         assert!(!st.pause_enabled());
         assert!(!st.stop_enabled());
-        // Paused background match (mode switched away): Pause
-        // (toggle) and Stop stay active, Play stays match-only.
+        // Paused background match (mode switched away): Pause stays
+        // active, Play is blocked by the frozen board, and Stop is
+        // Tournament-only.
         st.match_running = true;
         st.match_paused = true;
         assert!(st.pause_enabled(), "Pause toggles a paused match");
-        assert!(st.stop_enabled());
-        assert!(!st.play_enabled(), "Play cannot resume from Analysis");
+        assert!(!st.stop_enabled(), "Stop is Tournament-only");
+        assert!(!st.play_enabled(), "Play cannot resume a background runner");
         st.match_paused = false;
         assert!(st.pause_enabled());
-        assert!(st.stop_enabled());
+        assert!(!st.stop_enabled());
+        // Stop is enabled only in Tournament while its runner runs.
+        st.mode = Mode::Tournament;
+        st.match_owner_mode = Mode::Tournament;
+        st.match_running = true;
+        assert!(st.stop_enabled(), "Stop enabled in Tournament while running");
+        st.match_running = false;
+        assert!(!st.stop_enabled(), "idle Tournament has nothing to stop");
+        for mode in [
+            Mode::VsEngine,
+            Mode::Analysis,
+            Mode::TwoPlayers,
+            Mode::EngineMatch,
+        ] {
+            st.mode = mode;
+            st.match_running = true;
+            assert!(!st.stop_enabled(), "Stop hidden outside Tournament ({mode:?})");
+        }
     }
 
     #[test]
@@ -4934,8 +5524,13 @@ mod tests {
         st.match_running = true;
         st.match_paused = true;
         st.mode = Mode::Analysis;
+        st.match_owner_mode = Mode::Tournament;
         st.toggle_match_pause();
-        assert_eq!(st.mode, Mode::EngineMatch, "resume returns to the match view");
+        assert_eq!(
+            st.mode,
+            Mode::Tournament,
+            "resume returns to the tournament view"
+        );
         assert!(!st.match_paused, "toggle resumes");
         assert!(!pause.load(Ordering::Relaxed));
         st.toggle_match_pause();
@@ -4944,6 +5539,173 @@ mod tests {
         st.match_running = false;
         st.toggle_match_pause();
         assert!(st.match_paused, "no-op without a running match");
+        // A paused Tournament background runner resumes into Tournament.
+        let pause = Arc::new(AtomicBool::new(true));
+        st.match_pause = Some(pause.clone());
+        st.match_running = true;
+        st.match_paused = true;
+        st.mode = Mode::Analysis;
+        st.match_owner_mode = Mode::Tournament;
+        st.toggle_match_pause();
+        assert_eq!(
+            st.mode,
+            Mode::Tournament,
+            "resume returns to the tournament view"
+        );
+        assert!(!st.match_paused);
+        assert!(!pause.load(Ordering::Relaxed));
+    }
+
+    fn prepare_play_test_state() -> UiState {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "glimmersc".into();
+        st.player_color = PieceColor::White;
+        st.opp_budget_time = true;
+        st.opp_time_ms = 1;
+        st.match_delay_ms = 0;
+        st.match_running = false;
+        st.match_paused = false;
+        st.board = AppBoard::startpos();
+        st.game_start_fen = AppBoard::startpos().to_fen();
+        st.game_start_fullmove = 1;
+        st.history.clear();
+        st.san_history.clear();
+        st.fen_stack.clear();
+        st
+    }
+
+    #[test]
+    fn play_in_engine_match_continues_current_game_preserving_history() {
+        let mut st = prepare_play_test_state();
+        st.mode = Mode::Analysis;
+        for uci in ["e2e4", "e7e5"] {
+            let m = test_move(&st.board, uci);
+            assert!(st.play_recorded(m, true), "played {uci}");
+        }
+        let history_len = st.history.len();
+        let fen = st.board.to_fen();
+        let start_fen = st.game_start_fen.clone();
+        let start_fullmove = st.game_start_fullmove;
+        st.trigger_play();
+        assert_eq!(st.mode, Mode::EngineMatch, "Play switches human modes to EngineMatch");
+        assert!(st.match_running);
+        assert_eq!(st.match_total, 1, "one continued game");
+        assert_eq!(st.match_owner_mode, Mode::EngineMatch);
+        assert!(st.preserve_history_for_next_game);
+        assert_eq!(st.board.to_fen(), fen, "position kept");
+        assert_eq!(st.history.len(), history_len, "history kept");
+        // Simulated GameStarted for the continuation must not wipe it.
+        st.on_match_event(MatchEventMsg::GameStarted {
+            match_id: st.match_counter,
+            game_index: 0,
+            white: "qwen4sc",
+            black: "glimmersc",
+            fen: fen.clone(),
+        });
+        assert_eq!(st.history.len(), history_len, "prior moves preserved");
+        assert_eq!(st.san_history.len(), history_len);
+        assert_eq!(st.game_start_fen, start_fen);
+        assert_eq!(st.game_start_fullmove, start_fullmove);
+        assert_eq!(st.board.to_fen(), fen);
+        assert!(!st.preserve_history_for_next_game, "one-shot flag cleared");
+        st.stop_match_internal();
+    }
+
+    #[test]
+    fn play_in_engine_match_at_startpos_starts_one_fresh_game() {
+        let mut st = prepare_play_test_state();
+        st.mode = Mode::EngineMatch;
+        st.preserve_history_for_next_game = false;
+        st.trigger_play();
+        assert_eq!(st.mode, Mode::EngineMatch);
+        assert!(st.match_running);
+        assert_eq!(st.match_total, 1, "fresh single game");
+        assert_eq!(st.match_owner_mode, Mode::EngineMatch);
+        assert!(!st.preserve_history_for_next_game, "no continuation at startpos");
+        st.on_match_event(MatchEventMsg::GameStarted {
+            match_id: st.match_counter,
+            game_index: 0,
+            white: "qwen4sc",
+            black: "glimmersc",
+            fen: AppBoard::startpos().to_fen(),
+        });
+        assert_eq!(st.board.to_fen(), AppBoard::startpos().to_fen());
+        assert!(st.history.is_empty());
+        st.stop_match_internal();
+    }
+
+    #[test]
+    fn play_on_terminal_board_starts_fresh_single_game() {
+        let mut st = prepare_play_test_state();
+        st.mode = Mode::EngineMatch;
+        let mate_fen = "4R1k1/5ppp/8/8/8/8/8/6K1 b - - 1 1";
+        st.board = AppBoard::from_fen(mate_fen).unwrap();
+        st.history = vec!["e2e4".into()];
+        st.san_history = vec!["e4".into()];
+        assert!(st.is_game_over());
+        st.trigger_play();
+        assert!(st.match_running);
+        assert_eq!(st.match_total, 1);
+        assert!(!st.preserve_history_for_next_game, "terminal board is not continued");
+        assert_eq!(st.board.to_fen(), AppBoard::startpos().to_fen());
+        st.on_match_event(MatchEventMsg::GameStarted {
+            match_id: st.match_counter,
+            game_index: 0,
+            white: "qwen4sc",
+            black: "glimmersc",
+            fen: AppBoard::startpos().to_fen(),
+        });
+        assert_eq!(st.board.to_fen(), AppBoard::startpos().to_fen());
+        assert!(st.history.is_empty(), "fresh game clears the old history");
+        st.stop_match_internal();
+    }
+
+    #[test]
+    fn play_from_human_modes_switches_to_engine_match_and_continues() {
+        for mode in [Mode::VsEngine, Mode::Analysis, Mode::TwoPlayers] {
+            let mut st = prepare_play_test_state();
+            st.mode = mode;
+            for uci in ["e2e4", "e7e5"] {
+                let m = test_move(&st.board, uci);
+                assert!(st.play_recorded(m, true), "played {uci}");
+            }
+            let fen = st.board.to_fen();
+            let history_len = st.history.len();
+            st.trigger_play();
+            assert_eq!(
+                st.mode,
+                Mode::EngineMatch,
+                "Play from {mode:?} switches to EngineMatch"
+            );
+            assert!(st.match_running, "runner started from {mode:?}");
+            assert_eq!(st.match_total, 1, "single continued game from {mode:?}");
+            assert_eq!(st.match_owner_mode, Mode::EngineMatch);
+            assert!(st.preserve_history_for_next_game);
+            assert_eq!(st.board.to_fen(), fen, "position kept from {mode:?}");
+            assert_eq!(st.history.len(), history_len, "history kept from {mode:?}");
+            st.stop_match_internal();
+        }
+    }
+
+    #[test]
+    fn play_in_tournament_starts_fresh_series_from_startpos() {
+        let mut st = prepare_play_test_state();
+        st.mode = Mode::Tournament;
+        st.match_games = 4;
+        let m = test_move(&st.board, "e2e4");
+        assert!(st.play_recorded(m, true));
+        st.trigger_play();
+        assert_eq!(st.mode, Mode::Tournament, "Tournament Play stays in Tournament");
+        assert!(st.match_running);
+        assert_eq!(st.match_total, 4, "series length from the Games selector");
+        assert_eq!(st.match_owner_mode, Mode::Tournament);
+        assert!(!st.preserve_history_for_next_game);
+        assert_eq!(st.board.to_fen(), AppBoard::startpos().to_fen());
+        assert!(st.history.is_empty(), "fresh series starts from a clean board");
+        st.stop_match_internal();
     }
 
     #[test]
@@ -5048,6 +5810,256 @@ mod tests {
     }
 
     #[test]
+    fn analysis_mode_always_searches_regardless_of_analysis_toggle() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.player_color = PieceColor::White;
+        st.match_running = false;
+        st.match_paused = false;
+        st.board = AppBoard::startpos();
+        st.history.clear();
+        st.san_history.clear();
+        st.fen_stack.clear();
+        st.mode = Mode::TwoPlayers;
+        // Entering Analysis starts analysis even with the toggle off.
+        st.set_mode(Mode::Analysis);
+        assert!(st.analysis_pending.is_some(), "set_mode(Analysis) starts analysis");
+        assert!(st.thinking_engine.is_some(), "Analysis publishes its thinking engine");
+        // Any position change restarts analysis unconditionally.
+        st.cancel_searches();
+        st.after_position_change();
+        assert!(st.analysis_pending.is_some(), "position change starts analysis");
+        assert!(st.thinking_engine.is_some());
+        // User moves in Analysis mode also restart it with the toggle off.
+        st.apply_user_move(test_move(&st.board, "e2e4"));
+        assert!(st.analysis_pending.is_some(), "user move starts analysis");
+        assert!(st.thinking_engine.is_some());
+        // Each new search resets nodes, book flag, timer and depth cap.
+        st.thinking_nodes = 1234;
+        st.book_active = true;
+        st.thinking_started = None;
+        st.apply_user_move(test_move(&st.board, "e7e5"));
+        assert_eq!(st.thinking_nodes, 0, "node count resets on a new search");
+        assert!(!st.book_active, "book flag resets on a new search");
+        assert!(st.thinking_started.is_some(), "elapsed timer restarts");
+        assert_eq!(st.thinking_max_depth, 64, "continuous analysis depth cap");
+        // VsEngine on the human's turn respects analysis_on == false.
+        st.set_mode(Mode::VsEngine);
+        st.board = AppBoard::startpos();
+        st.player_color = PieceColor::White;
+        st.cancel_searches();
+        st.after_position_change();
+        assert!(st.analysis_pending.is_none(), "VsEngine human turn: no analysis");
+        assert!(st.thinking_engine.is_none(), "VsEngine human turn: no thinking state");
+        // TwoPlayers never starts automatic analysis.
+        st.board = AppBoard::startpos();
+        st.set_mode(Mode::TwoPlayers);
+        st.cancel_searches();
+        st.after_position_change();
+        assert!(st.analysis_pending.is_none(), "TwoPlayers: no automatic analysis");
+        assert!(st.thinking_engine.is_none());
+    }
+
+    #[test]
+    fn mode_and_position_changes_clear_stale_thinking_state() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.player_color = PieceColor::White;
+        st.match_running = false;
+        st.match_paused = false;
+        let poison = |st: &mut UiState| {
+            st.mode = Mode::EngineMatch;
+            st.board = AppBoard::startpos();
+            st.thinking_engine = Some("argon");
+            st.thinking_nodes = 1_632_256;
+            st.thinking_max_depth = 5;
+            st.search_depth = 5;
+            st.thinking_started = None;
+            st.book_active = true;
+        };
+        let assert_cleared = |st: &UiState, label: &str| {
+            assert_eq!(st.thinking_engine, None, "{label}: thinking engine");
+            assert_eq!(st.thinking_nodes, 0, "{label}: node count");
+            assert_eq!(st.search_depth, 0, "{label}: search depth");
+            assert_eq!(st.thinking_max_depth, 0, "{label}: max depth");
+            assert!(!st.book_active, "{label}: book flag");
+            assert!(st.thinking_started.is_none(), "{label}: timer");
+        };
+        // Leaving a finished match for TwoPlayers clears the leftovers.
+        poison(&mut st);
+        st.set_mode(Mode::TwoPlayers);
+        assert_cleared(&st, "to TwoPlayers");
+        // VsEngine on the human's turn with analysis off is idle too.
+        poison(&mut st);
+        st.set_mode(Mode::VsEngine);
+        assert_cleared(&st, "to VsEngine");
+        // Analysis on a terminal position starts no search and clears.
+        poison(&mut st);
+        st.board = AppBoard::from_fen("4R1k1/5ppp/8/8/8/8/8/6K1 b - - 1 1").unwrap();
+        st.set_mode(Mode::Analysis);
+        assert!(st.analysis_pending.is_none());
+        assert_cleared(&st, "to Analysis on checkmate");
+        // A checkmating move cancels the running analysis and clears it.
+        st.board = AppBoard::from_fen("6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1").unwrap();
+        st.cancel_searches();
+        st.after_position_change();
+        assert!(st.analysis_pending.is_some(), "analysis active before mate");
+        assert!(st.thinking_engine.is_some());
+        let cancel = st.analysis_pending.as_ref().unwrap().cancel.clone();
+        st.apply_user_move(test_move(&st.board, "e1e8"));
+        assert!(st.board.is_checkmate());
+        assert!(st.analysis_pending.is_none(), "checkmating move cancels analysis");
+        assert!(cancel.load(Ordering::Relaxed), "in-flight search cancelled");
+        assert_eq!(st.thinking_engine, None, "thinking panel cleared after mate");
+        assert_eq!(st.thinking_nodes, 0);
+    }
+
+    #[test]
+    fn search_cancel_tokens_are_per_request_not_shared() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.mode = Mode::TwoPlayers;
+        st.cancel_searches();
+        st.start_search(
+            JobKind::Analysis { hint: false },
+            "qwen4sc",
+            SearchPurpose::Analysis,
+            3,
+            64,
+            3_600_000,
+        );
+        let tok_a = st.analysis_pending.as_ref().unwrap().cancel.clone();
+        st.start_search(
+            JobKind::Opponent,
+            "qwen4sc",
+            SearchPurpose::Opponent { level: 5 },
+            1,
+            2,
+            2000,
+        );
+        let tok_o = st.opponent_pending.as_ref().unwrap().cancel.clone();
+        assert!(!Arc::ptr_eq(&tok_a, &tok_o), "each request gets its own token");
+        assert!(
+            !tok_a.load(Ordering::Relaxed),
+            "starting an opponent search leaves the analysis token cleared"
+        );
+        assert!(!tok_o.load(Ordering::Relaxed), "fresh opponent token starts cleared");
+        assert_eq!(
+            st.latest_analysis.load(Ordering::Relaxed),
+            st.analysis_pending.as_ref().unwrap().id
+        );
+        assert_eq!(
+            st.latest_opponent.load(Ordering::Relaxed),
+            st.opponent_pending.as_ref().unwrap().id
+        );
+        st.cancel_searches();
+        assert!(tok_a.load(Ordering::Relaxed), "cancel_searches flips analysis token");
+        assert!(tok_o.load(Ordering::Relaxed), "cancel_searches flips opponent token");
+        assert_eq!(st.latest_analysis.load(Ordering::Relaxed), 0);
+        assert_eq!(st.latest_opponent.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn stale_engine_fault_ignores_newer_pending_and_other_kind() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.mode = Mode::TwoPlayers;
+        st.cancel_searches();
+        let fake = |id: u64| {
+            Some(PendingSearch {
+                id,
+                engine_id: "qwen4sc",
+                hint: false,
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress: Arc::new(Mutex::new(ProgressSnap {
+                    depth: 0,
+                    nodes: 0,
+                    top: Vec::new(),
+                })),
+            })
+        };
+        st.analysis_pending = fake(42);
+        st.opponent_pending = fake(41);
+        st.on_engine_fault(99, "qwen4sc", "", "stale", SearchPurpose::Analysis);
+        assert!(st.analysis_pending.is_some(), "stale id ignored");
+        assert!(st.opponent_pending.is_some(), "stale id ignored");
+        assert!(st.forfeited.is_none());
+        assert!(st.error_dialog.is_none());
+        st.on_engine_fault(
+            42,
+            "qwen4sc",
+            "",
+            "wrong kind",
+            SearchPurpose::Opponent { level: 3 },
+        );
+        assert!(
+            st.analysis_pending.is_some(),
+            "opponent fault must not clear the analysis slot"
+        );
+        assert!(
+            st.opponent_pending.is_some(),
+            "request id 42 does not match the opponent slot id 41"
+        );
+        assert!(st.forfeited.is_none());
+        st.on_engine_fault(
+            42,
+            "qwen4sc",
+            "",
+            "real analysis fault",
+            SearchPurpose::Analysis,
+        );
+        assert!(st.analysis_pending.is_none(), "matching fault clears analysis slot");
+        assert!(
+            st.opponent_pending.is_some(),
+            "other pending search stays untouched"
+        );
+        assert_eq!(st.opponent_pending.as_ref().unwrap().id, 41);
+        st.cancel_searches();
+    }
+
+    #[test]
+    fn square_bg_tints_and_legacy_target() {
+        let mut st = UiState::new();
+        st.board = AppBoard::startpos();
+        st.last_move = None;
+        st.view_ply = None;
+        st.selected = Some(AppSquare::from_uci("e2").unwrap());
+        st.targets = vec![test_move(&st.board, "e2e4")];
+        let e4 = AppSquare::from_uci("e4").unwrap();
+        let e5 = AppSquare::from_uci("e5").unwrap();
+        // e4 is a light square ((file + rank) odd), e5 is dark.
+        let light = slint::Color::from_rgb_u8(232, 216, 176);
+        let dark = slint::Color::from_rgb_u8(138, 90, 51);
+        let legacy_target = blend(light, slint::Color::from_argb_u8(110, 46, 125, 91));
+
+        st.settings.move_colors = false;
+        assert_eq!(
+            square_bg(&st, e4, None),
+            legacy_target,
+            "move_colors off: target gets the exact legacy blend"
+        );
+        assert_eq!(square_bg(&st, e5, None), dark, "non-target unchanged");
+        assert_eq!(
+            square_bg(&st, e4, Some(analysis::DestTint::Safe)),
+            legacy_target,
+            "move_colors off ignores destination tints"
+        );
+
+        st.settings.move_colors = true;
+        let safe = square_bg(&st, e4, Some(analysis::DestTint::Safe));
+        let attacked = square_bg(&st, e4, Some(analysis::DestTint::Attacked));
+        let illegal = square_bg(&st, e4, Some(analysis::DestTint::Illegal));
+        assert_ne!(safe, attacked, "safe and attacked distinct");
+        assert_ne!(safe, illegal, "safe and illegal distinct");
+        assert_ne!(attacked, illegal, "attacked and illegal distinct");
+        assert_eq!(square_bg(&st, e4, None), light, "no tint leaves base color");
+        assert_eq!(square_bg(&st, e5, None), dark, "non-target unchanged");
+    }
+
+    #[test]
     fn pv_san_line_numbers_the_variation() {
         let pv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let start = AppBoard::startpos();
@@ -5066,5 +6078,263 @@ mod tests {
         );
         // Stops at the first illegal ply instead of panicking.
         assert_eq!(pv_san_line(&start, &pv(&["e2e4", "a2a3"])), "1. e4 a2a3");
+    }
+
+    fn test_record(result: &'static str) -> GameRecord {
+        GameRecord {
+            game_index: 0,
+            white: "qwen4sc",
+            black: "glimmersc",
+            result,
+            reason: match_mod::EndReason::Checkmate,
+            moves_uci: vec!["e2e4".into()],
+            start_fen: AppBoard::startpos().to_fen(),
+            fault_engine: None,
+            fault_move: None,
+        }
+    }
+
+    #[test]
+    fn undo_after_continuation_matches_history() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.mode = Mode::TwoPlayers;
+        st.cancel_searches();
+        st.board = AppBoard::startpos();
+        st.game_start_fen = AppBoard::startpos().to_fen();
+        st.game_start_fullmove = 1;
+        st.history.clear();
+        st.san_history.clear();
+        st.fen_stack.clear();
+        for uci in ["e2e4", "e7e5"] {
+            let m = test_move(&st.board, uci);
+            assert!(st.play_recorded(m, true), "played {uci}");
+        }
+        // Simulate the UI state right after starting a continuation.
+        st.match_counter = 7;
+        st.mode = Mode::EngineMatch;
+        st.match_running = true;
+        st.match_paused = false;
+        st.match_owner_mode = Mode::EngineMatch;
+        st.match_total = 1;
+        st.preserve_history_for_next_game = true;
+        let fen = st.board.to_fen();
+        st.on_match_event(MatchEventMsg::GameStarted {
+            match_id: 7,
+            game_index: 0,
+            white: "qwen4sc",
+            black: "glimmersc",
+            fen,
+        });
+        for (i, uci) in ["g1f3", "b8c6", "f1b5", "a7a6"].iter().enumerate() {
+            st.on_match_event(MatchEventMsg::MovePlayed {
+                match_id: 7,
+                game_index: 0,
+                ply: i as u32 + 1,
+                uci: (*uci).to_string(),
+                engine_id: if i % 2 == 0 { "qwen4sc" } else { "glimmersc" },
+                nodes: 0,
+                score: Score::Cp(0),
+                book: false,
+            });
+        }
+        assert_eq!(st.history.len(), 6, "human plus continuation plies");
+        assert_eq!(
+            st.fen_stack.len(),
+            st.history.len(),
+            "fen_stack stays aligned with history after match moves"
+        );
+        // Undo stays disabled while a match-like mode is active.
+        let before = st.history.len();
+        st.undo();
+        assert_eq!(st.history.len(), before, "undo ignored in EngineMatch");
+        // After switching to a human mode (runner stopped) Undo restores
+        // the exact position matching the remaining history.
+        st.stop_match_internal();
+        st.set_mode(Mode::TwoPlayers);
+        st.undo();
+        assert_eq!(st.history.len(), 5);
+        let (expected, _) =
+            board_after_ply(&st.game_start_fen, &st.history, st.history.len());
+        assert_eq!(st.board.to_fen(), expected.to_fen());
+        assert_eq!(st.fen_stack.len(), st.history.len());
+    }
+
+    #[test]
+    fn reset_and_load_clear_stale_match_records() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.mode = Mode::TwoPlayers;
+        st.cancel_searches();
+        st.mode = Mode::EngineMatch;
+        st.match_counter = 3;
+        st.match_total = 1;
+        st.match_handover = true;
+        st.on_match_event(MatchEventMsg::GameEnded {
+            match_id: 3,
+            record: test_record("1-0"),
+        });
+        assert_eq!(st.match_records.len(), 1);
+        assert!(st.current_pgn().contains("[Result \"1-0\"]"));
+        st.new_game();
+        assert!(st.match_records.is_empty(), "new game clears standings");
+        assert_eq!(st.match_current, 0);
+        assert_eq!(st.match_total, 0);
+        assert!(st.match_eval.is_none());
+        assert!(st.eval_trace.is_empty());
+        assert!(st.material_trace.is_empty());
+        assert!(!st.match_handover, "new game clears handover provenance");
+        let pgn = st.current_pgn();
+        assert!(pgn.contains("[Result \"*\"]"), "{pgn}");
+        assert!(!pgn.contains("1-0"), "no stale result after new game: {pgn}");
+        // Loading a FEN likewise clears any stale match state.
+        st.match_records.push(test_record("1-0"));
+        st.match_total = 1;
+        st.match_current = 1;
+        st.match_eval = Some(Score::Cp(5));
+        st.eval_trace.push(7);
+        st.material_trace.push(3);
+        st.match_handover = true;
+        st.load_fen("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2");
+        assert!(st.match_records.is_empty(), "load_fen clears standings");
+        assert_eq!(st.match_current, 0);
+        assert_eq!(st.match_total, 0);
+        assert!(st.match_eval.is_none());
+        assert!(st.eval_trace.is_empty());
+        assert!(st.material_trace.is_empty());
+        assert!(!st.match_handover);
+        let pgn = st.current_pgn();
+        assert!(pgn.contains("[Result \"*\"]"), "{pgn}");
+        assert!(!pgn.contains("1-0"), "no stale result after load: {pgn}");
+    }
+
+    #[test]
+    fn pgn_emits_setup_and_fen_for_custom_start() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.mode = Mode::TwoPlayers;
+        st.cancel_searches();
+        // A startpos game has no SetUp/FEN headers.
+        assert!(!st.current_pgn().contains("[SetUp"), "startpos has no SetUp");
+        // White to move at move 2.
+        st.game_start_fen =
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2".into();
+        st.game_start_fullmove = 2;
+        st.board = AppBoard::from_fen(&st.game_start_fen).unwrap();
+        st.history = vec!["g1f3".into()];
+        st.san_history = vec!["Nf3".into()];
+        st.fen_stack = vec![st.game_start_fen.clone()];
+        let pgn = st.current_pgn();
+        assert!(pgn.contains("[SetUp \"1\"]"), "{pgn}");
+        assert!(
+            pgn.contains(
+                "[FEN \"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2\"]"
+            ),
+            "{pgn}"
+        );
+        let movetext = pgn.lines().last().unwrap();
+        assert!(movetext.starts_with("2. "), "{movetext}");
+        // Black to move at move 2.
+        st.game_start_fen =
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2".into();
+        st.game_start_fullmove = 2;
+        st.board = AppBoard::from_fen(&st.game_start_fen).unwrap();
+        st.history = vec!["e7e5".into()];
+        st.san_history = vec!["e5".into()];
+        st.fen_stack = vec![st.game_start_fen.clone()];
+        let pgn = st.current_pgn();
+        assert!(pgn.contains("[SetUp \"1\"]"), "{pgn}");
+        let movetext = pgn.lines().last().unwrap();
+        assert!(movetext.starts_with("2... "), "{movetext}");
+    }
+
+    #[test]
+    fn pgn_labels_continuation_as_handover() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.mode = Mode::EngineMatch;
+        st.cancel_searches();
+        st.game_start_fen = AppBoard::startpos().to_fen();
+        st.board = AppBoard::startpos();
+        st.history = vec!["e2e4".into()];
+        st.san_history = vec!["e4".into()];
+        st.match_handover = true;
+        st.match_records.push(test_record("1-0"));
+        let pgn = st.current_pgn();
+        assert!(pgn.contains("[Event \"SimpleChess handover\"]"), "{pgn}");
+        assert!(pgn.contains("[Result \"1-0\"]"), "{pgn}");
+        // A fresh game keeps the plain event name and its own result.
+        st.match_handover = false;
+        st.match_records.clear();
+        let pgn = st.current_pgn();
+        assert!(pgn.contains("[Event \"SimpleChess\"]"), "{pgn}");
+        assert!(!pgn.contains("SimpleChess handover"), "{pgn}");
+    }
+
+    #[test]
+    fn stale_match_failed_does_not_stop_new_match() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.mode = Mode::EngineMatch;
+        st.cancel_searches();
+        st.match_running = true;
+        st.match_counter = 50;
+        st.match_cancel = Some(Arc::new(AtomicBool::new(false)));
+        st.engine_status.clear();
+        st.on_engine_event(EngineEvent::MatchFailed {
+            match_id: 49,
+            message: "old crash".into(),
+        });
+        assert!(st.match_running, "stale failure must not stop the runner");
+        assert!(st.error_dialog.is_none(), "stale failure shows no dialog");
+        assert!(st.engine_status.is_empty(), "stale failure leaves status");
+        assert!(
+            !st.match_cancel.as_ref().unwrap().load(Ordering::Relaxed),
+            "stale failure must not cancel the current token"
+        );
+        st.on_engine_event(EngineEvent::MatchFailed {
+            match_id: 50,
+            message: "crash".into(),
+        });
+        assert!(!st.match_running, "matching failure stops the runner");
+        assert!(st.error_dialog.is_some(), "matching failure shows the dialog");
+        assert_eq!(st.engine_status, "crash");
+    }
+
+    #[test]
+    fn stale_search_failure_is_ignored_without_dialog() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.mode = Mode::TwoPlayers;
+        st.cancel_searches();
+        st.start_search(
+            JobKind::Analysis { hint: false },
+            "qwen4sc",
+            SearchPurpose::Analysis,
+            3,
+            2,
+            2000,
+        );
+        let id = st.analysis_pending.as_ref().unwrap().id;
+        st.on_engine_event(EngineEvent::SearchFailed {
+            request_id: id + 100,
+            message: "old failure".into(),
+        });
+        assert!(st.analysis_pending.is_some(), "stale failure keeps the slot");
+        assert!(st.error_dialog.is_none(), "stale failure shows no dialog");
+        assert!(st.engine_status.is_empty());
+        st.on_engine_event(EngineEvent::SearchFailed {
+            request_id: id,
+            message: "bad position".into(),
+        });
+        assert!(st.analysis_pending.is_none(), "matching failure clears its slot");
+        assert_eq!(st.engine_status, "bad position");
+        assert!(st.error_dialog.is_some());
+        st.cancel_searches();
     }
 }

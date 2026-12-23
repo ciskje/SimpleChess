@@ -417,6 +417,10 @@ pub fn match_pgn(games: &[GameRecord], budget_label: &str, seed: u64) -> String 
         out.push_str(&format!("[Result \"{}\"]\n", g.result));
         out.push_str(&format!("[Seed \"{seed}\"]\n"));
         out.push_str(&format!("[Budget \"{budget_label}\"]\n"));
+        if g.start_fen != Board::startpos().to_fen() {
+            out.push_str("[SetUp \"1\"]\n");
+            out.push_str(&format!("[FEN \"{}\"]\n", g.start_fen));
+        }
         if let Some(engine) = g.fault_engine {
             let mv = g.fault_move.as_deref().unwrap_or("");
             out.push_str(&format!("[Fault \"{engine} {mv}\"]\n"));
@@ -424,9 +428,11 @@ pub fn match_pgn(games: &[GameRecord], budget_label: &str, seed: u64) -> String 
         out.push('\n');
         let mut board = Board::from_fen(&g.start_fen).unwrap_or_else(|_| Board::startpos());
         let mut line = String::new();
-        for (i, uci) in g.moves_uci.iter().enumerate() {
-            if i % 2 == 0 {
-                line.push_str(&format!("{}. ", i / 2 + 1));
+        for uci in g.moves_uci.iter() {
+            if board.turn() == Color::White {
+                line.push_str(&format!("{}. ", board.fullmove_number()));
+            } else if line.is_empty() {
+                line.push_str(&format!("{}... ", board.fullmove_number()));
             }
             let san = board
                 .legal_moves()
@@ -564,6 +570,9 @@ where
             if line.iter().all(|u| probe.play_uci(u).is_ok()) {
                 for uci in line {
                     wait_while_paused(&req.pause, cancel);
+                    if cancel.load(Ordering::Relaxed) {
+                        break 'games;
+                    }
                     let mover = board.turn();
                     board.play_uci(uci).expect("book line pre-validated");
                     moves.push(uci.to_string());
@@ -646,15 +655,21 @@ where
                     break None; // cancelled, or fault handled below
                 }
                 Err(_) => {
-                    fault = Some((
-                        turn_engine,
-                        String::new(),
-                        "engine panicked during search".into(),
-                    ));
+                    if !cancel.load(Ordering::Relaxed) {
+                        fault = Some((
+                            turn_engine,
+                            String::new(),
+                            "engine panicked during search".into(),
+                        ));
+                    }
                     break None;
                 }
             };
             if let Err((bad_uci, why)) = crate::engine::validate_ranked(&board, &out.ranked) {
+                if cancel.load(Ordering::Relaxed) {
+                    // Output of a cancelled search is never a forfeit.
+                    break None;
+                }
                 fault = Some((turn_engine, bad_uci, why));
                 break None;
             }
@@ -1009,6 +1024,28 @@ mod tests {
         assert!(pgn.contains("[Seed \"1\"]"));
         assert!(pgn.contains("[Budget \"depth 3\"]"));
         assert!(pgn.contains("1. e4 e5 1-0"), "{pgn}");
+        assert!(!pgn.contains("[SetUp"), "startpos games need no SetUp header");
+    }
+
+    #[test]
+    fn pgn_numbers_moves_from_custom_start_fen() {
+        let custom_fen =
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2";
+        let mut g = record(0, "qwen4", "random", "1-0");
+        g.start_fen = custom_fen.into();
+        g.moves_uci = vec![
+            "b8c6".into(),
+            "f1b5".into(),
+            "a7a6".into(),
+            "b5a4".into(),
+        ];
+        let pgn = match_pgn(&[g], "depth 3", 1);
+        assert!(pgn.contains("[SetUp \"1\"]"), "{pgn}");
+        assert!(pgn.contains(&format!("[FEN \"{custom_fen}\"]")), "{pgn}");
+        assert!(
+            pgn.contains("2... Nc6 3. Bb5 a6 4. Ba4 1-0"),
+            "movetext numbered from the custom start: {pgn}"
+        );
     }
 
     struct IllegalEngine;
@@ -1335,5 +1372,57 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert!(first[0].moves_uci.len() <= 12);
         assert_eq!(first, second, "same seed and depth must replay identically");
+    }
+
+    #[test]
+    fn cancel_during_game_started_aborts_without_moves() {
+        use std::cell::RefCell;
+        let cancel = AtomicBool::new(false);
+        let req = MatchRequest {
+            match_id: 12,
+            engine_a: "qwen4sc",
+            engine_b: "qwen4sc",
+            games: 2,
+            // Startpos enables the seeded opening book: a post-cancel
+            // book ply would otherwise still emit MovePlayed.
+            start_fen: Board::startpos().to_fen(),
+            budget: MatchBudget::FixedDepth(1),
+            max_plies: 20,
+            seed: 5,
+            delay_ms: 0,
+            pause: Arc::new(AtomicBool::new(false)),
+            eval_engine: None,
+        };
+        let events = RefCell::new(Vec::new());
+        let records = run_match_with(
+            &req,
+            &cancel,
+            |p| {
+                let is_start = matches!(p, MatchProgress::GameStarted { .. });
+                events.borrow_mut().push(p);
+                if is_start {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+            &|id: EngineId| engines::create_engine(id),
+        );
+        assert!(records.is_empty(), "cancelled game must be discarded");
+        let events = events.into_inner();
+        assert!(
+            matches!(events.first(), Some(MatchProgress::GameStarted { .. })),
+            "the game started before cancellation"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|p| matches!(p, MatchProgress::MovePlayed { .. })),
+            "no book or search ply may be emitted after cancel"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|p| matches!(p, MatchProgress::GameEnded { .. })),
+            "cancelled game is never recorded or ended"
+        );
     }
 }

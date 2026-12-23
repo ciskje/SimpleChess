@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::board::{Board, Color, Move};
@@ -87,8 +88,11 @@ pub struct SearchRequest {
 }
 
 pub enum EngineCmd {
-    Search(SearchRequest),
-    StartMatch(MatchRequest),
+    /// A search request paired with its own write-once cancel token
+    /// (created cleared by the UI, set to true to cancel).
+    Search(SearchRequest, Arc<AtomicBool>),
+    /// A match run paired with its own write-once cancel token.
+    StartMatch(MatchRequest, Arc<AtomicBool>),
     Quit,
 }
 
@@ -103,9 +107,16 @@ pub enum EngineEvent {
     MatchEnded { match_id: u64, games: Vec<GameRecord> },
     /// The engine produced unusable output (illegal/duplicate/absent
     /// move, broken PV, or a panic): in a human game the engine loses
-    /// by forfeit. `move_uci` is the offending move when there is one.
-    EngineFault { engine_id: EngineId, move_uci: String, reason: String, purpose: SearchPurpose },
-    Failed(String),
+    /// by forfeit. `move_uci` is the offending move when there is one;
+    /// `request_id` identifies the search so stale faults are ignored.
+    EngineFault { request_id: u64, engine_id: EngineId, move_uci: String, reason: String, purpose: SearchPurpose },
+    /// A search request could not run (invalid FEN or an unknown engine
+    /// id). `request_id` lets the UI ignore failures of superseded or
+    /// cancelled searches.
+    SearchFailed { request_id: u64, message: String },
+    /// The engine thread panicked during a match. `match_id` lets the
+    /// UI ignore a runner that was already stopped/cancelled.
+    MatchFailed { match_id: u64, message: String },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -761,42 +772,59 @@ impl ChessEngine for AlphaBetaEngine {
 }
 
 /// Engine thread loop (§5.1/§5.8): owns one engine factory per search,
-/// streams `Info` from the baseline via the progress callback.
+/// streams `Info` from the baseline via the progress callback. Each
+/// `Search`/`StartMatch` command carries its own write-once cancel
+/// token, so the thread never resets another request's cancellation.
 pub fn run_engine_thread(
     cmd_rx: Receiver<EngineCmd>,
     event_tx: Sender<EngineEvent>,
-    cancel: std::sync::Arc<AtomicBool>,
     latest_analysis: std::sync::Arc<AtomicU64>,
     latest_opponent: std::sync::Arc<AtomicU64>,
 ) {
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
             EngineCmd::Quit => break,
-            EngineCmd::Search(req) => {
-                // Skip superseded queued searches: more than one request of the same
-                // kind means only the newest one is worth running.
+            EngineCmd::Search(req, req_cancel) => {
+                // Skip superseded or already cancelled queued searches:
+                // more than one request of the same kind means only the
+                // newest one is worth running.
                 let latest = match req.purpose {
                     SearchPurpose::Opponent { .. } => &latest_opponent,
                     _ => &latest_analysis,
                 };
-                if req.request_id != latest.load(Ordering::Relaxed) {
+                if req_cancel.load(Ordering::Relaxed)
+                    || req.request_id != latest.load(Ordering::Relaxed)
+                {
                     continue;
                 }
-                cancel.store(false, Ordering::Relaxed);
                 let board = match Board::from_fen(&req.fen) {
                     Ok(b) => b,
                     Err(e) => {
-                        let _ = event_tx.send(EngineEvent::Failed(e));
+                        // Only report a failure for the still-current,
+                        // uncancelled request: a stale bad request must
+                        // never pop a dialog on a newer position.
+                        if !req_cancel.load(Ordering::Relaxed)
+                            && req.request_id == latest.load(Ordering::Relaxed)
+                        {
+                            let _ = event_tx.send(EngineEvent::SearchFailed {
+                                request_id: req.request_id,
+                                message: e,
+                            });
+                        }
                         continue;
                     }
                 };
                 let mut engine = match engines::create_engine(req.engine_id) {
                     Some(e) => e,
                     None => {
-                        let _ = event_tx.send(EngineEvent::Failed(format!(
-                            "unknown engine id '{}'",
-                            req.engine_id
-                        )));
+                        if !req_cancel.load(Ordering::Relaxed)
+                            && req.request_id == latest.load(Ordering::Relaxed)
+                        {
+                            let _ = event_tx.send(EngineEvent::SearchFailed {
+                                request_id: req.request_id,
+                                message: format!("unknown engine id '{}'", req.engine_id),
+                            });
+                        }
                         continue;
                     }
                 };
@@ -812,25 +840,33 @@ pub fn run_engine_thread(
                         candidates: cands.to_vec(),
                     });
                 };
-                let mut ctx = SearchContext::with_progress(deadline, &cancel, &progress);
+                let mut ctx =
+                    SearchContext::with_progress(deadline, req_cancel.as_ref(), &progress);
                 let searched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     engine.search(&board, &req, &mut ctx)
                 }));
+                // A cancelled or superseded search must never emit a
+                // fault or a partial Done, not even after a panic.
+                if req_cancel.load(Ordering::Relaxed)
+                    || req.request_id != latest.load(Ordering::Relaxed)
+                {
+                    continue;
+                }
                 let out = match searched {
                     Ok(Some(out)) => out,
                     Ok(None) => {
-                        if !cancel.load(Ordering::Relaxed) {
-                            let _ = event_tx.send(EngineEvent::EngineFault {
-                                engine_id: eid,
-                                move_uci: String::new(),
-                                reason: "engine returned no output".into(),
-                                purpose: req.purpose,
-                            });
-                        }
+                        let _ = event_tx.send(EngineEvent::EngineFault {
+                            request_id: rid,
+                            engine_id: eid,
+                            move_uci: String::new(),
+                            reason: "engine returned no output".into(),
+                            purpose: req.purpose,
+                        });
                         continue;
                     }
                     Err(_) => {
                         let _ = event_tx.send(EngineEvent::EngineFault {
+                            request_id: rid,
                             engine_id: eid,
                             move_uci: String::new(),
                             reason: "engine panicked during search".into(),
@@ -841,6 +877,7 @@ pub fn run_engine_thread(
                 };
                 if let Err((bad_uci, why)) = validate_ranked(&board, &out.ranked) {
                     let _ = event_tx.send(EngineEvent::EngineFault {
+                        request_id: rid,
                         engine_id: eid,
                         move_uci: bad_uci,
                         reason: why,
@@ -856,20 +893,24 @@ pub fn run_engine_thread(
                     .unwrap_or_default();
                 let top: Vec<Candidate> =
                     out.ranked.iter().take(req.multipv.max(1) as usize).cloned().collect();
-                let _ = event_tx.send(EngineEvent::Done {
-                    request_id: req.request_id,
-                    depth: out.depth,
-                    nodes: out.nodes,
-                    candidates: top,
-                    chosen_uci,
-                });
+                if !req_cancel.load(Ordering::Relaxed) {
+                    let _ = event_tx.send(EngineEvent::Done {
+                        request_id: req.request_id,
+                        depth: out.depth,
+                        nodes: out.nodes,
+                        candidates: top,
+                        chosen_uci,
+                    });
+                }
             }
-            EngineCmd::StartMatch(mreq) => {
-                cancel.store(false, Ordering::Relaxed);
+            EngineCmd::StartMatch(mreq, match_cancel) => {
+                if match_cancel.load(Ordering::Relaxed) {
+                    continue;
+                }
                 let match_id = mreq.match_id;
                 let tx = event_tx.clone();
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::r#match::run_match(&mreq, &cancel, |p| {
+                    crate::r#match::run_match(&mreq, match_cancel.as_ref(), |p| {
                     use crate::r#match::MatchProgress::*;
                     let ev = match p {
                         GameStarted { game_index, white, black, fen } => {
@@ -900,9 +941,14 @@ pub fn run_engine_thread(
                     }
                     Err(_) => {
                         crate::log::add("engine thread panicked during match");
-                        let _ = event_tx.send(EngineEvent::Failed(
-                            "engine thread panicked during match".into(),
-                        ));
+                        // A match cancelled via Stop must not emit a
+                        // crash event/dialog.
+                        if !match_cancel.load(Ordering::Relaxed) {
+                            let _ = event_tx.send(EngineEvent::MatchFailed {
+                                match_id,
+                                message: "engine thread panicked during match".into(),
+                            });
+                        }
                     }
                 }
             }
@@ -1143,5 +1189,265 @@ mod tests {
             .expect("depth 1 must complete within 50 ms from startpos");
         assert!(out.depth >= 1);
         assert!(!out.ranked.is_empty());
+    }
+
+    #[test]
+    fn cancelled_queued_search_is_skipped_and_thread_moves_on() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCmd>();
+        let (event_tx, event_rx) = mpsc::channel::<EngineEvent>();
+        let latest_analysis = Arc::new(AtomicU64::new(4));
+        let latest_opponent = Arc::new(AtomicU64::new(0));
+
+        let req = |id: u64, max_depth: u32, time_ms: u64, multipv: u32| SearchRequest {
+            engine_id: "qwen4sc",
+            fen: Board::startpos().to_fen(),
+            request_id: id,
+            purpose: SearchPurpose::Analysis,
+            multipv,
+            max_depth,
+            time_ms,
+            seed: 1,
+        };
+
+        // request_id 1 is stale (latest_analysis = 4); request_id 2 is
+        // the current id but its own token is already set.
+        let _ = cmd_tx.send(EngineCmd::Search(
+            req(1, 64, 3_600_000, 3),
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let cancelled_cancel = Arc::new(AtomicBool::new(true));
+        let _ = cmd_tx.send(EngineCmd::Search(
+            req(2, 64, 3_600_000, 3),
+            cancelled_cancel.clone(),
+        ));
+        let valid_cancel = Arc::new(AtomicBool::new(false));
+        let _ = cmd_tx.send(EngineCmd::Search(
+            req(4, 2, 5000, 1),
+            valid_cancel.clone(),
+        ));
+        let _ = cmd_tx.send(EngineCmd::Quit);
+
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let la = latest_analysis.clone();
+        let lo = latest_opponent.clone();
+        let handle = thread::spawn(move || {
+            run_engine_thread(cmd_rx, event_tx, la, lo);
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("engine thread finished");
+        handle.join().expect("engine thread joined");
+
+        let events: Vec<EngineEvent> = event_rx.try_iter().collect();
+        for ev in &events {
+            match ev {
+                EngineEvent::Info { request_id, .. }
+                | EngineEvent::Done { request_id, .. }
+                | EngineEvent::EngineFault { request_id, .. } => {
+                    assert!(
+                        *request_id != 1 && *request_id != 2,
+                        "cancelled/stale request emitted an event: request_id={request_id}"
+                    );
+                }
+                _ => {}
+            }
+        }
+        let done_ids: Vec<u64> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                EngineEvent::Done { request_id, .. } => Some(*request_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(done_ids, vec![4], "exactly the live request finishes");
+        assert!(!valid_cancel.load(Ordering::Relaxed), "live token stays cleared");
+        assert!(
+            cancelled_cancel.load(Ordering::Relaxed),
+            "engine thread never resets cancel tokens"
+        );
+    }
+
+    #[test]
+    fn pre_cancelled_match_does_not_run_or_block_following_search() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCmd>();
+        let (event_tx, event_rx) = mpsc::channel::<EngineEvent>();
+        let latest_analysis = Arc::new(AtomicU64::new(5));
+        let latest_opponent = Arc::new(AtomicU64::new(0));
+
+        let match_cancel = Arc::new(AtomicBool::new(true));
+        let mreq = MatchRequest {
+            match_id: 1,
+            engine_a: "qwen4sc",
+            engine_b: "qwen4sc",
+            games: 4,
+            start_fen: Board::startpos().to_fen(),
+            budget: crate::r#match::MatchBudget::FixedDepth(2),
+            max_plies: 50,
+            seed: 1,
+            delay_ms: 0,
+            pause: Arc::new(AtomicBool::new(false)),
+            eval_engine: None,
+        };
+        let _ = cmd_tx.send(EngineCmd::StartMatch(mreq, match_cancel.clone()));
+        let search_cancel = Arc::new(AtomicBool::new(false));
+        let _ = cmd_tx.send(EngineCmd::Search(
+            SearchRequest {
+                engine_id: "qwen4sc",
+                fen: Board::startpos().to_fen(),
+                request_id: 5,
+                purpose: SearchPurpose::Analysis,
+                multipv: 1,
+                max_depth: 2,
+                time_ms: 5000,
+                seed: 1,
+            },
+            search_cancel.clone(),
+        ));
+        let _ = cmd_tx.send(EngineCmd::Quit);
+
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let la = latest_analysis.clone();
+        let lo = latest_opponent.clone();
+        let handle = thread::spawn(move || {
+            run_engine_thread(cmd_rx, event_tx, la, lo);
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("engine thread finished");
+        handle.join().expect("engine thread joined");
+
+        let events: Vec<EngineEvent> = event_rx.try_iter().collect();
+        assert!(
+            !events.iter().any(|ev| matches!(
+                ev,
+                EngineEvent::MatchGameStarted { match_id: 1, .. }
+                    | EngineEvent::MatchMove { match_id: 1, .. }
+                    | EngineEvent::MatchMoveEvaluated { match_id: 1, .. }
+                    | EngineEvent::MatchSearchProgress { match_id: 1, .. }
+                    | EngineEvent::MatchGameEnded { match_id: 1, .. }
+                    | EngineEvent::MatchEnded { match_id: 1, .. }
+            )),
+            "a pre-cancelled match must not run or emit match events"
+        );
+        let done_ids: Vec<u64> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                EngineEvent::Done { request_id, .. } => Some(*request_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(done_ids, vec![5], "following search still runs");
+        assert!(
+            match_cancel.load(Ordering::Relaxed),
+            "pre-set match token stays set"
+        );
+    }
+
+    #[test]
+    fn search_failure_is_tagged_and_stale_failure_suppressed() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        let req = |id: u64, fen: &str, max_depth: u32| SearchRequest {
+            engine_id: "qwen4sc",
+            fen: fen.to_string(),
+            request_id: id,
+            purpose: SearchPurpose::Analysis,
+            multipv: 1,
+            max_depth,
+            time_ms: 5000,
+            seed: 1,
+        };
+
+        // Case A: the current request with an invalid FEN reports
+        // SearchFailed carrying its own request id; the thread survives.
+        {
+            let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCmd>();
+            let (event_tx, event_rx) = mpsc::channel::<EngineEvent>();
+            let latest_analysis = Arc::new(AtomicU64::new(7));
+            let latest_opponent = Arc::new(AtomicU64::new(0));
+            let _ = cmd_tx.send(EngineCmd::Search(
+                req(7, "not a fen", 1),
+                Arc::new(AtomicBool::new(false)),
+            ));
+            let _ = cmd_tx.send(EngineCmd::Quit);
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            let la = latest_analysis.clone();
+            let lo = latest_opponent.clone();
+            let handle = thread::spawn(move || {
+                run_engine_thread(cmd_rx, event_tx, la, lo);
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("engine thread finished");
+            handle.join().expect("engine thread joined");
+            let events: Vec<EngineEvent> = event_rx.try_iter().collect();
+            let failed: Vec<(u64, String)> = events
+                .iter()
+                .filter_map(|ev| match ev {
+                    EngineEvent::SearchFailed { request_id, message } => {
+                        Some((*request_id, message.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(failed.len(), 1, "exactly one SearchFailed");
+            assert_eq!(failed[0].0, 7);
+            assert!(!failed[0].1.is_empty(), "failure carries a message");
+        }
+
+        // Case B: a stale bad request (id 10 while latest is 11) reports
+        // nothing; the live request 11 still runs and finishes.
+        {
+            let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCmd>();
+            let (event_tx, event_rx) = mpsc::channel::<EngineEvent>();
+            let latest_analysis = Arc::new(AtomicU64::new(11));
+            let latest_opponent = Arc::new(AtomicU64::new(0));
+            let _ = cmd_tx.send(EngineCmd::Search(
+                req(10, "not a fen", 1),
+                Arc::new(AtomicBool::new(false)),
+            ));
+            let _ = cmd_tx.send(EngineCmd::Search(
+                req(11, &Board::startpos().to_fen(), 1),
+                Arc::new(AtomicBool::new(false)),
+            ));
+            let _ = cmd_tx.send(EngineCmd::Quit);
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            let la = latest_analysis.clone();
+            let lo = latest_opponent.clone();
+            let handle = thread::spawn(move || {
+                run_engine_thread(cmd_rx, event_tx, la, lo);
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("engine thread finished");
+            handle.join().expect("engine thread joined");
+            let events: Vec<EngineEvent> = event_rx.try_iter().collect();
+            assert!(
+                !events.iter().any(|ev| matches!(
+                    ev,
+                    EngineEvent::SearchFailed { request_id: 10, .. }
+                )),
+                "stale bad request must not report a failure"
+            );
+            let done_ids: Vec<u64> = events
+                .iter()
+                .filter_map(|ev| match ev {
+                    EngineEvent::Done { request_id, .. } => Some(*request_id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(done_ids, vec![11], "live search still finishes");
+        }
     }
 }
