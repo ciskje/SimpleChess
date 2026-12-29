@@ -1015,13 +1015,12 @@ window bounds persist in settings (AGENTS.md §Persistence). Layout:
 ├──────────┬───────────────────────────────────┬───────────────┤
 │          │                                   │  Status:       │
 │  eval    │                                   │  Turn: White   │
-│  bar     │      8×8 BOARD                    │  Opening: ...  │
-│ (vert.)  │      (coordinates a–h, 1–8)       │  Material: +1  │
-│          │                                   │                │
-│          │                                   │  Coach:…       │
-│          │                                   │                │
+│  bar     │      8×8 BOARD                    │  (Standings/   │
+│ (vert.)  │      (coordinates a–h, 1–8)       │   Match: mode) │
 │          │                                   │  Thinking:…     │
-│          │                                   │                │
+│          │                                   │  Coach:…       │
+│          │                                   │  Opening: ...  │
+│          │                                   │  Material: +1  │
 │          │                                   │  Moves:        │
 │          │                                   │  1. e4 e5      │
 │          │                                   │  2. Nf3 Nc6    │
@@ -1139,20 +1138,31 @@ soft header panel (never split at runtime), while opening, standings
 (Tournament only), coach and match progress/colors stay wrapped
 paragraphs under their section titles.
 
-- **Status**: turn, check, game over.
-- **Opening**: current name (§7.4), if recognized.
-- **Material**: material difference in pawns in White's favor
-  formatted `+0.0` (`{:+.1}`), rendered as a right-aligned value under
-  the Material section title bar; captured pieces are a single `W/B`
-  slash string (White's captures / Black's captures) as small body
-  text below, hidden when empty.
-- **Coach**: the coach's latest sentence (§7.2).
-- (Removed by owner request, 2026-12-11: the **Best moves** top-3
-  section and the **Hanging pieces** list section. The current best
-  move + PV remain visible in Engine thinking below; hanging pieces
-  remain marked on the board (§6.1) and in the snapshot.)
-- **Played moves**: two-column list (`1. e4 e5`) in SAN, read-only,
-  scrollable with auto-scroll to the last move (latest move bold).
+**Section order**: the scroll body lists the sections in one logical
+order: **Standings** (Tournament only), **Match** (Engine vs engine
+and Tournament), **Engine thinking**, **Coach**, **Opening**,
+**Material**, then **Played moves** with its navigation buttons,
+always last. The reorder is behavior-preserving: no functionality,
+shortcut or mode condition changes. Per mode the visible sections
+are: VsEngine and Analysis — Engine thinking, Coach, Opening,
+Material, Played moves; Engine vs engine — Match, Engine thinking,
+Coach, Opening, Material, Played moves; Tournament — Standings,
+Match, Engine thinking, Coach, Opening, Material, Played moves;
+Two players — Opening, Material, Played moves. The order groups the
+live game/search state (standings, match, thinking) first, then the
+interpretative coach, then the stable position facts (opening,
+material), with the history at the bottom.
+
+**Pinned header**: the controls above the scroll body keep their
+order; *Multi-core*, the *White*/*Black* combos and *Budget* form one
+"engine selection" group delimited by a single `TurquoiseDivider`
+before and one after it, with no new textual title.
+
+- **Status** (pinned header): turn, check, game over.
+- **Standings** (Tournament only): points per engine and finished
+  games' results (§6.4).
+- **Match** (Engine vs engine, Tournament): `Game x/N` progress,
+  colors, *Games* combo (Tournament only) and *Speed* buttons (§6.4).
 - **Engine thinking**: live panel while a search runs (and a summary of
   the last completed one): which engine, current/max depth, node count,
   elapsed seconds, and the best move + score + PV seen so far. Fed by
@@ -1160,6 +1170,19 @@ paragraphs under their section titles.
   the candidates. Spinner shown while pending. Stale thinking state is
   cleared whenever a mode or position change, or disabling automatic
   analysis, leaves no active search for the current position.
+- **Coach**: the coach's latest sentence (§7.2).
+- **Opening**: current name (§7.4), if recognized.
+- **Material**: material difference in pawns in White's favor
+  formatted `+0.0` (`{:+.1}`), rendered as a right-aligned value under
+  the Material section title bar; captured pieces are a single `W/B`
+  slash string (White's captures / Black's captures) as small body
+  text below, hidden when empty.
+- (Removed by owner request, 2026-12-11: the **Best moves** top-3
+  section and the **Hanging pieces** list section. The current best
+  move + PV remain visible in Engine thinking; hanging pieces
+  remain marked on the board (§6.1) and in the snapshot.)
+- **Played moves**: two-column list (`1. e4 e5`) in SAN, read-only,
+  scrollable with auto-scroll to the last move (latest move bold).
 
 ### 6.4 Command bar and settings
 
