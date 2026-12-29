@@ -210,6 +210,27 @@ struct UiState {
     /// names are a pure function of the ids (static registry), so the
     /// ids cover them.
     match_texts_sig: RefCell<String>,
+    /// Last status string published to the UI: `set_status` is skipped
+    /// only when the freshly composed text is identical (the composed
+    /// string is the output itself, so no input enumeration is needed).
+    status_published: RefCell<String>,
+    /// Signature of every input the two board side labels read (mode,
+    /// match counters and engine ids, match-engine settings, player
+    /// color, opponent engine, flipped, lang): the two side-label
+    /// properties are republished only when it changes.
+    labels_sig: RefCell<String>,
+    /// Signature of the published score texts (show flag + both value
+    /// strings): the three score properties are republished only when
+    /// one of them changes.
+    score_sig: RefCell<String>,
+    /// Signature of the four published arrow path strings (board arrow
+    /// line/head, thinking arrow line/head): all four are republished
+    /// only when one of them changes.
+    arrows_sig: RefCell<String>,
+    /// Signature of the speed sub-block inputs (match delay, lang,
+    /// paused flag): the three speed labels and the pause tooltip are
+    /// republished only when it changes.
+    speed_sig: RefCell<String>,
     /// Last standings text published to the UI: the set_ is skipped when
     /// the freshly composed text is identical (no separate record hash).
     standings_published: RefCell<String>,
@@ -506,6 +527,11 @@ impl UiState {
             material_sig: RefCell::new(String::new()),
             history_text_sig: RefCell::new(String::new()),
             match_texts_sig: RefCell::new(String::new()),
+            status_published: RefCell::new(String::new()),
+            labels_sig: RefCell::new(String::new()),
+            score_sig: RefCell::new(String::new()),
+            arrows_sig: RefCell::new(String::new()),
+            speed_sig: RefCell::new(String::new()),
             standings_published: RefCell::new(String::new()),
             coach_published: RefCell::new(None),
             thinking_sig: RefCell::new(String::new()),
@@ -3753,15 +3779,30 @@ fn refresh_status_and_labels(ui: &AppWindow, state: &UiState) {
     } else {
         state.status_text()
     };
-    ui.set_status(status.into());
+    {
+        let mut published = state.status_published.borrow_mut();
+        if *published != status {
+            *published = status.clone();
+            drop(published);
+            ui.set_status(status.into());
+        }
+    }
 
     let labels = state.board_side_labels();
-    ui.set_top_label(
-        format!("{}: {}", state.color_name(labels[0].0), labels[0].1).into(),
-    );
-    ui.set_bottom_label(
-        format!("{}: {}", state.color_name(labels[1].0), labels[1].1).into(),
-    );
+    {
+        let sig = labels_signature_of(state);
+        let mut cached = state.labels_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            drop(cached);
+            ui.set_top_label(
+                format!("{}: {}", state.color_name(labels[0].0), labels[0].1).into(),
+            );
+            ui.set_bottom_label(
+                format!("{}: {}", state.color_name(labels[1].0), labels[1].1).into(),
+            );
+        }
+    }
     ui.set_top_turn(state.turn_highlight(labels[0].0));
     ui.set_bottom_turn(state.turn_highlight(labels[1].0));
     ui.set_top_spinner(state.cpu_thinking(labels[0].0));
@@ -3945,6 +3986,56 @@ fn match_texts_signature_of(state: &UiState) -> String {
     )
 }
 
+/// Signature of every input the two board side labels read: the mode
+/// (selects the label branch), the match counters and engine ids (their
+/// display names are a pure function of the id via the static registry),
+/// the match-engine settings (used while the match counters are zero),
+/// the player color, the opponent engine, the board orientation and the
+/// resolved language (`tr`/`color_name` depend on it only).
+fn labels_signature_of(state: &UiState) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}",
+        mode_index(state.mode),
+        state.match_total,
+        state.match_white_id,
+        state.match_black_id,
+        state.settings.match_white,
+        state.settings.match_black,
+        state.player_color,
+        state.settings.opponent_engine,
+        state.settings.flipped,
+        state.lang,
+    )
+}
+
+/// Signature of the speed sub-block inputs: the match delay (selects
+/// which speed label carries the check mark), the resolved language
+/// (label texts and the pause/resume tooltip) and the paused flag
+/// (tooltip text).
+fn speed_signature_of(state: &UiState) -> String {
+    format!("{}|{}|{}", state.match_delay_ms, state.lang, state.match_paused)
+}
+
+/// Signature of the four published arrow path strings, composed from
+/// their real inputs (the board-arrow move, the thinking-arrow move and
+/// the board orientation) through the very `arrow_commands` that produce
+/// the published paths: identical inputs yield identical paths, so the
+/// four `set_` calls are skipped only when nothing below changed.
+/// `arrow_commands` never emits `|`, so the composition is unambiguous.
+fn arrows_signature_of(
+    arrow: Option<(AppSquare, AppSquare)>,
+    think: Option<(AppSquare, AppSquare)>,
+    flipped: bool,
+) -> String {
+    let path = |m: Option<(AppSquare, AppSquare)>| match m {
+        Some((from, to)) => arrow_commands(from, to, flipped),
+        None => (String::new(), String::new()),
+    };
+    let (arrow_line, arrow_head) = path(arrow);
+    let (think_line, think_head) = path(think);
+    format!("{}|{}|{}|{}", arrow_line, arrow_head, think_line, think_head)
+}
+
 fn refresh_charts(ui: &AppWindow, state: &UiState) {
     // Signature guard: every property below is rebuilt only when one of
     // its inputs changed; an unchanged signature skips the whole body
@@ -4122,27 +4213,48 @@ fn refresh_score_and_arrows(ui: &AppWindow, state: &UiState) {
             }
         })
         .map(|(score, depth)| (score.format(), depth.to_string()));
-    ui.set_show_score(score_parts.is_some());
+    let show_score = score_parts.is_some();
     let (score_value, depth_value) = score_parts
         .unwrap_or_else(|| (String::new(), String::new()));
-    ui.set_score_value(score_value.into());
-    ui.set_depth_value(depth_value.into());
+    {
+        // Score guard: compare the published texts themselves (the
+        // output), so no input enumeration can ever be incomplete.
+        let sig = format!("{}|{}|{}", show_score, score_value, depth_value);
+        let mut cached = state.score_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            drop(cached);
+            ui.set_show_score(show_score);
+            ui.set_score_value(score_value.into());
+            ui.set_depth_value(depth_value.into());
+        }
+    }
     // Board arrows (64px cells on the 512 viewbox, square-center
     // anchored, 0.36 x 0.28 cell sharp head): solid green for the
     // Hint or last match move; dashed yellow (drawn under it in the
     // .slint) for the thinking engine's first move.
-    let (arrow_line, arrow_head) = match state.arrow_move() {
-        Some((from, to)) => arrow_commands(from, to, state.settings.flipped),
-        None => (String::new(), String::new()),
-    };
-    ui.set_board_arrow(arrow_line.into());
-    ui.set_board_arrow_head(arrow_head.into());
-    let (think_line, think_head) = match state.thinking_arrow_move() {
-        Some((from, to)) => arrow_commands(from, to, state.settings.flipped),
-        None => (String::new(), String::new()),
-    };
-    ui.set_thinking_arrow(think_line.into());
-    ui.set_thinking_arrow_head(think_head.into());
+    let arrow = state.arrow_move();
+    let think = state.thinking_arrow_move();
+    {
+        let sig = arrows_signature_of(arrow, think, state.settings.flipped);
+        let mut cached = state.arrows_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            drop(cached);
+            let (arrow_line, arrow_head) = match arrow {
+                Some((from, to)) => arrow_commands(from, to, state.settings.flipped),
+                None => (String::new(), String::new()),
+            };
+            ui.set_board_arrow(arrow_line.into());
+            ui.set_board_arrow_head(arrow_head.into());
+            let (think_line, think_head) = match think {
+                Some((from, to)) => arrow_commands(from, to, state.settings.flipped),
+                None => (String::new(), String::new()),
+            };
+            ui.set_thinking_arrow(think_line.into());
+            ui.set_thinking_arrow_head(think_head.into());
+        }
+    }
 }
 
 fn refresh_panel_texts(ui: &AppWindow, state: &UiState) {
@@ -4380,22 +4492,33 @@ fn refresh_match_controls(ui: &AppWindow, state: &UiState) {
             label
         }
     };
-    ui.set_speed_instant_label(
-        mark(state.match_delay_ms == 0, state.tr("app.speed_instant", &[])).into(),
-    );
-    ui.set_speed_watch_label(
-        mark(state.match_delay_ms == 500, state.tr("app.speed_watch", &[])).into(),
-    );
-    ui.set_speed_calm_label(
-        mark(state.match_delay_ms == 1500, state.tr("app.speed_calm", &[])).into(),
-    );
+    {
+        // Speed guard: the three speed labels and the pause/resume
+        // tooltip depend only on the match delay, the resolved language
+        // and the paused flag; republish only when one of them changes.
+        let sig = speed_signature_of(state);
+        let mut cached = state.speed_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            drop(cached);
+            ui.set_speed_instant_label(
+                mark(state.match_delay_ms == 0, state.tr("app.speed_instant", &[])).into(),
+            );
+            ui.set_speed_watch_label(
+                mark(state.match_delay_ms == 500, state.tr("app.speed_watch", &[])).into(),
+            );
+            ui.set_speed_calm_label(
+                mark(state.match_delay_ms == 1500, state.tr("app.speed_calm", &[])).into(),
+            );
+            ui.set_tip_pause(
+                state
+                    .tr(if state.match_paused { "tip.resume" } else { "tip.pause" }, &[])
+                    .into(),
+            );
+        }
+    }
     ui.set_play_enabled(state.play_enabled());
     ui.set_pause_enabled(state.pause_enabled());
-    ui.set_tip_pause(
-        state
-            .tr(if state.match_paused { "tip.resume" } else { "tip.pause" }, &[])
-            .into(),
-    );
     let cur_ply = state.view_ply.unwrap_or(state.history.len());
     ui.set_back_enabled(cur_ply > 0);
     ui.set_forward_enabled(state.view_ply.is_some());
@@ -5700,6 +5823,119 @@ mod tests {
         assert_ne!(match_texts_signature_of(&st), base, "lang");
         st.lang = "en".into();
         assert_eq!(match_texts_signature_of(&st), base, "all inputs restored");
+    }
+
+    #[test]
+    fn labels_sig_tracks_label_inputs() {
+        let mut st = UiState::new();
+        // Pin every input `labels_signature_of` reads to a known value so
+        // the base is well-defined and each single-field change is isolated.
+        st.lang = "en".into();
+        st.mode = Mode::VsEngine;
+        st.match_total = 0;
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "glimmersc".into();
+        st.match_white_id = crate::app::static_engine_id(&st.settings.match_white);
+        st.match_black_id = crate::app::static_engine_id(&st.settings.match_black);
+        st.player_color = PieceColor::White;
+        st.settings.opponent_engine = "qwen4sc".into();
+        st.settings.flipped = false;
+        let base = labels_signature_of(&st);
+        assert_eq!(labels_signature_of(&st), base, "stable while inputs unchanged");
+        st.mode = Mode::EngineMatch;
+        assert_ne!(labels_signature_of(&st), base, "mode");
+        st.mode = Mode::VsEngine;
+        st.match_total = 2;
+        assert_ne!(labels_signature_of(&st), base, "match_total");
+        st.match_total = 0;
+        st.match_white_id = "qwen4";
+        assert_ne!(labels_signature_of(&st), base, "white match id");
+        st.match_white_id = crate::app::static_engine_id(&st.settings.match_white);
+        st.match_black_id = "glimmer";
+        assert_ne!(labels_signature_of(&st), base, "black match id");
+        st.match_black_id = crate::app::static_engine_id(&st.settings.match_black);
+        st.settings.match_white = "glimmer".into();
+        assert_ne!(labels_signature_of(&st), base, "match_white setting");
+        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_black = "qwen4".into();
+        assert_ne!(labels_signature_of(&st), base, "match_black setting");
+        st.settings.match_black = "glimmersc".into();
+        st.player_color = PieceColor::Black;
+        assert_ne!(labels_signature_of(&st), base, "player color");
+        st.player_color = PieceColor::White;
+        st.settings.opponent_engine = "glimmer".into();
+        assert_ne!(labels_signature_of(&st), base, "opponent engine");
+        st.settings.opponent_engine = "qwen4sc".into();
+        st.settings.flipped = true;
+        assert_ne!(labels_signature_of(&st), base, "flipped");
+        st.settings.flipped = false;
+        st.lang = "it".into();
+        assert_ne!(labels_signature_of(&st), base, "lang");
+        st.lang = "en".into();
+        assert_eq!(labels_signature_of(&st), base, "all inputs restored");
+    }
+
+    #[test]
+    fn speed_sig_tracks_speed_inputs() {
+        let mut st = UiState::new();
+        st.lang = "en".into();
+        st.match_delay_ms = 0;
+        st.match_paused = false;
+        let base = speed_signature_of(&st);
+        assert_eq!(speed_signature_of(&st), base, "stable while inputs unchanged");
+        st.match_delay_ms = 500;
+        assert_ne!(speed_signature_of(&st), base, "delay 500");
+        st.match_delay_ms = 1500;
+        assert_ne!(speed_signature_of(&st), base, "delay 1500");
+        st.match_delay_ms = 0;
+        st.match_paused = true;
+        assert_ne!(speed_signature_of(&st), base, "paused");
+        st.match_paused = false;
+        st.lang = "it".into();
+        assert_ne!(speed_signature_of(&st), base, "lang");
+        st.lang = "en".into();
+        assert_eq!(speed_signature_of(&st), base, "all inputs restored");
+    }
+
+    #[test]
+    fn arrows_sig_tracks_arrow_inputs() {
+        let sq = |s: &str| AppSquare::from_uci(s).expect("valid square");
+        let none: Option<(AppSquare, AppSquare)> = None;
+        let base = arrows_signature_of(none, none, false);
+        assert_eq!(
+            arrows_signature_of(none, none, false),
+            base,
+            "stable while inputs unchanged"
+        );
+        let e2e4: Option<(AppSquare, AppSquare)> = Some((sq("e2"), sq("e4")));
+        assert_ne!(arrows_signature_of(e2e4, none, false), base, "board arrow appears");
+        assert_ne!(arrows_signature_of(none, e2e4, false), base, "thinking arrow appears");
+        let d2d4: Option<(AppSquare, AppSquare)> = Some((sq("d2"), sq("d4")));
+        assert_ne!(
+            arrows_signature_of(e2e4, d2d4, false),
+            arrows_signature_of(e2e4, none, false),
+            "thinking arrow added"
+        );
+        assert_ne!(
+            arrows_signature_of(e2e4, d2d4, false),
+            arrows_signature_of(none, d2d4, false),
+            "board arrow added"
+        );
+        assert_ne!(
+            arrows_signature_of(e2e4, d2d4, true),
+            arrows_signature_of(e2e4, d2d4, false),
+            "flipped orientation changes the published paths"
+        );
+        assert_ne!(
+            arrows_signature_of(Some((sq("e2"), sq("e3"))), none, false),
+            arrows_signature_of(e2e4, none, false),
+            "moving an endpoint changes the sig"
+        );
+        assert_eq!(
+            arrows_signature_of(e2e4, d2d4, false),
+            arrows_signature_of(e2e4, d2d4, false),
+            "same inputs stay stable"
+        );
     }
 
     #[test]
