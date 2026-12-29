@@ -12,16 +12,36 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
-- [ ] `ui`: uniform control heights (buttons/dropdowns/chips same row) —
+- [ ] `ui`: native menu ESC-close leaves the UI thread unresponsive until
+      the next real OS input — evidence: debug-port ping times out after
+      ESC (10 s), single click wakes instantly; reproduced on pre-revision
+      HEAD 3159bc2 (2026-12-29)
+- [x] `ui`: uniform control heights (buttons/dropdowns/chips same row) —
       owner report 2026-12-29: buttons and dropdowns visibly different
-      heights
-- [ ] `audit`: aggressive UI cleanup — orphan l10n keys, dead parameter,
+      heights: one 32px standard control height everywhere — chips
+      26→32, explicit heights on panel rows and dialogs, in-row
+      measurement ±0px — done in 0.14.0.0 (in development): Verified:
+      release `cargo test` 341 passed, 0 failed, 0 warnings;
+      `--selfcheck` PASS; `tools/check_release.py` ALL CHECKS OK; GUI
+      per-mode/menu/thinking screenshots (2026-12-29)
+- [x] `audit`: aggressive UI cleanup — orphan l10n keys, dead parameter,
       stale egui comments, untracked profile file — evidence: scout grep
-      2026-12-29
-- [ ] `ui`: split slint_ui.rs (tests/refresh/wiring), signature-guard
+      2026-12-29: orphan l10n keys removed, dead parameter removed,
+      stale egui comments removed, profile file gitignored — done in
+      0.14.0.0 (in development): Verified: release `cargo test` 341
+      passed, 0 failed, 0 warnings; `--selfcheck` PASS;
+      `tools/check_release.py` ALL CHECKS OK; GUI per-mode/menu/thinking
+      screenshots (2026-12-29)
+- [x] `ui`: split slint_ui.rs (tests/refresh/wiring), signature-guard
       refresh texts/charts, EngineInfo cache in slint_ui.rs, right-panel
       logical reorder per PLAN.md section 6.3 — evidence: none
-      (behavior-preserving refactor)
+      (behavior-preserving refactor): modules `slint_ui/mod.rs` +
+      `refresh.rs` + `wiring.rs` + `tests.rs`, signature guards on the
+      refresh paths, EngineInfo cache, right-panel reorder per PLAN §6.3,
+      thinking-text cache — done in 0.14.0.0 (in development): Verified:
+      release `cargo test` 341 passed, 0 failed, 0 warnings;
+      `--selfcheck` PASS; `tools/check_release.py` ALL CHECKS OK; GUI
+      per-mode/menu/thinking screenshots (2026-12-29)
 - [x] `engines`: ENGINE_SPEC clarifications from the mistral5nanopyroclast
       integration audit — owner question 2026-12-28 (whose fault was the
       ply-as-moves mate score?): §2.2/§3.2 define `Mate(n)` in moves but

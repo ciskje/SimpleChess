@@ -7,6 +7,27 @@ Release notes on GitHub mirror these sections in English.
 
 ## Unreleased — v0.14.0.0 in development
 
+- **UI revision: slint_ui split, signature-guarded refresh, audit
+  cleanup, right-panel reorder and uniform control heights** (owner
+  review 2026-12-29): behavior-preserving refactor — `src/slint_ui.rs`
+  is split into `slint_ui/mod.rs` + `refresh.rs` + `wiring.rs` +
+  `tests.rs` (callback wiring extracted into `wire_*_callbacks`, poll
+  moved into `wiring.rs`); refresh is grouped and signature-guarded
+  (charts, panel texts, header status/labels/score/arrows/speed), so
+  unchanged frames skip the Slint property writes; `EngineInfo`
+  lookups are cached and the Engine thinking text rebuilds only when
+  due; audit cleanup drops the orphan l10n keys, a dead parameter and
+  the stale egui comments, and gitignores the untracked profiling
+  artifact (`onnxruntime_profile__*.json`); the right-panel sections
+  follow the PLAN §6.3 order (Standings → Match → Engine thinking →
+  Coach → Opening → Material → Played moves) with one 32px standard
+  control height on every row (chips 26→32, explicit heights on panel
+  rows and dialogs, in-row measurement ±0px); post-review fixes:
+  structural thinking sentinel, `engine_name_of` served from the
+  cache, explicit dialog heights. Verified: release `cargo test` 341
+  passed, 0 failed, 0 warnings (forced rebuild); `--selfcheck` PASS;
+  gate ALL CHECKS OK (`version=0.14.0.334`); GUI per-mode/menu/thinking
+  screenshots (2026-12-29).
 - **Mistral 5 Nano Pyroclast integrated** (owner request 2026-12-28):
   the delivered pair (`mistral5nanopyroclast` multi-core +
   `mistral5nanopyroclastsc` single-core twin, both engine v0.3.0;
