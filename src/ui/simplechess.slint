@@ -1248,7 +1248,6 @@ export component AppWindow inherits Window {
                         root.multicore-changed(!root.multicore);
                     }
                 }
-                if root.mode != 3: TurquoiseDivider {}
                 if (root.mode == 1 || root.mode == 4) && root.board-flipped: HorizontalLayout {
                     spacing: 8px;
                     LabelChip {
@@ -1365,93 +1364,6 @@ export component AppWindow inherits Window {
                                 font-size: 14px;
                             }
                         }
-                        if root.opening-text != "": VerticalLayout {
-                            spacing: 6px;
-                            SectionTitle {
-                                title: root.opening-label;
-                            }
-                            Text {
-                                text: root.opening-text;
-                                color: Palette.foreground;
-                                wrap: word-wrap;
-                                font-size: 14px;
-                            }
-                        }
-                        VerticalLayout {
-                            spacing: 6px;
-                            SectionTitle {
-                                title: root.material-label;
-                            }
-                            Text {
-                                text: root.material-value;
-                                color: Palette.foreground;
-                                font-size: 14px;
-                                font-weight: 600;
-                                horizontal-alignment: right;
-                                horizontal-stretch: 1;
-                                wrap: word-wrap;
-                            }
-                            if root.material-captures != "": Text {
-                                text: root.material-captures;
-                                color: Palette.foreground;
-                                wrap: word-wrap;
-                                font-size: 13px;
-                            }
-                        }
-                        if root.show-coach: VerticalLayout {
-                            spacing: 6px;
-                            SectionTitle {
-                                title: root.coach-heading-label;
-                            }
-                            Text {
-                                text: root.coach-text;
-                                color: Palette.foreground;
-                                wrap: word-wrap;
-                                font-size: 14px;
-                            }
-                        }
-                        if root.show-thinking: VerticalLayout {
-                            spacing: 6px;
-                            SectionTitle {
-                                title: root.thinking-label;
-                            }
-                            InfoRow {
-                                horizontal-stretch: 1;
-                                chip-width: root.label-chip-width;
-                                label: root.engine-label;
-                                value: root.thinking-engine;
-                            }
-                            InfoRow {
-                                horizontal-stretch: 1;
-                                chip-width: root.label-chip-width;
-                                label: root.depth-label;
-                                value: root.thinking-depth;
-                            }
-                            InfoRow {
-                                horizontal-stretch: 1;
-                                chip-width: root.label-chip-width;
-                                label: root.nodes-label;
-                                value: root.thinking-nodes;
-                            }
-                            InfoRow {
-                                horizontal-stretch: 1;
-                                chip-width: root.label-chip-width;
-                                label: root.elapsed-label;
-                                value: root.thinking-elapsed;
-                            }
-                            if root.thinking-best != "": InfoRow {
-                                horizontal-stretch: 1;
-                                chip-width: root.label-chip-width;
-                                label: root.best-label;
-                                value: root.thinking-best;
-                            }
-                            if root.thinking-pv != "": InfoRow {
-                                horizontal-stretch: 1;
-                                chip-width: root.label-chip-width;
-                                label: root.pv-label;
-                                value: root.thinking-pv;
-                            }
-                        }
                         if root.mode == 1 || root.mode == 4: VerticalLayout {
                             spacing: 6px;
                             SectionTitle {
@@ -1506,6 +1418,93 @@ export component AppWindow inherits Window {
                                         root.speed-changed(2);
                                     }
                                 }
+                            }
+                        }
+                        if root.show-thinking: VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.thinking-label;
+                            }
+                            InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.engine-label;
+                                value: root.thinking-engine;
+                            }
+                            InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.depth-label;
+                                value: root.thinking-depth;
+                            }
+                            InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.nodes-label;
+                                value: root.thinking-nodes;
+                            }
+                            InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.elapsed-label;
+                                value: root.thinking-elapsed;
+                            }
+                            if root.thinking-best != "": InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.best-label;
+                                value: root.thinking-best;
+                            }
+                            if root.thinking-pv != "": InfoRow {
+                                horizontal-stretch: 1;
+                                chip-width: root.label-chip-width;
+                                label: root.pv-label;
+                                value: root.thinking-pv;
+                            }
+                        }
+                        if root.show-coach: VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.coach-heading-label;
+                            }
+                            Text {
+                                text: root.coach-text;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-size: 14px;
+                            }
+                        }
+                        if root.opening-text != "": VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.opening-label;
+                            }
+                            Text {
+                                text: root.opening-text;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-size: 14px;
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            SectionTitle {
+                                title: root.material-label;
+                            }
+                            Text {
+                                text: root.material-value;
+                                color: Palette.foreground;
+                                font-size: 14px;
+                                font-weight: 600;
+                                horizontal-alignment: right;
+                                horizontal-stretch: 1;
+                                wrap: word-wrap;
+                            }
+                            if root.material-captures != "": Text {
+                                text: root.material-captures;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                                font-size: 13px;
                             }
                         }
                         VerticalLayout {
