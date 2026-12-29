@@ -114,6 +114,41 @@ struct PendingCoach {
     gives_check: bool,
 }
 
+/// Cheap identity of the thinking-panel best/PV texts (step 12.1):
+/// every input of the two SAN strings. Equal key ⇒ equal inputs ⇒
+/// equal strings, so the text cache can never publish stale text and
+/// needs no explicit invalidation.
+#[derive(Clone, PartialEq)]
+struct ThinkingTextKey {
+    move_uci: String,
+    score: Score,
+    pv: Vec<String>,
+    /// Board the SAN are converted from: the board can change while
+    /// the candidates stay identical (FEN load, view navigation).
+    board_fen: String,
+}
+
+/// Cached thinking-panel best/PV texts, rebuilt only when the
+/// [`ThinkingTextKey`] changes (step 12.1: the 10 ms poll must not
+/// re-run `legal_moves`/`san_of`/`pv_san_line` on every tick).
+struct ThinkingTextCache {
+    key: Option<ThinkingTextKey>,
+    best: String,
+    pv: String,
+}
+
+/// Last published thinking-panel inputs (step 12.1): the finished-
+/// search check compares these cheap fields plus the best/PV key
+/// instead of rebuilding the full text on every poll.
+#[derive(Default)]
+struct ThinkingPublished {
+    engine: String,
+    depth: String,
+    nodes: String,
+    elapsed: String,
+    best_key: Option<ThinkingTextKey>,
+}
+
 struct UiState {
     settings: Settings,
     lang: String,
@@ -239,7 +274,12 @@ struct UiState {
     /// Last coach message published to the UI (`None` == hidden): both
     /// coach properties are republished only when the message changes.
     coach_published: RefCell<Option<String>>,
-    thinking_sig: RefCell<String>,
+    /// Last published thinking-panel texts (step 12.1): the finished
+    /// check compares these + the best/PV key, never the full text.
+    thinking_pub: RefCell<ThinkingPublished>,
+    /// Cached thinking-panel best/PV texts (step 12.1), rebuilt only
+    /// when their cheap key changes.
+    thinking_texts: RefCell<ThinkingTextCache>,
     thinking_at: RefCell<Option<Instant>>,
     thinking_depth: RefCell<u32>,
     promo_sig: RefCell<String>,
@@ -536,7 +576,12 @@ impl UiState {
             speed_sig: RefCell::new(String::new()),
             standings_published: RefCell::new(String::new()),
             coach_published: RefCell::new(None),
-            thinking_sig: RefCell::new(String::new()),
+            thinking_pub: RefCell::new(ThinkingPublished::default()),
+            thinking_texts: RefCell::new(ThinkingTextCache {
+                key: None,
+                best: String::new(),
+                pv: String::new(),
+            }),
             thinking_at: RefCell::new(None),
             thinking_depth: RefCell::new(0),
             promo_sig: RefCell::new(String::new()),

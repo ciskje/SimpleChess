@@ -35,12 +35,14 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
     // signature covers every input of `squares`, and the square model
     // is rebuilt only when it changes: rebuilding on every 10 ms poll
     // would recreate the square elements under the mouse and cancel
-    // TouchArea clicks.
-    let sig_board = state.display_board();
+    // TouchArea clicks. One `display_board()` read serves both the
+    // signature and the rebuild (step 12.2): it is a pure read and
+    // nothing between the two sites mutates the board.
+    let disp_board = state.display_board();
     let sig = format!(
         "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        sig_board.to_fen(),
-        sig_board
+        disp_board.to_fen(),
+        disp_board
             .raw_ep_square()
             .map(|s| s.to_uci())
             .unwrap_or_default(),
@@ -70,7 +72,6 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
         let mut cached = state.squares_sig.borrow_mut();
         if *cached != sig {
             *cached = sig;
-            let disp_board = state.display_board();
             // Destination colors are computed once per rebuild from
             // the shown position (never per square in square_bg).
             let dest_tints: HashMap<AppSquare, analysis::DestTint> =
@@ -681,8 +682,12 @@ fn refresh_panel_texts(ui: &AppWindow, state: &UiState) {
     let mut t_depth = String::new();
     let mut t_nodes = String::new();
     let mut t_elapsed = String::new();
-    let mut t_best = String::new();
-    let mut t_pv = String::new();
+    // The best/PV SAN conversion (legal_moves + san_of + pv_san_line)
+    // is the expensive part of this block — pv_san_line clones the
+    // board per PV ply — so it runs only when the cheap key below
+    // changes (step 12.1). The key carries every input of the two
+    // strings, so a stale cache can never publish wrong text.
+    let mut best_key: Option<ThinkingTextKey> = None;
     if let Some(eid) = state.thinking_engine {
         t_engine = engine_name_of(eid);
         t_depth = if state.search_depth == 0 && state.thinking_max_depth > 0 {
@@ -701,15 +706,33 @@ fn refresh_panel_texts(ui: &AppWindow, state: &UiState) {
         t_nodes = crate::app::format_nodes(state.thinking_nodes);
         t_elapsed = format!("{:.1}s", elapsed);
         if let Some(best) = state.thinking_best() {
-            let san = state
-                .board
-                .legal_moves()
-                .into_iter()
-                .find(|m| m.uci == best.move_uci)
-                .map(|m| state.board.san_of(&m))
-                .unwrap_or_else(|| best.move_uci.clone());
-            t_best = format!("{} {}", san, best.score.format());
-            t_pv = pv_san_line(&state.board, &best.pv);
+            best_key = Some(ThinkingTextKey {
+                move_uci: best.move_uci.clone(),
+                score: best.score,
+                pv: best.pv.clone(),
+                board_fen: state.board.to_fen(),
+            });
+        }
+        let mut cache = state.thinking_texts.borrow_mut();
+        if best_key != cache.key {
+            match state.thinking_best() {
+                Some(best) => {
+                    let san = state
+                        .board
+                        .legal_moves()
+                        .into_iter()
+                        .find(|m| m.uci == best.move_uci)
+                        .map(|m| state.board.san_of(&m))
+                        .unwrap_or_else(|| best.move_uci.clone());
+                    cache.best = format!("{} {}", san, best.score.format());
+                    cache.pv = pv_san_line(&state.board, &best.pv);
+                }
+                None => {
+                    cache.best = String::new();
+                    cache.pv = String::new();
+                }
+            }
+            cache.key = best_key.clone();
         }
     }
     ui.set_show_thinking(state.thinking_engine.is_some());
@@ -717,33 +740,46 @@ fn refresh_panel_texts(ui: &AppWindow, state: &UiState) {
     // at most every 400ms, but immediately on a depth change or
     // when the search ends, so the PV line stays readable
     // instead of being rewritten on every 50ms poll.
-    let thinking = if state.thinking_engine.is_some() {
-        format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
-            t_engine, t_depth, t_nodes, t_elapsed, t_best, t_pv
-        )
-    } else {
-        String::new()
-    };
-    let mut sig = state.thinking_sig.borrow_mut();
+    // The finished-search check (step 12.1) compares the published
+    // cheap fields plus the best/PV key — it never rebuilds the full
+    // text: equal key ⇒ equal best/PV strings, and the cheap fields
+    // cover engine/depth/nodes/elapsed.
+    let mut pub_ = state.thinking_pub.borrow_mut();
     let mut at = state.thinking_at.borrow_mut();
     let mut last_depth = state.thinking_depth.borrow_mut();
     let due = state.thinking_engine.is_none()
-        || sig.is_empty()
+        || pub_.engine.is_empty()
         || *last_depth != state.search_depth
-        || (state.thinking_started.is_none() && *sig != thinking)
+        || (state.thinking_started.is_none()
+            && (pub_.engine != t_engine
+                || pub_.depth != t_depth
+                || pub_.nodes != t_nodes
+                || pub_.elapsed != t_elapsed
+                || pub_.best_key != best_key))
         || at.map_or(true, |t| {
             t.elapsed() >= std::time::Duration::from_millis(400)
         });
     let publish = if due {
-        *sig = thinking;
         *at = Some(Instant::now());
         *last_depth = state.search_depth;
-        Some((t_engine, t_depth, t_nodes, t_elapsed, t_best, t_pv))
+        *pub_ = ThinkingPublished {
+            engine: t_engine.clone(),
+            depth: t_depth.clone(),
+            nodes: t_nodes.clone(),
+            elapsed: t_elapsed.clone(),
+            best_key: best_key.clone(),
+        };
+        let (best, pv) = if state.thinking_engine.is_some() {
+            let cache = state.thinking_texts.borrow();
+            (cache.best.clone(), cache.pv.clone())
+        } else {
+            (String::new(), String::new())
+        };
+        Some((t_engine, t_depth, t_nodes, t_elapsed, best, pv))
     } else {
         None
     };
-    drop(sig);
+    drop(pub_);
     drop(at);
     drop(last_depth);
     if let Some((engine, depth, nodes, elapsed, best, pv)) = publish {
