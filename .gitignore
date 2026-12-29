@@ -12,3 +12,6 @@ dist/
 .DS_Store
 ._*
 settings.json
+
+# Untracked profiling artifacts
+/onnxruntime_profile__*.json

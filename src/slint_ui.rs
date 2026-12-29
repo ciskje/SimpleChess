@@ -21,7 +21,8 @@ use crate::app::{
 };
 use crate::board::{Board as AppBoard, Color as PieceColor, Move, PieceKind, Square as AppSquare};
 use crate::engine::{
-    Candidate, EngineCmd, EngineEvent, EngineId, Score, SearchPurpose, SearchRequest,
+    Candidate, EngineCmd, EngineEvent, EngineId, EngineInfo, Score, SearchPurpose,
+    SearchRequest,
 };
 use crate::engines;
 use crate::l10n;
@@ -73,8 +74,8 @@ struct PendingSearch {
     progress: Arc<Mutex<ProgressSnap>>,
 }
 
-/// What the error dialog's primary button does (mirrors egui's
-/// `ErrorAction`): reason + solution hint with a primary fix action.
+/// What the error dialog's primary button does: reason + solution
+/// hint with a primary fix action.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SlintErrorAction {
     ResetPosition,
@@ -83,12 +84,8 @@ enum SlintErrorAction {
 }
 
 /// Primary-button label for an error action (`None` = no primary
-/// button, the egui `Dismiss` case).
-fn error_action_label(
-    lang: &str,
-    action: &SlintErrorAction,
-    _match_white: &str,
-) -> Option<String> {
+/// button, the dismiss case).
+fn error_action_label(lang: &str, action: &SlintErrorAction) -> Option<String> {
     match action {
         SlintErrorAction::ResetPosition => Some(l10n::tr(lang, "app.new_game", &[])),
         SlintErrorAction::FocusFen => Some(l10n::tr(lang, "dialog.focus_fen", &[])),
@@ -1772,7 +1769,7 @@ impl UiState {
     }
 
     /// Open the (single) error dialog with reason + solution hint —
-    /// mirrors egui's `show_error` (AGENTS.md §Error dialogs). Every
+    /// Single error-dialog path (AGENTS.md §Error dialogs). Every
     /// user-facing error goes through here, never status-bar only.
     fn show_error(
         &mut self,
@@ -1783,8 +1780,7 @@ impl UiState {
     ) {
         log::add(&format!("error dialog: {title}: {message}"));
         let show_log_button = matches!(action, SlintErrorAction::ResetPosition);
-        let action_label =
-            error_action_label(&self.lang, &action, &self.settings.match_white.clone());
+        let action_label = error_action_label(&self.lang, &action);
         self.error_dialog = Some(action);
         if let Some(win) = self.error_win.upgrade() {
             win.set_err_title(title.into());
@@ -2112,7 +2108,7 @@ impl UiState {
         Ok(path)
     }
 
-    /// Save button flow (egui parity): an existing file first asks
+    /// Save button flow: an existing file first asks
     /// for overwrite confirmation inside the same dialog.
     fn save_game_flow(&mut self) {
         let sanitized = sanitize_game_name(&self.game_name.clone());
@@ -2279,7 +2275,7 @@ impl UiState {
         }
     }
 
-    /// Arrow to draw on the board (egui parity): the Hint move
+    /// Arrow to draw on the board: the Hint move
     /// when present; during engine-vs-engine matches the last
     /// played move. Gated by the Visual hints toggle.
     fn arrow_move(&self) -> Option<(AppSquare, AppSquare)> {
@@ -2921,7 +2917,7 @@ impl UiState {
     }
 
     /// Translate one engine-thread event into the existing Slint
-    /// handlers (same threading model as egui).
+    /// Translate one engine-thread event into the Slint handlers.
     fn on_engine_event(&mut self, ev: EngineEvent) {
         match ev {
             EngineEvent::Info { request_id, depth, nodes, candidates, .. } => {
@@ -3097,7 +3093,8 @@ impl UiState {
 
     /// Engine produced unusable output (the engine thread already
     /// validated the full ranking, so Slint only reports it here —
-    /// same dialog/forfeit logic as egui's EngineFault handler).
+    /// same dialog/forfeit logic as the AGENTS.md §Error dialogs
+    /// contract).
     /// A fault whose request id is not the current pending search for
     /// its purpose is stale and ignored.
     fn on_engine_fault(
@@ -3389,8 +3386,8 @@ fn score_commands(
         return String::new();
     }
     // Plot area leaves room for the y-axis labels (left) and the
-    // legend (top), mirroring egui's draw_score_chart margins.
-    // Y scales to the current max points (egui), X to total games.
+    // legend (top). Y scales to the current max points, X to total
+    // games.
     let left = 30.0f32;
     let right = width - 6.0;
     let top = 34.0f32;
@@ -3415,7 +3412,7 @@ fn board_material_cp(board: &AppBoard) -> i32 {
 
 /// SVG path for the per-ply eval trace (White perspective, clamped
 /// to ±1500 cp by the caller), zero line at vertical centre.
-/// Eval-chart axis scale (egui parity): combined evaluation +
+/// Eval-chart axis scale: combined evaluation +
 /// material max rounded up to the next 100, at least 100, capped
 /// at 1500. Shared by both line geometries and the +/0/- labels
 /// so they always agree.
@@ -3770,8 +3767,8 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         set_menu_models(ui, state);
     }
     ui.set_can_hint(state.can_hint());
-    // Match charts (pinned block above the panel scroll area,
-    // egui parity): score series + per-ply eval trace.
+    // Match charts (pinned block above the panel scroll area):
+    // score series + per-ply eval trace.
     // Charts: score-by-game in match mode; the eval trace shows in
     // every mode (match trace in EngineMatch, per-ply analysis
     // values in human modes).
@@ -3905,7 +3902,7 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             .unwrap_or(0) as i32,
     );
 
-    // Side-panel sections (egui disposition): pinned score above,
+    // Side-panel sections: pinned score above,
     // scrollable opening/material/coach/thinking/history/match/
     // FEN/engines sections below.
     let score_parts = state
@@ -4171,18 +4168,29 @@ fn mode_from_index(i: i32) -> Mode {
     }
 }
 
+/// The registry is a compile-time constant, so the full engine list
+/// is cached once per process; the filtered views keep registry
+/// order, identical to `engines::engines_for_mode`.
+fn cached_engines() -> &'static [EngineInfo] {
+    static CACHE: std::sync::OnceLock<Vec<EngineInfo>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(engines::all_engines).as_slice()
+}
+
 fn engine_index(id: &str, multicore: bool) -> i32 {
-    engines::engines_for_mode(multicore)
+    cached_engines()
         .iter()
+        .filter(|i| i.multicore == multicore)
         .position(|i| i.id == id)
         .map(|i| i as i32)
         .unwrap_or(0)
 }
 
 fn engine_name_at(idx: i32, multicore: bool) -> EngineId {
-    engines::engines_for_mode(multicore)
-        .get(idx.max(0) as usize)
+    cached_engines()
+        .iter()
+        .filter(|i| i.multicore == multicore)
         .map(|i| i.id)
+        .nth(idx.max(0) as usize)
         .unwrap_or(engines::DEFAULT_ENGINE)
 }
 
@@ -4241,9 +4249,10 @@ fn set_menu_models(ui: &AppWindow, state: &UiState) {
         slint::SharedString::from(state.tr("app.mode_two", &[])),
         slint::SharedString::from(state.tr("app.mode_tournament", &[])),
     ])));
-    let engine_names = engines::engines_for_mode(state.settings.multicore)
-        .into_iter()
-        .map(|i| slint::SharedString::from(engines::display_name(&i)))
+    let engine_names = cached_engines()
+        .iter()
+        .filter(|i| i.multicore == state.settings.multicore)
+        .map(|i| slint::SharedString::from(engines::display_name(i)))
         .collect::<Vec<_>>();
     ui.set_engines(slint::ModelRc::new(slint::VecModel::from(
         engine_names.clone(),
@@ -4481,7 +4490,8 @@ fn poll(ui_weak: &slint::Weak<AppWindow>, state: &Rc<RefCell<UiState>>) {
     }
     // Drain feedback console commands.
     if let Some(rx) = st.console_rx.clone() {
-        // Cap commands handled per poll tick (see egui poll_console).
+        // Cap commands handled per poll tick so the UI stays
+        // responsive under a flood of console commands.
         let mut handled = 0usize;
         loop {
             if handled >= 16 {
@@ -4867,7 +4877,7 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         s.save_settings();
     });
 
-    // Menu actions (AGENTS.md §Menus parity with the egui bar).
+    // Menu actions (AGENTS.md §Menus).
     let ui_weak = ui.as_weak();
     let st = state.clone();
     ui.on_menu_new_game_as(move |idx| {
@@ -5294,17 +5304,30 @@ mod tests {
     }
 
     #[test]
-    fn error_action_labels_match_egui_sites() {
+    fn cached_engine_order_matches_registry() {
+        for multicore in [true, false] {
+            let cached: Vec<EngineId> = cached_engines()
+                .iter()
+                .filter(|i| i.multicore == multicore)
+                .map(|i| i.id)
+                .collect();
+            let registry: Vec<EngineId> = engines::engines_for_mode(multicore)
+                .into_iter()
+                .map(|i| i.id)
+                .collect();
+            assert_eq!(cached, registry, "multicore={multicore}");
+        }
+    }
+
+    #[test]
+    fn error_action_labels_match_sites() {
+        assert_eq!(error_action_label("en", &SlintErrorAction::Dismiss), None);
         assert_eq!(
-            error_action_label("en", &SlintErrorAction::Dismiss, "qwen4"),
-            None
-        );
-        assert_eq!(
-            error_action_label("en", &SlintErrorAction::ResetPosition, "qwen4"),
+            error_action_label("en", &SlintErrorAction::ResetPosition),
             Some(l10n::tr("en", "app.new_game", &[]))
         );
         assert_eq!(
-            error_action_label("en", &SlintErrorAction::FocusFen, "qwen4"),
+            error_action_label("en", &SlintErrorAction::FocusFen),
             Some(l10n::tr("en", "dialog.focus_fen", &[]))
         );
     }

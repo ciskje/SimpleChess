@@ -12,6 +12,13 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [ ] `audit`: aggressive UI cleanup — orphan l10n keys, dead parameter,
+      stale egui comments, untracked profile file — evidence: scout grep
+      2026-12-29
+- [ ] `ui`: split slint_ui.rs (tests/refresh/wiring), signature-guard
+      refresh texts/charts, EngineInfo cache in slint_ui.rs, right-panel
+      logical reorder per PLAN.md section 6.3 — evidence: none
+      (behavior-preserving refactor)
 - [x] `engines`: ENGINE_SPEC clarifications from the mistral5nanopyroclast
       integration audit — owner question 2026-12-28 (whose fault was the
       ply-as-moves mate score?): §2.2/§3.2 define `Mate(n)` in moves but
@@ -1043,7 +1050,7 @@ version + `Verified:` evidence and are deleted at each release
       (network physically off; selfcheck+match), first real Windows
       build/run. Tag `simplechess-v0.3.0.0` + `dist/` artifact already
       cut; gate script green.
-- [ ] `match`: skip the designated-evaluator re-search when the
+- [x] `match`: skip the designated-evaluator re-search when the
       evaluator is one of the two playing engines (owner decision
       2026-12-24: with Analysis engine `auto` or explicitly set to a
       match engine, reuse the mover's score for `MoveEvaluated`; only
