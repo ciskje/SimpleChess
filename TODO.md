@@ -12,6 +12,9 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [ ] `ui`: uniform control heights (buttons/dropdowns/chips same row) —
+      owner report 2026-12-29: buttons and dropdowns visibly different
+      heights
 - [ ] `audit`: aggressive UI cleanup — orphan l10n keys, dead parameter,
       stale egui comments, untracked profile file — evidence: scout grep
       2026-12-29

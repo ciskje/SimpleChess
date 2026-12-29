@@ -56,10 +56,12 @@ component TurquoiseDivider inherits Rectangle {
 
 // Small button-like label chip shared by every InfoRow and combo
 // label in the right column. One fixed width keeps all chip right
-// edges and the value column aligned.
+// edges and the value column aligned. Height matches the standard
+// 32px control height of the combo boxes and buttons on the same
+// rows (owner report 2026-12-29: uniform control heights).
 component LabelChip inherits Rectangle {
     in property <string> text;
-    height: 26px;
+    height: 32px;
     clip: true;
     border-radius: 4px;
     // Theme-following chip surface: clearly distinct from the panel
@@ -1255,6 +1257,7 @@ export component AppWindow inherits Window {
                         text: root.color-labels[0];
                     }
                     ComboBox {
+                        height: 32px;
                         horizontal-stretch: 1;
                         min-width: 70px;
                         model: root.engines;
@@ -1271,6 +1274,7 @@ export component AppWindow inherits Window {
                         text: root.color-labels[1];
                     }
                     ComboBox {
+                        height: 32px;
                         horizontal-stretch: 1;
                         min-width: 70px;
                         model: root.engines;
@@ -1287,6 +1291,7 @@ export component AppWindow inherits Window {
                         text: root.color-labels[1];
                     }
                     ComboBox {
+                        height: 32px;
                         horizontal-stretch: 1;
                         min-width: 70px;
                         model: root.engines;
@@ -1303,6 +1308,7 @@ export component AppWindow inherits Window {
                         text: root.color-labels[0];
                     }
                     ComboBox {
+                        height: 32px;
                         horizontal-stretch: 1;
                         min-width: 70px;
                         model: root.engines;
@@ -1319,6 +1325,7 @@ export component AppWindow inherits Window {
                         text: root.budget-label;
                     }
                     ComboBox {
+                        height: 32px;
                         model: root.opp-budget-kind-options;
                         current-index <=> root.opp-budget-kind-index;
                         selected => {
@@ -1326,6 +1333,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     ComboBox {
+                        height: 32px;
                         horizontal-stretch: 1;
                         min-width: 60px;
                         model: root.opp-budget-value-options;
@@ -1389,6 +1397,7 @@ export component AppWindow inherits Window {
                                     text: root.games-label;
                                 }
                                 ComboBox {
+                                    height: 32px;
                                     horizontal-stretch: 1;
                                     min-width: 70px;
                                     model: root.match-games-options;
@@ -1401,18 +1410,21 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 8px;
                                 Button {
+                                    height: 32px;
                                     text: root.speed-instant-label;
                                     clicked => {
                                         root.speed-changed(0);
                                     }
                                 }
                                 Button {
+                                    height: 32px;
                                     text: root.speed-watch-label;
                                     clicked => {
                                         root.speed-changed(1);
                                     }
                                 }
                                 Button {
+                                    height: 32px;
                                     text: root.speed-calm-label;
                                     clicked => {
                                         root.speed-changed(2);
@@ -1516,6 +1528,7 @@ export component AppWindow inherits Window {
                                 alignment: end;
                                 spacing: 8px;
                                 Button {
+                                    height: 32px;
                                     text: "◀";
                                     enabled: root.back-enabled;
                                     clicked => {
@@ -1526,6 +1539,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 Button {
+                                    height: 32px;
                                     text: "▶";
                                     enabled: root.forward-enabled;
                                     clicked => {
@@ -1536,6 +1550,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 Button {
+                                    height: 32px;
                                     text: "▶▶";
                                     enabled: root.opening-end-enabled;
                                     clicked => {
@@ -1546,6 +1561,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 Button {
+                                    height: 32px;
                                     text: "🎲";
                                     enabled: root.random-opening-enabled;
                                     clicked => {

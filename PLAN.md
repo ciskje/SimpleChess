@@ -1130,7 +1130,9 @@ edge lines up across the whole column; label chips use a theme-following
 surface clearly distinct from the panel background (dark tone in the
 dark theme, light tone in the light theme, chosen from the active color
 scheme), with readable foreground text, 1px border and 4px radius.
-Score/Depth, Material (plain
+Label chips, combo boxes, buttons and check/radio options that share a
+row use one standard control height so no control looks taller than
+its row neighbours. Score/Depth, Material (plain
 right-aligned value + captures as small body text) and Engine thinking
 (engine, depth, nodes, elapsed, best, PV) are structured label/value
 rows exposed by Rust; status stays a composed localized sentence in a
