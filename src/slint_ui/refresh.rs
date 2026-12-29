@@ -281,7 +281,11 @@ pub(super) fn charts_signature_of(state: &UiState) -> String {
     let series = match state.pinned_score_series() {
         Some(s) => {
             let mut sh = FNV_OFFSET_BASIS;
+            // Length-prefixed so ("ab", "c") and ("a", "bc") cannot
+            // collide.
+            sh = fnv1a_bytes(sh, &(s.engine_a.len() as u64).to_le_bytes());
             sh = fnv1a_bytes(sh, s.engine_a.as_bytes());
+            sh = fnv1a_bytes(sh, &(s.engine_b.len() as u64).to_le_bytes());
             sh = fnv1a_bytes(sh, s.engine_b.as_bytes());
             sh = fnv1a_num_slice!(sh, &s.points_a);
             sh = fnv1a_num_slice!(sh, &s.points_b);
@@ -331,10 +335,12 @@ pub(super) fn material_signature_of(state: &UiState) -> String {
 
 /// Signature of every input the history-text sub-block reads: the resolved
 /// lang (`app.none`), the SAN list, the start FEN and the start fullmove
-/// number (both feed the move numbering); the SAN list is hashed with
-/// lengths so appends and rewrites all change it.
+/// number (both feed the move numbering); the SAN list and the start FEN
+/// are hashed with lengths so appends, rewrites and boundary shifts all
+/// change it (the fullmove is fixed-width u32 LE, unambiguous as is).
 pub(super) fn history_text_signature_of(state: &UiState) -> String {
     let mut h = fnv1a_str_list(FNV_OFFSET_BASIS, &state.san_history);
+    h = fnv1a_bytes(h, &(state.game_start_fen.len() as u64).to_le_bytes());
     h = fnv1a_bytes(h, state.game_start_fen.as_bytes());
     h = fnv1a_bytes(h, &state.game_start_fullmove.to_le_bytes());
     format!("{}|{}", state.lang, h)
@@ -748,26 +754,35 @@ fn refresh_panel_texts(ui: &AppWindow, state: &UiState) {
     let mut at = state.thinking_at.borrow_mut();
     let mut last_depth = state.thinking_depth.borrow_mut();
     let due = state.thinking_engine.is_none()
-        || pub_.engine.is_empty()
+        || pub_.is_none()
         || *last_depth != state.search_depth
         || (state.thinking_started.is_none()
-            && (pub_.engine != t_engine
-                || pub_.depth != t_depth
-                || pub_.nodes != t_nodes
-                || pub_.elapsed != t_elapsed
-                || pub_.best_key != best_key))
+            && pub_.as_ref().is_some_and(|p| {
+                p.engine != t_engine
+                    || p.depth != t_depth
+                    || p.nodes != t_nodes
+                    || p.elapsed != t_elapsed
+                    || p.best_key != best_key
+            }))
         || at.map_or(true, |t| {
             t.elapsed() >= std::time::Duration::from_millis(400)
         });
     let publish = if due {
         *at = Some(Instant::now());
         *last_depth = state.search_depth;
-        *pub_ = ThinkingPublished {
-            engine: t_engine.clone(),
-            depth: t_depth.clone(),
-            nodes: t_nodes.clone(),
-            elapsed: t_elapsed.clone(),
-            best_key: best_key.clone(),
+        // Idle publishes store the structural sentinel (`None`), so
+        // the first tick of the next live search fires immediately
+        // (clause 2) instead of waiting for the 400 ms interval.
+        *pub_ = if state.thinking_engine.is_some() {
+            Some(ThinkingPublished {
+                engine: t_engine.clone(),
+                depth: t_depth.clone(),
+                nodes: t_nodes.clone(),
+                elapsed: t_elapsed.clone(),
+                best_key: best_key.clone(),
+            })
+        } else {
+            None
         };
         let (best, pv) = if state.thinking_engine.is_some() {
             let cache = state.thinking_texts.borrow();

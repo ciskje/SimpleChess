@@ -34,13 +34,16 @@ use crate::settings::Settings;
 slint::include_modules!();
 
 mod refresh;
-use refresh::{apply_labels, engine_name_at, mode_from_index, refresh, refresh_opp_budget_values};
+use refresh::{
+    apply_labels, cached_engines, engine_name_at, mode_from_index, refresh,
+    refresh_opp_budget_values,
+};
 mod wiring;
 // Imported by name so `run()` keeps its original call sites unchanged.
 use wiring::{poll, wire_dialog_callbacks, wire_main_window_callbacks};
 #[cfg(test)]
 use refresh::{
-    arrows_signature_of, cached_engines, charts_signature_of, engine_index,
+    arrows_signature_of, charts_signature_of, engine_index,
     history_text_signature_of, labels_signature_of, match_texts_signature_of,
     material_signature_of, menu_models_sig, mode_index, opening_signature_of,
     speed_signature_of,
@@ -137,10 +140,13 @@ struct ThinkingTextCache {
     pv: String,
 }
 
-/// Last published thinking-panel inputs (step 12.1): the finished-
-/// search check compares these cheap fields plus the best/PV key
-/// instead of rebuilding the full text on every poll.
-#[derive(Default)]
+/// Last published *live* thinking-panel inputs (step 12.1): the
+/// finished-search check compares these cheap fields plus the
+/// best/PV key instead of rebuilding the full text on every poll.
+/// The field holding one is an `Option`: `None` is the structural
+/// "nothing live published" sentinel (never published yet, or the
+/// last publish was an idle one with empty texts), replacing the
+/// old content-based "empty engine string" check.
 struct ThinkingPublished {
     engine: String,
     depth: String,
@@ -274,9 +280,11 @@ struct UiState {
     /// Last coach message published to the UI (`None` == hidden): both
     /// coach properties are republished only when the message changes.
     coach_published: RefCell<Option<String>>,
-    /// Last published thinking-panel texts (step 12.1): the finished
+    /// Last published thinking-panel inputs (step 12.1): the finished
     /// check compares these + the best/PV key, never the full text.
-    thinking_pub: RefCell<ThinkingPublished>,
+    /// `None` = nothing live published (structural sentinel; idle
+    /// publishes reset it, live publishes fill it).
+    thinking_pub: RefCell<Option<ThinkingPublished>>,
     /// Cached thinking-panel best/PV texts (step 12.1), rebuilt only
     /// when their cheap key changes.
     thinking_texts: RefCell<ThinkingTextCache>,
@@ -385,11 +393,15 @@ fn square_idx_at(x: f32, y: f32, size: f32) -> Option<i32> {
     Some(((y / cell) as i32) * 8 + (x / cell) as i32)
 }
 
+/// Display name of an engine id via the process-cached registry
+/// (`cached_engines`: the registry is a compile-time constant, so the
+/// full list is built once instead of per call). Unknown ids fall
+/// back to the id itself, exactly as before.
 fn engine_name_of(id: &str) -> String {
-    engines::all_engines()
-        .into_iter()
+    cached_engines()
+        .iter()
         .find(|i| i.id == id)
-        .map(|i| engines::display_name(&i))
+        .map(|i| engines::display_name(i))
         .unwrap_or_else(|| id.to_string())
 }
 
@@ -576,7 +588,7 @@ impl UiState {
             speed_sig: RefCell::new(String::new()),
             standings_published: RefCell::new(String::new()),
             coach_published: RefCell::new(None),
-            thinking_pub: RefCell::new(ThinkingPublished::default()),
+            thinking_pub: RefCell::new(None),
             thinking_texts: RefCell::new(ThinkingTextCache {
                 key: None,
                 best: String::new(),

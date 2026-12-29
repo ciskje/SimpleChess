@@ -1186,6 +1186,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     Button {
+                        height: 32px;
                         text: root.promotion-cancel-label;
                         clicked => {
                             root.promotion-cancelled();
@@ -1803,6 +1804,7 @@ export component FenDialogWindow inherits Window {
             spacing: 8px;
             alignment: start;
             Button {
+                height: 32px;
                 text: root.load-label;
                 primary: true;
                 clicked => {
@@ -1810,6 +1812,7 @@ export component FenDialogWindow inherits Window {
                 }
             }
             Button {
+                height: 32px;
                 text: root.close-label;
                 clicked => {
                     root.close-window();
@@ -1857,6 +1860,7 @@ export component ErrorWindow inherits Window {
             spacing: 8px;
             alignment: start;
             if root.show-action: Button {
+                height: 32px;
                 text: root.action-label;
                 primary: true;
                 clicked => {
@@ -1864,12 +1868,14 @@ export component ErrorWindow inherits Window {
                 }
             }
             if root.show-log-button: Button {
+                height: 32px;
                 text: root.log-label;
                 clicked => {
                     root.show-log();
                 }
             }
             Button {
+                height: 32px;
                 text: root.close-label;
                 clicked => {
                     root.close-window();
@@ -1935,6 +1941,7 @@ export component AboutWindow inherits Window {
         HorizontalLayout {
             alignment: start;
             Button {
+                height: 32px;
                 text: root.close-label;
                 clicked => {
                     root.close-window();
@@ -1978,12 +1985,14 @@ export component TextWindow inherits Window {
             spacing: 8px;
             alignment: start;
             Button {
+                height: 32px;
                 text: root.copy-label;
                 clicked => {
                     root.copy-text();
                 }
             }
             Button {
+                height: 32px;
                 text: root.close-label;
                 clicked => {
                     root.close-window();
@@ -2042,6 +2051,7 @@ export component GameFilesWindow inherits Window {
                 }
             }
             Button {
+                height: 32px;
                 text: root.save-label;
                 primary: true;
                 clicked => {
@@ -2059,12 +2069,14 @@ export component GameFilesWindow inherits Window {
                 spacing: 8px;
                 alignment: start;
                 Button {
+                    height: 32px;
                     text: root.overwrite-label;
                     clicked => {
                         root.overwrite-game();
                     }
                 }
                 Button {
+                    height: 32px;
                     text: root.close-label;
                     clicked => {
                         root.cancel-overwrite();
@@ -2087,12 +2099,14 @@ export component GameFilesWindow inherits Window {
                         horizontal-stretch: 1;
                     }
                     Button {
+                        height: 32px;
                         text: root.load-label;
                         clicked => {
                             root.load-game(row.stem);
                         }
                     }
                     Button {
+                        height: 32px;
                         text: root.delete-label;
                         clicked => {
                             root.delete-game(row.stem);
@@ -2104,6 +2118,7 @@ export component GameFilesWindow inherits Window {
         HorizontalLayout {
             alignment: start;
             Button {
+                height: 32px;
                 text: root.close-label;
                 clicked => {
                     root.close-window();

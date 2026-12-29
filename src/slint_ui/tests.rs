@@ -425,6 +425,17 @@
     }
 
     #[test]
+    fn engine_name_of_matches_display_name_and_falls_back_to_id() {
+        // Every registered engine resolves to its display name via
+        // the cached registry (same result as the uncached lookup).
+        for info in engines::all_engines() {
+            assert_eq!(engine_name_of(info.id), engines::display_name(&info));
+        }
+        // Unknown ids fall back to the id itself, as before.
+        assert_eq!(engine_name_of("not-an-engine"), "not-an-engine");
+    }
+
+    #[test]
     fn error_action_labels_match_sites() {
         assert_eq!(error_action_label("en", &SlintErrorAction::Dismiss), None);
         assert_eq!(

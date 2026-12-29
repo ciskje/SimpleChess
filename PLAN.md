@@ -1150,7 +1150,10 @@ are: VsEngine and Analysis — Engine thinking, Coach, Opening,
 Material, Played moves; Engine vs engine — Match, Engine thinking,
 Coach, Opening, Material, Played moves; Tournament — Standings,
 Match, Engine thinking, Coach, Opening, Material, Played moves;
-Two players — Opening, Material, Played moves. The order groups the
+Two players — Opening, Material, Played moves (Engine thinking also
+appears while a Hint search runs — its visibility is not mode-gated —
+and the Budget row is hidden in this mode, so Hint keeps the fixed
+depth-4 / 1500 ms parameters of §5.2/§7.1). The order groups the
 live game/search state (standings, match, thinking) first, then the
 interpretative coach, then the stable position facts (opening,
 material), with the history at the bottom.
