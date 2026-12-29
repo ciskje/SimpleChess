@@ -67,7 +67,12 @@ pub struct MatchRequest {
     pub engine_b: EngineId,
     pub games: u32,
     pub start_fen: String,
-    pub budget: MatchBudget,
+    /// Move budget shared with the GUI: re-read before every ply, so
+    /// a budget change made while the runner is paused for it (owner
+    /// decision 2026-12-28) applies from the next move on resume.
+    /// Identical for both engines at any ply (§5.9); CLI/tests never
+    /// update it after launch.
+    pub budget: Arc<std::sync::Mutex<MatchBudget>>,
     pub max_plies: u32,
     pub seed: u64,
     pub delay_ms: u64,
@@ -531,7 +536,6 @@ where
     // Interior mutability so search-progress callbacks (Fn, via
     // SearchContext) can forward through the FnMut progress sink.
     let on_progress = std::cell::RefCell::new(on_progress);
-    let (max_depth, time_ms) = req.budget.search_params();
 
     'games: for game_index in 0..req.games {
         if cancel.load(Ordering::Relaxed) {
@@ -610,6 +614,14 @@ where
             if let Some(end) = adjudicate_counted(&board, Some(repetitions), ply, req.max_plies) {
                 break Some(end);
             }
+            // Re-read the shared budget per ply: a GUI budget change
+            // (which pauses the runner first) takes effect here, from
+            // this move on, for both engines alike.
+            let (max_depth, time_ms) = req
+                .budget
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .search_params();
             let turn = board.turn();
             let seed = req.seed
                 ^ (game_index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -701,16 +713,23 @@ where
                 score: chosen.score,
                 book: false,
             });
-            // Reported score always comes from the single designated
-            // evaluation engine: reuse the mover's score when it is that
-            // engine, otherwise search the resulting position with it
-            // (evaluation only — played moves are unaffected).
+            // Reported score normally comes from the single designated
+            // evaluation engine, but re-searching the resulting position
+            // at full budget after every opponent move doubles the
+            // evaluator's apparent thinking time (owner decision
+            // 2026-12-24): when the designated engine is one of the two
+            // playing engines (including `auto`, resolved to the Black
+            // player by the UI), reuse the mover's score for both
+            // players; only a designated engine outside the pair still
+            // gets its own evaluation search (evaluation only — played
+            // moves are unaffected either way).
             let mover_id = if turn == Color::White { white_id } else { black_id };
+            let opponent_id = if mover_id == white_id { black_id } else { white_id };
             let score = match &req.eval_engine {
                 None => chosen.score,
                 Some(eval_mutex) => {
                     let eval_id = *eval_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                    if eval_id == mover_id {
+                    if eval_id == mover_id || eval_id == opponent_id {
                         chosen.score
                     } else {
                         let stale =
@@ -857,7 +876,7 @@ mod tests {
             engine_b: "random",
             games: 3,
             start_fen: Board::startpos().to_fen(),
-            budget: MatchBudget::FixedDepth(1),
+            budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
             max_plies: 20,
             seed: 7,
             delay_ms: 0,
@@ -1106,7 +1125,7 @@ mod tests {
                 engine_b: "random",
                 games: 1,
                 start_fen: Board::startpos().to_fen(),
-                budget: MatchBudget::FixedDepth(1),
+                budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
                 max_plies: 12,
                 seed: 7,
                 delay_ms: 0,
@@ -1135,7 +1154,7 @@ mod tests {
                 engine_b: "random",
                 games: 1,
                 start_fen: Board::startpos().to_fen(),
-                budget: MatchBudget::FixedDepth(1),
+                budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
                 max_plies: 12,
                 seed: 7,
                 delay_ms: 0,
@@ -1150,6 +1169,82 @@ mod tests {
         assert_eq!(without_eval.len(), 1);
         assert_eq!(
             with_eval[0].moves_uci, without_eval[0].moves_uci,
+            "skipping evaluation searches must not change play"
+        );
+    }
+
+    struct CountingEngine {
+        inner: Box<dyn crate::engine::ChessEngine>,
+        analysis_calls: Arc<std::sync::Mutex<Vec<EngineId>>>,
+    }
+
+    impl crate::engine::ChessEngine for CountingEngine {
+        fn info(&self) -> crate::engine::EngineInfo {
+            self.inner.info()
+        }
+        fn search(
+            &mut self,
+            board: &Board,
+            req: &SearchRequest,
+            ctx: &mut SearchContext<'_>,
+        ) -> Option<crate::engine::SearchOutput> {
+            if req.purpose == crate::engine::SearchPurpose::Analysis {
+                self.analysis_calls.lock().unwrap().push(req.engine_id);
+            }
+            self.inner.search(board, req, ctx)
+        }
+    }
+
+    #[test]
+    fn player_eval_engine_skips_evaluation_searches() {
+        // Owner decision 2026-12-24: when the designated evaluator is
+        // one of the two playing engines (`auto` resolves to the Black
+        // player), the runner reuses each mover's score instead of
+        // running a second full-budget evaluation search after every
+        // opponent move; only an outside evaluator still searches.
+        let run = |eval: EngineId| {
+            let analysis_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let counter = Arc::clone(&analysis_calls);
+            let cancel = AtomicBool::new(false);
+            let req = MatchRequest {
+                match_id: 1,
+                engine_a: "qwen4",
+                engine_b: "random",
+                games: 1,
+                start_fen: Board::startpos().to_fen(),
+                budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
+                max_plies: 12,
+                seed: 7,
+                delay_ms: 0,
+                pause: Arc::new(AtomicBool::new(false)),
+                eval_engine: Some(Arc::new(std::sync::Mutex::new(eval))),
+            };
+            let mut factory = |id: EngineId| {
+                crate::engines::create_engine(id).map(|inner| {
+                    Box::new(CountingEngine {
+                        inner,
+                        analysis_calls: Arc::clone(&counter),
+                    }) as Box<dyn crate::engine::ChessEngine>
+                })
+            };
+            let records = run_match_with(&req, &cancel, |_| {}, &mut factory);
+            let calls = analysis_calls.lock().unwrap().clone();
+            (records, calls)
+        };
+        let (player_records, player_analysis) = run("random");
+        let (outside_records, outside_analysis) = run("argon");
+        assert_eq!(player_records.len(), 1);
+        assert_eq!(outside_records.len(), 1);
+        assert!(
+            player_analysis.is_empty(),
+            "player evaluator must not run evaluation searches: {player_analysis:?}"
+        );
+        assert!(
+            !outside_analysis.is_empty(),
+            "outside evaluator must still run evaluation searches"
+        );
+        assert_eq!(
+            player_records[0].moves_uci, outside_records[0].moves_uci,
             "skipping evaluation searches must not change play"
         );
     }
@@ -1169,7 +1264,7 @@ mod tests {
             engine_b: "random",
             games: 1,
             start_fen: Board::startpos().to_fen(),
-            budget: MatchBudget::FixedDepth(1),
+            budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
             max_plies: 12,
             seed: 7,
             delay_ms: 0,
@@ -1211,7 +1306,7 @@ mod tests {
             engine_b: "random",
             games: 1,
             start_fen: Board::startpos().to_fen(),
-            budget: MatchBudget::FixedDepth(2),
+            budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(2))),
             max_plies: 12,
             seed: 7,
             delay_ms: 0,
@@ -1246,7 +1341,7 @@ mod tests {
             engine_b: "qwen4",
             games: 1,
             start_fen: Board::startpos().to_fen(),
-            budget: MatchBudget::FixedDepth(1),
+            budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
             max_plies: 12,
             seed: 7,
             delay_ms: 0,
@@ -1282,6 +1377,64 @@ mod tests {
     }
 
     #[test]
+    fn live_budget_update_applies_from_next_ply_after_resume() {
+        use std::sync::mpsc;
+        let pause = Arc::new(AtomicBool::new(true));
+        let budget = Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1)));
+        let req = MatchRequest {
+            match_id: 78,
+            engine_a: "qwen4sc",
+            engine_b: "qwen4sc",
+            games: 1,
+            // Non-startpos skips the opening book; max_plies ends the
+            // game right after the searched moves.
+            start_fen: "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+                .to_string(),
+            budget: budget.clone(),
+            max_plies: 2,
+            seed: 7,
+            delay_ms: 0,
+            pause: pause.clone(),
+            eval_engine: None,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let cancel2 = cancel.clone();
+            run_match_with(&req, &cancel2, move |p| {
+                let _ = tx.send(p);
+            }, &|id: EngineId| engines::create_engine(id))
+        });
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(MatchProgress::GameStarted { .. }) => {}
+            _ => panic!("expected GameStarted first"),
+        }
+        // Budget swap while paused (the GUI pauses first on a budget
+        // change, owner decision 2026-12-28): it must govern the very
+        // next searched move after resume.
+        *budget.lock().unwrap() = MatchBudget::FixedDepth(3);
+        pause.store(false, Ordering::Relaxed);
+        let mut max_depth = 0;
+        let mut saw_end = false;
+        while let Ok(p) = rx.recv_timeout(Duration::from_secs(15)) {
+            match p {
+                MatchProgress::SearchProgress { depth, .. } => {
+                    max_depth = max_depth.max(depth);
+                }
+                MatchProgress::GameEnded { .. } => saw_end = true,
+                _ => {}
+            }
+        }
+        assert!(saw_end, "match must complete after resume");
+        assert!(
+            max_depth >= 3,
+            "live budget depth 3 must govern searched moves, saw depth {max_depth}"
+        );
+        let records = handle.join().expect("runner thread");
+        assert_eq!(records.len(), 1);
+    }
+
+    #[test]
     fn illegal_move_forfeits_the_game() {
         let cancel = AtomicBool::new(false);
         let req = MatchRequest {
@@ -1290,7 +1443,7 @@ mod tests {
             engine_b: "random",
             games: 1,
             start_fen: Board::startpos().to_fen(),
-            budget: MatchBudget::FixedDepth(1),
+            budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
             max_plies: 10,
             seed: 3,
             delay_ms: 0,
@@ -1330,7 +1483,7 @@ mod tests {
             engine_b: "random",
             games: 1,
             start_fen: Board::startpos().to_fen(),
-            budget: MatchBudget::FixedDepth(1),
+            budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
             max_plies: 10,
             seed: 3,
             delay_ms: 0,
@@ -1360,7 +1513,7 @@ mod tests {
             engine_b: "qwen4",
             games: 1,
             start_fen: Board::startpos().to_fen(),
-            budget: MatchBudget::FixedDepth(1),
+            budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
             max_plies: 12,
             seed: 7,
             delay_ms: 0,
@@ -1386,7 +1539,7 @@ mod tests {
             // Startpos enables the seeded opening book: a post-cancel
             // book ply would otherwise still emit MovePlayed.
             start_fen: Board::startpos().to_fen(),
-            budget: MatchBudget::FixedDepth(1),
+            budget: Arc::new(std::sync::Mutex::new(MatchBudget::FixedDepth(1))),
             max_plies: 20,
             seed: 5,
             delay_ms: 0,

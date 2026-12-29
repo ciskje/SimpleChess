@@ -179,7 +179,7 @@ as described in the header; the UI shows the same base name with the
 ```rust
 pub enum Score {
     Cp(i32),      // centipawns, WHITE's perspective (+ = White better)
-    Mate(i32),    // mate in N moves for White if N > 0, Black if N < 0
+    Mate(i32),    // mate in N moves BY THE WINNING SIDE (not plies), White if N > 0, Black if N < 0
 }
 impl Score {
     pub fn white_value(self) -> i32;  // cp, or ±(100000 - 100*|n|) for mate
@@ -242,6 +242,11 @@ Also available if useful: `crate::engine::to_white_score(internal: i32,
 side_to_move: Color) -> Score` (converts a side-to-move centipawn score
 with mate encoded near ±100000 into the public `Score`) and
 `crate::engine::XorShift64Star` (seeded PRNG). Using them is optional.
+If your internal mate scores encode the distance in *plies*
+(±(100000 − p) for a mate p plies away), the public value counts
+*moves by the mating side*: `Mate(±((p + 1) / 2))` — e.g. a mate forced
+on ply 3 is `Mate(2)`, not `Mate(3)`. `to_white_score` performs exactly
+this conversion; rolling your own must reproduce it (§3.2).
 
 ### 2.3 Types from `crate::board`
 
@@ -280,7 +285,6 @@ impl Board {
     pub fn to_fen(&self) -> String;
     pub fn turn(&self) -> Color;
     pub fn piece_at(&self, sq: Square) -> Option<(Color, PieceKind)>;
-    pub fn king_square(&self, color: Color) -> Option<Square>;
     pub fn legal_moves(&self) -> Vec<Move>;
     pub fn legal_from(&self, sq: Square) -> Vec<Move>;
     pub fn play(&mut self, m: &Move) -> Result<(), String>;
@@ -290,6 +294,10 @@ impl Board {
     pub fn is_checkmate(&self) -> bool;
     pub fn is_stalemate(&self) -> bool;
     pub fn is_draw(&self) -> bool;    // stalemate, insufficient material, 50-move
+    pub fn is_terminal_draw(&self) -> bool; // insufficient material or 50-move only (mate/stalemate come from the move list)
+    pub fn play_trusted(&mut self, m: &Move) -> bool; // hot path for moves from this board's legal_moves(); false only if m.from is empty
+    pub fn pieces_iter(&self) -> impl Iterator<Item = (Square, Color, PieceKind)> + '_;
+    pub fn attacked_count(&self, color: Color) -> usize; // distinct squares attacked by color, no allocation
     pub fn attacked_by(&self, color: Color) -> HashSet<Square>;
     pub fn attackers_of(&self, sq: Square) -> Vec<(Color, PieceKind)>;
     pub fn pieces(&self) -> Vec<(Square, Color, PieceKind)>;
@@ -298,7 +306,11 @@ impl Board {
 }
 ```
 
-(`Board` is `Clone`; clone-and-play is the intended way to explore.)
+(`Board` is `Clone`; clone-and-play is the intended way to explore.
+Inside search/evaluation hot loops, play moves taken from
+`legal_moves()` with `play_trusted`, not `play` (`play` re-validates by
+regenerating the legal move list); iterate pieces with `pieces_iter()`
+(the allocating `pieces()` above is the convenience form).)
 
 ## 3. Behavioral contract
 
@@ -307,7 +319,14 @@ impl Board {
 2. **Score perspective**: every `Candidate.score` is White-perspective,
    regardless of who is to move. Mate scores must carry the correct
    sign and prefer faster mates / slower losses (a mate-in-1 line must
-   outrank any non-mating line).
+   outrank any non-mating line). `Mate(n)` counts **moves by the
+   mating side, not plies**: a mate forced on ply 3 from the root (your
+   move, opponent's reply, your mating move) is `Mate(2)` in absolute
+   value, and being mated on ply 2 is `Mate(-1)` for the mating side's
+   opponent. Reporting the ply count as moves violates this contract
+   even though sign and ordering survive — it misstates the forced
+   distance everywhere the score is shown (§4 includes a mate-in-2
+   position that separates the two encodings).
 3. **PV accuracy**: `pv[0] == move_uci`, and the PV must be a legal
    sequence from the given board. `depth` is the depth the ranking was
    computed at.
@@ -346,7 +365,9 @@ impl Board {
    aggregated across all worker threads) in `SearchOutput.nodes`;
    progress callback, if you emit it, is
    `progress(depth, top_candidates, nodes)` after each completed depth,
-   called only by the coordinating thread.
+   called only by the coordinating thread, where `top_candidates` are
+   the first `max(1, req.multipv)` candidates of the completed ranking
+   (not the full ranking).
 9. **Illegal output = automatic loss**: the caller validates your
    complete output before playing anything. An illegal ranked move,
    a duplicate move, an empty ranking while legal moves exist, a PV
@@ -408,7 +429,8 @@ impl Board {
     - Reporting: node counts are summed over all workers into
       `SearchOutput.nodes` / `ctx.nodes`; the progress callback is
       invoked only by the coordinator, once per completed depth,
-      with non-decreasing depths and the merged ranking.
+      with non-decreasing depths and the top candidates of the merged
+      ranking (§3.8).
     - Fairness: matches give every engine the identical budget
       (depth or milliseconds) — how many cores your engine spends it
       on is your own resource choice, like its raw speed. It is
@@ -426,6 +448,7 @@ least (the twin's tests may duplicate the same conformance table):
 | `8/P7/8/8/8/8/k6K/8 w - - 0 1` | best move `a7a8q` (promote to queen) |
 | `3rk3/8/8/8/3Q4/8/8/4K3 b - - 0 1` | **Black to move**: best move `d8d4` (free queen), score clearly for Black |
 | `4r1k1/8/8/8/8/8/5PPP/6K1 b - - 0 1` | **Black to move**: best move `e8e1`, score `Mate(-1)` |
+| `3q2k1/4R3/5PP1/8/8/8/8/4R1K1 w - - 0 1` | mate in 2 (1.Re8+ Qxe8 2.Re8#): best move `e7e8`, score `Mate(2)` — separates moves from plies: a ply count reports `Mate(3)` |
 | `k7/8/1Q6/8/8/8/8/K7 b - - 0 1` | stalemate: `ranked` empty |
 | start position, `time_ms = 50`, depth 4 | returns completed depth ≥ 1, never panics |
 | start position, `time_ms = 1` | returns within 2 s with `Some` complete legal ranking (depth 0 static is fine; `None` only if cancelled) |

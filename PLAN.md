@@ -47,7 +47,10 @@ needs nothing else:
 
 - you play a game against the **chosen engine** among those registered
   (§5.9 registry in `src/engines/mod.rs` — the single source of truth
-  for the current engine list), with 5 difficulty levels;
+  for the current engine list), at the header Budget; there is no
+  difficulty-level setting (owner decision 2026-12-28: the Level
+  parameter was dead — persisted but never read by play — and was
+  removed; the internal `Opponent{level}` purpose stays, always 5);
 - you can pit **two registered engines** against each other in
   automatic games: `Engine vs Engine` for a single game (fresh from
   startpos, or continuing the current board position with its move
@@ -105,7 +108,7 @@ needs nothing else:
 | Engine thread | 1 dedicated thread + `std::sync::mpsc`, `AtomicBool` cancellation flag | No tokio/async: smaller error surface |
 | Randomness for easy levels | Tiny xorshift64* PRNG written in `engine.rs` | No extra crate |
 | Interface | EFIGS l10n keys via `src/l10n.rs` (see AGENTS.md §Languages; "Italian" elsewhere in this plan = the `it` row, never hardcoded) | House habit from MandelF |
-| Persistence | Tolerant `settings.json` (AGENTS.md §Persistence): language, level, selected engines, mode; the game in progress is never saved | Like MandelF: resume preferences, not state |
+| Persistence | Tolerant `settings.json` (AGENTS.md §Persistence): language, selected engines, mode; the game in progress is never saved | Like MandelF: resume preferences, not state |
 
 Exact dependencies live in `Cargo.toml` (single source; added crates
 and their rationale are recorded in AGENTS.md §Deliberate
@@ -141,11 +144,13 @@ SimpleChess/
     │   │                           create_engine(id) (§5.9)
     │   ├── multicore/        ← parallel engines (multicore: true):
     │   │   │                     qwen4.rs glimmer.rs mistral5nano.rs
-    │   │   │                     museember11.rs deepseekv41flash1214.rs
+    │   │   │                     mistral5nanopyroclast.rs museember11.rs
+    │   │   │                     deepseekv41flash1214.rs qwen4basalt.rs
     │   └── singlecore/       ← sequential engines (multicore: false):
     │       │                     qwen4.rs argon.rs qwen4mxfp8.rs
-    │       │                     mistral5nanosc.rs museember11sc.rs
-    │       │                     deepseekv41flash1214sc.rs
+    │       │                     mistral5nanosc.rs mistral5nanopyroclastsc.rs
+    │       │                     museember11sc.rs deepseekv41flash1214sc.rs
+    │       │                     qwen4basaltsc.rs
     │       └── random.rs     ← Random engine (match/CLI smoke tests only)
     ├── match.rs              ← engine-vs-engine runner: color schedule,
     │                           adjudication, standings, PGN (§6.6)
@@ -425,7 +430,6 @@ struct App {
     fen_stack: Vec<String>,       // for undo
     history_uci: Vec<String>,     // played moves (opening name/PGN)
     mode: Mode,
-    level: u8,                    // 1..=5, default 3 (opponent difficulty)
     multicore_filter: bool,       // engine selector filter (default true: multi-core only)
     opponent_engine: EngineId,    // VsEngine opponent (default "qwen4")
     analysis_engine: EngineId,    // analysis/coach/hint engine (default "qwen4"):
@@ -1194,7 +1198,9 @@ Engine* and *Tournament* the panel's two selectors become *White* /
 *Black* with the match controls of §6.6 in their place. The
 right panel's moves/history list sits at the bottom of the panel; the
 old engine catalogue section is removed (descriptions stay in the About
-dialog). Right-column sections are separated by full-width
+dialog, where each engine bullet is followed by its implemented
+technique tags — PVS, transposition table, quiescence, ordering,
+reductions, tapered evaluation, …). Right-column sections are separated by full-width
 `SectionTitle` bars; the only remaining turquoise rules are the
 full-width `TurquoiseDivider`s in the pinned header.
 
@@ -1335,12 +1341,29 @@ as the evaluation; book plies excluded in matches); its horizontal
 axis carries numbered tick labels (1-based trace points at nice steps)
 with faint vertical gridlines. Pause freezes the runner
 between moves (a search already running finishes its current move first).
-Displayed evaluations always come from one designated engine (the
-analysis engine in human modes; in matches the analysis engine if it is
-in the pair, even when it is not one of the two playing (the runner runs extra
-evaluation searches with it; played moves are unaffected; the played move is
-reported — and the board updated — before the evaluation search runs, the
-designated score follows as a separate update, owner request 2026-12-14);
+Changing the header Budget (kind or value) while a runner is live
+pauses it at the same boundary (owner decision 2026-12-28) and the
+new budget is written into the runner's shared live budget
+(`Arc<Mutex<MatchBudget>>`, re-read before every ply), so resuming
+plays the next move at the new budget immediately — no series
+restart; the budget stays identical for both engines from that ply
+on (§5.9), earlier games keep the budget they were played at. In
+VsEngine a budget change on the opponent's turn instead restarts
+the pending opponent search with the new budget. Re-selecting the
+current budget value changes nothing (no pause).
+Displayed evaluations come from one designated engine (the
+analysis engine in human modes; in matches, only when the designated
+engine is neither of the two playing engines does the runner run extra
+evaluation searches with it — played moves are unaffected, the played
+move is reported (and the board updated) before the evaluation search
+runs, and the designated score follows as a separate update, owner
+request 2026-12-14; when the designated engine is one of the two
+playing engines — including `auto`, which follows the runner's Black
+engine — the runner reuses the mover's score for both players instead
+of spending a second full-budget search per ply, owner decision
+2026-12-24: the extra search made the evaluator's apparent thinking
+time double its per-move budget in wall-clock logs without affecting
+play);
 per-depth search progress is reported
 during matches so the thinking line shows the depth reached even under
 time budgets, including the current best move and its PV for the
@@ -1371,7 +1394,7 @@ pub struct MatchRequest {
     pub engine_a: EngineId, pub engine_b: EngineId,  // "a" is White in game 1
     pub games: u32,                                  // UI: 2|4|8|16
     pub start_fen: String,                           // same for every game
-    pub budget: MatchBudget,                         // identical for both (§5.9)
+    pub budget: Arc<Mutex<MatchBudget>>,             // identical for both (§5.9); live-updated by the GUI at the budget-change pause
     pub max_plies: u32,                              // default 200
     pub seed: u64,                                   // for PRNG moves; recorded in PGN
     pub delay_ms: u64,                               // 0 = as fast as possible

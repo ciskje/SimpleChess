@@ -1,15 +1,14 @@
 use crate::board::{Board, Color, Move, PieceKind, Square};
 use crate::engine::{
-    to_white_score, Candidate, ChessEngine, EngineInfo, SearchContext, SearchOutput, SearchRequest,
+    Candidate, ChessEngine, EngineInfo, Score, SearchContext, SearchOutput, SearchRequest,
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 const MATE: i32 = 100_000;
+const MATE_FLOOR: i32 = 90_000;
 const INF: i32 = 1_000_000;
-const MAX_QPLY: u32 = 8;
-// Resource guard for malformed caller requests; normal UI depths are small.
-const MAX_SEARCH_DEPTH: u32 = 64;
+const MAX_QDEPTH: u32 = 6;
 const MAX_WORKERS: usize = 8;
 
 pub fn info() -> EngineInfo {
@@ -17,7 +16,7 @@ pub fn info() -> EngineInfo {
         id: "mistral5nano",
         name: "Mistral 5 Nano",
         author: "Mistral 5 Nano",
-        version: "0.1.1",
+        version: "0.1.2",
         description_key: "engine.mistral5nano.desc",
         multicore: true,
     }
@@ -29,338 +28,498 @@ pub fn create() -> Mistral5NanoEngine {
     Mistral5NanoEngine
 }
 
-impl ChessEngine for Mistral5NanoEngine {
-    fn info(&self) -> EngineInfo {
-        info()
-    }
-
-    fn search(
-        &mut self,
-        board: &Board,
-        req: &SearchRequest,
-        ctx: &mut SearchContext<'_>,
-    ) -> Option<SearchOutput> {
-        if ctx.cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let mut root_moves = board.legal_moves();
-        if root_moves.is_empty() {
-            ctx.nodes = 0;
-            return Some(SearchOutput {
-                depth: 0,
-                nodes: 0,
-                ranked: Vec::new(),
-            });
-        }
-
-        if root_moves.len() == 1 {
-            // A lone legal move needs no tree search. A static result also
-            // preserves an immediate mate or draw score.
-            let root_move = root_moves[0].clone();
-            let result = match static_move_result(board, &root_move) {
-                Some(result) => result,
-                None => return None,
-            };
-            let ranked = make_candidates(
-                std::slice::from_ref(&root_move),
-                vec![result],
-                0,
-                board.turn(),
-            );
-            ctx.nodes = 0;
-            return Some(SearchOutput {
-                depth: 0,
-                nodes: 0,
-                ranked,
-            });
-        }
-
-        // The seed is intentionally unused: all ordering and tie-breaking is
-        // deterministic. The deadline is the sole time-based abort source.
-        let control = Control::new(ctx.deadline, ctx.cancel);
-        let root_turn = board.turn();
-        let max_depth = req.max_depth.min(MAX_SEARCH_DEPTH);
-        let workers = worker_count(root_moves.len());
-        root_moves.sort_by(|a, b| a.uci.cmp(&b.uci));
-
-        if max_depth == 0 {
-            let results = match static_root_search(board, &root_moves) {
-                Some(results) => results,
-                None => {
-                    ctx.nodes = control.nodes.load(Ordering::Relaxed);
-                    return None;
-                }
-            };
-            ctx.nodes = control.nodes.load(Ordering::Relaxed);
-            if ctx.cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            let ranked = make_candidates(&root_moves, results, 0, root_turn);
-            return Some(SearchOutput {
-                depth: 0,
-                nodes: ctx.nodes,
-                ranked,
-            });
-        }
-
-        let mut last_completed: Option<(u32, Vec<Candidate>)> = None;
-        for depth in 1..=max_depth {
-            if control.aborted() {
-                break;
-            }
-            match root_iteration(board, &root_moves, depth, &control, workers) {
-                Ok(results) => {
-                    let ranked = make_candidates(&root_moves, results, depth, root_turn);
-                    ctx.nodes = control.nodes.load(Ordering::Relaxed);
-                    if let Some(progress) = ctx.progress {
-                        progress(depth, &ranked, ctx.nodes);
-                    }
-                    last_completed = Some((depth, ranked));
-                }
-                Err(()) => break,
-            }
-        }
-
-        ctx.nodes = control.nodes.load(Ordering::Relaxed);
-        if ctx.cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        match last_completed {
-            Some((depth, ranked)) => Some(SearchOutput {
-                depth,
-                nodes: ctx.nodes,
-                ranked,
-            }),
-            None => {
-                let results = static_root_search(board, &root_moves)?;
-                let ranked = make_candidates(&root_moves, results, 0, root_turn);
-                Some(SearchOutput {
-                    depth: 0,
-                    nodes: ctx.nodes,
-                    ranked,
-                })
-            }
-        }
-    }
-}
-
-struct Control<'a> {
-    deadline: Instant,
-    cancel: &'a AtomicBool,
-    nodes: AtomicU64,
-}
-
-impl<'a> Control<'a> {
-    fn new(deadline: Instant, cancel: &'a AtomicBool) -> Self {
-        Self {
-            deadline,
-            cancel,
-            nodes: AtomicU64::new(0),
-        }
-    }
-
-    fn aborted(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed) || Instant::now() >= self.deadline
-    }
-
-    fn tick(&self) -> bool {
-        self.nodes.fetch_add(1, Ordering::Relaxed);
-        self.aborted()
-    }
-}
-
 struct SearchResult {
-    // Side-to-move perspective; mate is encoded as MATE - distance_in_plies.
     score: i32,
-    // The line after the move which produced this result.
     pv: Vec<String>,
 }
 
-fn worker_count(root_len: usize) -> usize {
-    let available = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    available.min(root_len).min(MAX_WORKERS).max(1)
+struct RootResult {
+    uci: String,
+    score: i32,
+    pv: Vec<String>,
 }
 
-fn root_iteration(
-    board: &Board,
-    root_moves: &[Move],
-    depth: u32,
-    control: &Control<'_>,
-    workers: usize,
-) -> Result<Vec<SearchResult>, ()> {
-    let workers = workers.max(1).min(root_moves.len());
-    if workers == 1 {
-        let mut indexed = root_chunk(board, root_moves, depth, control, 0, 1)?;
-        indexed.sort_by_key(|(index, _)| *index);
-        return Ok(indexed.into_iter().map(|(_, result)| result).collect());
+trait Poll {
+    fn tick(&mut self) -> bool;
+}
+
+struct ContextPoll<'ctx, 'search> {
+    ctx: &'ctx mut SearchContext<'search>,
+}
+
+impl Poll for ContextPoll<'_, '_> {
+    fn tick(&mut self) -> bool {
+        self.ctx.tick()
     }
+}
 
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
-        for worker in 0..workers {
-            handles.push(
-                scope.spawn(move || root_chunk(board, root_moves, depth, control, worker, workers)),
-            );
+struct WorkerPoll<'a> {
+    deadline: Instant,
+    cancel: &'a AtomicBool,
+    nodes: u64,
+}
+
+impl Poll for WorkerPoll<'_> {
+    fn tick(&mut self) -> bool {
+        self.nodes = self.nodes.saturating_add(1);
+        self.cancel.load(Ordering::SeqCst) || Instant::now() >= self.deadline
+    }
+}
+
+fn checkmate_value(ply: u32) -> i32 {
+    // At ply p the side to move has been mated by ceil(p / 2) moves.
+    let distance = ((ply + 1) / 2).max(1).min(100) as i32;
+    -(MATE - distance * 100)
+}
+
+fn terminal_result(board: &Board, ply: u32) -> SearchResult {
+    if board.is_checkmate() {
+        SearchResult {
+            score: checkmate_value(ply),
+            pv: Vec::new(),
         }
+    } else {
+        SearchResult {
+            score: 0,
+            pv: Vec::new(),
+        }
+    }
+}
 
-        let mut chunks = Vec::with_capacity(workers);
-        let mut failed = false;
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(chunk)) => chunks.push(chunk),
-                Ok(Err(())) | Err(_) => failed = true,
+fn public_score(side_score: i32, turn: Color) -> Score {
+    let white_score = if turn == Color::White {
+        side_score
+    } else {
+        -side_score
+    };
+    if white_score.abs() >= MATE_FLOOR {
+        let distance = ((MATE - white_score.abs()) / 100).max(1).min(100);
+        Score::Mate(if white_score > 0 { distance } else { -distance })
+    } else {
+        Score::Cp(white_score)
+    }
+}
+
+fn positional_piece(kind: PieceKind, color: Color, sq: Square) -> (i32, i32) {
+    // Reflect Black's squares so rank zero is always the owner's home rank.
+    let file = sq.file() as i32;
+    let rank = match color {
+        Color::White => sq.rank() as i32,
+        Color::Black => 7 - sq.rank() as i32,
+    };
+    let center_distance = (file - 3).abs() + (rank - 3).abs();
+    let center = 6 - center_distance;
+    match kind {
+        PieceKind::Pawn => (rank * 3 + center / 2, rank * 7 + center / 3),
+        PieceKind::Knight => (center * 4, center * 3),
+        PieceKind::Bishop => (center * 2 + rank / 2, center * 3),
+        PieceKind::Rook => ((if rank >= 5 { 4 } else { 0 }) + center / 4, center * 2),
+        PieceKind::Queen => (center / 2, center),
+        PieceKind::King => (if rank < 4 { -center * 2 } else { center * 3 }, center * 4),
+    }
+}
+
+fn file_counts(pawns: &[i32; 64]) -> [i32; 8] {
+    let mut counts = [0i32; 8];
+    for index in 0usize..64 {
+        let sq = Square::from_coords((index % 8) as u8, (index / 8) as u8);
+        counts[sq.file() as usize] += pawns[index];
+    }
+    counts
+}
+
+fn pawn_structure(pawns: &[i32; 64], enemy: &[i32; 64], color: Color) -> (i32, i32) {
+    let files = file_counts(pawns);
+    let mut mg = 0i32;
+    let mut eg = 0i32;
+    for index in 0usize..64 {
+        if pawns[index] == 0 {
+            continue;
+        }
+        let sq = Square::from_coords((index % 8) as u8, (index / 8) as u8);
+        let file = sq.file() as i32;
+        let rank = sq.rank() as i32;
+        if files[file as usize] > 1 {
+            mg -= 8;
+            eg -= 8;
+        }
+        let mut adjacent_friendly = 0i32;
+        for delta in -1i32..=1 {
+            let other = file + delta;
+            if other >= 0 && other < 8 && other != file {
+                adjacent_friendly += files[other as usize];
             }
         }
-        if failed {
-            return Err(());
+        if adjacent_friendly == 0 {
+            mg -= 15;
+            eg -= 10;
         }
-
-        let mut indexed: Vec<(usize, SearchResult)> = chunks.into_iter().flatten().collect();
-        indexed.sort_by_key(|(index, _)| *index);
-        Ok(indexed.into_iter().map(|(_, result)| result).collect())
-    })
-}
-
-fn root_chunk(
-    board: &Board,
-    root_moves: &[Move],
-    depth: u32,
-    control: &Control<'_>,
-    worker: usize,
-    stride: usize,
-) -> Result<Vec<(usize, SearchResult)>, ()> {
-    let mut output = Vec::new();
-    let mut index = worker;
-    while index < root_moves.len() {
-        if control.aborted() {
-            return Err(());
+        let mut blocked = false;
+        for enemy_index in 0usize..64 {
+            if enemy[enemy_index] == 0 {
+                continue;
+            }
+            let enemy_sq = Square::from_coords((enemy_index % 8) as u8, (enemy_index / 8) as u8);
+            let ahead = match color {
+                Color::White => enemy_sq.rank() > sq.rank(),
+                Color::Black => enemy_sq.rank() < sq.rank(),
+            };
+            if ahead && (enemy_sq.file() as i32 - file).abs() <= 1 {
+                blocked = true;
+                break;
+            }
         }
-        let root_move = &root_moves[index];
-        let mut child = board.clone();
-        if child.play(root_move).is_err() {
-            return Err(());
+        if !blocked {
+            let advance = match color {
+                Color::White => rank,
+                Color::Black => 7 - rank,
+            };
+            mg += 4 + advance * 5;
+            eg += 8 + advance * 10;
         }
-        let child_result = match negamax(&child, depth - 1, 1, -INF, INF, control) {
-            Some(result) => result,
-            None => return Err(()),
-        };
-        output.push((
-            index,
-            SearchResult {
-                score: -child_result.score,
-                pv: child_result.pv,
-            },
-        ));
-        index += stride;
     }
-    Ok(output)
+    (mg, eg)
 }
 
-fn static_move_result(board: &Board, root_move: &Move) -> Option<SearchResult> {
-    let mut child = board.clone();
-    if child.play(root_move).is_err() {
+fn king_safety(
+    board: &Board,
+    king: Square,
+    color: Color,
+    attacks: &std::collections::HashSet<Square>,
+    phase: i32,
+) -> (i32, i32) {
+    let file = king.file() as i32;
+    let rank = king.rank() as i32;
+    let shelter_rank = match color {
+        Color::White => rank + 1,
+        Color::Black => rank - 1,
+    };
+    let mut missing_shelter = 0i32;
+    if shelter_rank >= 0 && shelter_rank < 8 {
+        for delta in -1i32..=1 {
+            let shelter_file = file + delta;
+            if shelter_file < 0 || shelter_file >= 8 {
+                continue;
+            }
+            let sq = Square::from_coords(shelter_file as u8, shelter_rank as u8);
+            if board.piece_at(sq) != Some((color, PieceKind::Pawn)) {
+                missing_shelter += 1;
+            }
+        }
+    } else {
+        missing_shelter = 3;
+    }
+    let mut attacked_neighbors = 0i32;
+    for rank_delta in -1i32..=1 {
+        for file_delta in -1i32..=1 {
+            if rank_delta == 0 && file_delta == 0 {
+                continue;
+            }
+            let other_file = file + file_delta;
+            let other_rank = rank + rank_delta;
+            if other_file < 0 || other_file >= 8 || other_rank < 0 || other_rank >= 8 {
+                continue;
+            }
+            let sq = Square::from_coords(other_file as u8, other_rank as u8);
+            if attacks.contains(&sq) {
+                attacked_neighbors += 1;
+            }
+        }
+    }
+    let danger = missing_shelter * 8 + attacked_neighbors * 3;
+    (-(danger * phase / 256), -(danger / 8))
+}
+
+fn rook_file_score(rooks: &[Square], own_pawns: &[i32; 64], enemy_pawns: &[i32; 64]) -> (i32, i32) {
+    let own_files = file_counts(own_pawns);
+    let enemy_files = file_counts(enemy_pawns);
+    let mut mg = 0i32;
+    let mut eg = 0i32;
+    for sq in rooks {
+        let file = sq.file() as usize;
+        if own_files[file] == 0 {
+            mg += 12;
+            eg += 8;
+        } else if enemy_files[file] == 0 {
+            mg += 6;
+            eg += 4;
+        }
+    }
+    (mg, eg)
+}
+
+fn evaluate_white(board: &Board) -> i32 {
+    let mut white_pawns = [0i32; 64];
+    let mut black_pawns = [0i32; 64];
+    let mut white_bishops = 0i32;
+    let mut black_bishops = 0i32;
+    let mut white_king = None;
+    let mut black_king = None;
+    let mut white_rooks = Vec::new();
+    let mut black_rooks = Vec::new();
+    let mut phase_material = 0i32;
+    let mut mg = 0i32;
+    let mut eg = 0i32;
+
+    for index in 0usize..64 {
+        let sq = Square::from_coords((index % 8) as u8, (index / 8) as u8);
+        let Some((color, kind)) = board.piece_at(sq) else {
+            continue;
+        };
+        let sign = if color == Color::White { 1 } else { -1 };
+        let material = if kind == PieceKind::King {
+            0
+        } else {
+            kind.material_value()
+        };
+        let (piece_mg, piece_eg) = positional_piece(kind, color, sq);
+        mg += sign * (material + piece_mg);
+        eg += sign * (material + piece_eg);
+        match (color, kind) {
+            (Color::White, PieceKind::Pawn) => white_pawns[index] += 1,
+            (Color::Black, PieceKind::Pawn) => black_pawns[index] += 1,
+            (Color::White, PieceKind::Bishop) => white_bishops += 1,
+            (Color::Black, PieceKind::Bishop) => black_bishops += 1,
+            (Color::White, PieceKind::King) => white_king = Some(sq),
+            (Color::Black, PieceKind::King) => black_king = Some(sq),
+            (Color::White, PieceKind::Rook) => white_rooks.push(sq),
+            (Color::Black, PieceKind::Rook) => black_rooks.push(sq),
+            _ => {}
+        }
+        if kind != PieceKind::Pawn && kind != PieceKind::King {
+            phase_material += kind.material_value();
+        }
+    }
+
+    // Count attacks for both colors so mobility does not depend on which
+    // side happens to be to move.
+    let mobility =
+        board.attacked_count(Color::White) as i32 - board.attacked_count(Color::Black) as i32;
+    mg += 2 * mobility;
+    eg += mobility;
+
+    if white_bishops >= 2 {
+        mg += 25;
+        eg += 35;
+    }
+    if black_bishops >= 2 {
+        mg -= 25;
+        eg -= 35;
+    }
+
+    let (white_pawn_mg, white_pawn_eg) = pawn_structure(&white_pawns, &black_pawns, Color::White);
+    let (black_pawn_mg, black_pawn_eg) = pawn_structure(&black_pawns, &white_pawns, Color::Black);
+    mg += white_pawn_mg - black_pawn_mg;
+    eg += white_pawn_eg - black_pawn_eg;
+
+    let (white_rook_mg, white_rook_eg) = rook_file_score(&white_rooks, &white_pawns, &black_pawns);
+    let (black_rook_mg, black_rook_eg) = rook_file_score(&black_rooks, &black_pawns, &white_pawns);
+    mg += white_rook_mg - black_rook_mg;
+    eg += white_rook_eg - black_rook_eg;
+
+    let phase = ((phase_material * 256) / 4100).clamp(0, 256);
+    if let Some(king) = white_king {
+        let (king_mg, king_eg) = king_safety(
+            board,
+            king,
+            Color::White,
+            &board.attacked_by(Color::Black),
+            phase,
+        );
+        mg += king_mg;
+        eg += king_eg;
+    }
+    if let Some(king) = black_king {
+        let (king_mg, king_eg) = king_safety(
+            board,
+            king,
+            Color::Black,
+            &board.attacked_by(Color::White),
+            phase,
+        );
+        mg -= king_mg;
+        eg -= king_eg;
+    }
+
+    // A small tempo term keeps the evaluation side-to-move aware.
+    if board.turn() == Color::White {
+        mg += 10;
+        eg += 4;
+    } else {
+        mg -= 10;
+        eg -= 4;
+    }
+    (mg * phase + eg * (256 - phase)) / 256
+}
+
+fn side_eval(board: &Board) -> i32 {
+    let white = evaluate_white(board);
+    if board.turn() == Color::White {
+        white
+    } else {
+        -white
+    }
+}
+
+fn move_order_value(m: &Move) -> i32 {
+    let capture = m.captured.map(|p| p.material_value()).unwrap_or(0);
+    let promotion = m.promotion.map(|p| p.material_value()).unwrap_or(0);
+    capture * 10 + promotion
+}
+
+fn order_moves(moves: &mut [Move]) {
+    moves.sort_by(|a, b| {
+        move_order_value(b)
+            .cmp(&move_order_value(a))
+            .then_with(|| a.uci.cmp(&b.uci))
+    });
+}
+
+fn order_noisy(moves: &mut [(Move, Board)]) {
+    moves.sort_by(|a, b| {
+        move_order_value(&b.0)
+            .cmp(&move_order_value(&a.0))
+            .then_with(|| a.0.uci.cmp(&b.0.uci))
+    });
+}
+
+fn quiescence<P: Poll>(
+    board: &Board,
+    ply: u32,
+    qdepth: u32,
+    mut alpha: i32,
+    beta: i32,
+    poll: &mut P,
+) -> Option<SearchResult> {
+    if poll.tick() {
         return None;
     }
-    let child_moves = child.legal_moves();
-    let child_score = if child_moves.is_empty() {
-        if child.is_check() {
-            -MATE + 1
-        } else {
-            0
-        }
-    } else if child.is_draw() {
-        0
-    } else {
-        evaluate_side(&child)
-    };
-    Some(SearchResult {
-        score: -child_score,
-        pv: Vec::new(),
-    })
-}
-
-fn static_root_search(
-    board: &Board,
-    root_moves: &[Move],
-) -> Option<Vec<SearchResult>> {
-    let mut output = Vec::with_capacity(root_moves.len());
-    for root_move in root_moves {
-        output.push(static_move_result(board, root_move)?);
+    let moves = board.legal_moves();
+    if moves.is_empty() {
+        return Some(terminal_result(board, ply));
     }
-    Some(output)
+    if board.is_draw() {
+        return Some(SearchResult {
+            score: 0,
+            pv: Vec::new(),
+        });
+    }
+
+    let in_check = board.is_check();
+    if qdepth == 0 {
+        // The depth cap is the horizon fallback, including under check.
+        return Some(SearchResult {
+            score: side_eval(board),
+            pv: Vec::new(),
+        });
+    }
+
+    // A checked side cannot stand pat: every legal evasion is searched.
+    let mut best = SearchResult {
+        score: if in_check { -INF } else { side_eval(board) },
+        pv: Vec::new(),
+    };
+    if !in_check && best.score >= beta {
+        return Some(best);
+    }
+    if !in_check && best.score > alpha {
+        alpha = best.score;
+    }
+
+    // Captures, promotions and checks are the noisy moves. Under check,
+    // every legal move is an evasion and must be included. The child is
+    // built once and reused when the move is searched.
+    let mut noisy = Vec::new();
+    for m in moves {
+        let mut child = board.clone();
+        if child.play(&m).is_err() {
+            continue;
+        }
+        if in_check || m.captured.is_some() || m.promotion.is_some() || child.is_check() {
+            noisy.push((m, child));
+        }
+    }
+    order_noisy(&mut noisy);
+    for (m, child) in noisy {
+        if poll.tick() {
+            return None;
+        }
+        let child_result = quiescence(
+            &child,
+            ply.saturating_add(1),
+            qdepth - 1,
+            -beta,
+            -alpha,
+            poll,
+        )?;
+        let score = -child_result.score;
+        let replace = score > best.score
+            || (score == best.score
+                && best
+                    .pv
+                    .first()
+                    .map(|uci| m.uci.as_str() < uci.as_str())
+                    .unwrap_or(false));
+        if replace {
+            let mut pv = Vec::with_capacity(child_result.pv.len() + 1);
+            pv.push(m.uci.clone());
+            pv.extend(child_result.pv);
+            best = SearchResult { score, pv };
+        }
+        if score > alpha {
+            alpha = score;
+        }
+        if alpha >= beta {
+            break;
+        }
+    }
+    Some(best)
 }
 
-fn make_candidates(
-    root_moves: &[Move],
-    results: Vec<SearchResult>,
-    depth: u32,
-    root_turn: Color,
-) -> Vec<Candidate> {
-    let mut rows: Vec<(String, SearchResult)> = root_moves
-        .iter()
-        .map(|m| m.uci.clone())
-        .zip(results)
-        .collect();
-    rows.sort_by(|a, b| b.1.score.cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
-
-    rows.into_iter()
-        .enumerate()
-        .map(|(index, (uci, result))| {
-            let SearchResult { score, pv: tail } = result;
-            let mut pv = Vec::with_capacity(tail.len() + 1);
-            pv.push(uci.clone());
-            pv.extend(tail);
-            Candidate {
-                rank: index as u32 + 1,
-                score: to_white_score(score, root_turn),
-                depth,
-                move_uci: uci,
-                pv,
-            }
-        })
-        .collect()
-}
-
-fn negamax(
+fn negamax<P: Poll>(
     board: &Board,
     depth: u32,
     ply: u32,
     mut alpha: i32,
     beta: i32,
-    control: &Control<'_>,
+    poll: &mut P,
 ) -> Option<SearchResult> {
     if depth == 0 {
-        return qsearch(board, ply, 0, alpha, beta, control);
+        return quiescence(board, ply, MAX_QDEPTH, alpha, beta, poll);
     }
-    if control.tick() {
+    if poll.tick() {
         return None;
     }
-
-    let moves = board.legal_moves();
+    let mut moves = board.legal_moves();
     if moves.is_empty() {
         return Some(terminal_result(board, ply));
     }
-    // The board adapter does not expose repetition history, so only its
-    // terminal draw rules are considered here.
     if board.is_draw() {
-        return Some(draw_result());
+        return Some(SearchResult {
+            score: 0,
+            pv: Vec::new(),
+        });
     }
-
-    let ordered = order_moves(board, moves);
+    order_moves(&mut moves);
     let mut best: Option<SearchResult> = None;
-    for m in ordered {
-        if control.aborted() {
+    for m in moves {
+        if poll.tick() {
             return None;
         }
         let mut child = board.clone();
         if child.play(&m).is_err() {
-            return None;
+            continue;
         }
-        let child_result = negamax(&child, depth - 1, ply + 1, -beta, -alpha, control)?;
+        let child_result = negamax(
+            &child,
+            depth - 1,
+            ply.saturating_add(1),
+            -beta,
+            -alpha,
+            poll,
+        )?;
         let score = -child_result.score;
-        let replace = match best.as_ref() {
+        let replace = match &best {
             None => true,
             Some(previous) => {
                 score > previous.score
@@ -368,7 +527,7 @@ fn negamax(
                         && previous
                             .pv
                             .first()
-                            .map(|first| m.uci.as_str() < first.as_str())
+                            .map(|uci| m.uci.as_str() < uci.as_str())
                             .unwrap_or(false))
             }
         };
@@ -385,607 +544,478 @@ fn negamax(
             break;
         }
     }
-    best
+    Some(best.unwrap_or(SearchResult {
+        score: 0,
+        pv: Vec::new(),
+    }))
 }
 
-fn qsearch(
+fn root_sequential(
     board: &Board,
-    ply: u32,
-    qply: u32,
-    mut alpha: i32,
-    beta: i32,
-    control: &Control<'_>,
-) -> Option<SearchResult> {
-    if control.tick() {
-        return None;
-    }
-
-    let moves = board.legal_moves();
-    if moves.is_empty() {
-        return Some(terminal_result(board, ply));
-    }
-    if board.is_draw() {
-        return Some(draw_result());
-    }
-
-    let in_check = board.is_check();
-    let stand_score = evaluate_side(board);
-    let mut best: Option<SearchResult> = None;
-    if !in_check {
-        best = Some(SearchResult {
-            score: stand_score,
-            pv: Vec::new(),
-        });
-        if stand_score >= beta {
-            return best;
-        }
-        if stand_score > alpha {
-            alpha = stand_score;
-        }
-        if qply >= MAX_QPLY {
-            return best;
-        }
-    } else if qply >= MAX_QPLY {
-        // At the selective-search cap a static value is only a heuristic;
-        // terminal positions were already handled above.
-        return Some(SearchResult {
-            score: stand_score,
-            pv: Vec::new(),
-        });
-    }
-
-    let mut ordered = order_moves(board, moves);
-    if !in_check {
-        ordered.retain(|m| m.captured.is_some() || m.promotion.is_some());
-    }
-
-    for m in ordered {
-        if control.aborted() {
+    moves: &[Move],
+    depth: u32,
+    ctx: &mut SearchContext<'_>,
+) -> Option<Vec<RootResult>> {
+    let mut poll = ContextPoll { ctx };
+    let mut results = Vec::with_capacity(moves.len());
+    for m in moves {
+        if poll.tick() {
             return None;
         }
         let mut child = board.clone();
-        if child.play(&m).is_err() {
+        if child.play(m).is_err() {
             return None;
         }
-        let child_result = qsearch(&child, ply + 1, qply + 1, -beta, -alpha, control)?;
-        let score = -child_result.score;
-        let replace = match best.as_ref() {
-            None => true,
-            Some(previous) => {
-                score > previous.score
-                    || (score == previous.score
-                        && !previous.pv.is_empty()
-                        && m.uci < previous.pv[0])
-            }
+        // Full-window root searches make every root score independent of
+        // move order and of which worker computed it.
+        let child_result = negamax(&child, depth - 1, 1, -INF, INF, &mut poll)?;
+        let mut pv = Vec::with_capacity(child_result.pv.len() + 1);
+        pv.push(m.uci.clone());
+        pv.extend(child_result.pv);
+        results.push(RootResult {
+            uci: m.uci.clone(),
+            score: -child_result.score,
+            pv,
+        });
+    }
+    Some(results)
+}
+
+fn worker_root(
+    board: &Board,
+    moves: Vec<Move>,
+    depth: u32,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> (Option<Vec<RootResult>>, u64) {
+    let mut poll = WorkerPoll {
+        deadline,
+        cancel,
+        nodes: 0,
+    };
+    let mut results = Vec::with_capacity(moves.len());
+    for m in moves {
+        if poll.tick() {
+            return (None, poll.nodes);
+        }
+        let mut child = board.clone();
+        if child.play(&m).is_err() {
+            return (None, poll.nodes);
+        }
+        let child_result = match negamax(&child, depth - 1, 1, -INF, INF, &mut poll) {
+            Some(result) => result,
+            None => return (None, poll.nodes),
         };
-        if replace {
-            let mut pv = Vec::with_capacity(child_result.pv.len() + 1);
-            pv.push(m.uci.clone());
-            pv.extend(child_result.pv);
-            best = Some(SearchResult { score, pv });
+        let mut pv = Vec::with_capacity(child_result.pv.len() + 1);
+        pv.push(m.uci.clone());
+        pv.extend(child_result.pv);
+        results.push(RootResult {
+            uci: m.uci.clone(),
+            score: -child_result.score,
+            pv,
+        });
+    }
+    (Some(results), poll.nodes)
+}
+
+fn root_parallel(
+    board: &Board,
+    moves: &[Move],
+    depth: u32,
+    ctx: &mut SearchContext<'_>,
+    workers: usize,
+) -> Option<Vec<RootResult>> {
+    let workers = workers.min(moves.len()).max(1);
+    if workers == 1 {
+        return root_sequential(board, moves, depth, ctx);
+    }
+    let mut all = Vec::with_capacity(moves.len());
+    let mut total_nodes = 0u64;
+    let mut aborted = false;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for worker in 0..workers {
+            let worker_board = board.clone();
+            let worker_moves: Vec<Move> = moves
+                .iter()
+                .skip(worker)
+                .step_by(workers)
+                .cloned()
+                .collect();
+            let deadline = ctx.deadline;
+            let cancel = ctx.cancel;
+            handles.push(
+                scope.spawn(move || {
+                    worker_root(&worker_board, worker_moves, depth, deadline, cancel)
+                }),
+            );
         }
-        if score > alpha {
-            alpha = score;
+        for handle in handles {
+            match handle.join() {
+                Ok((result, nodes)) => {
+                    total_nodes = total_nodes.saturating_add(nodes);
+                    match result {
+                        Some(mut result) => all.append(&mut result),
+                        None => aborted = true,
+                    }
+                }
+                Err(_) => aborted = true,
+            }
         }
-        if alpha >= beta {
+    });
+    ctx.nodes = ctx.nodes.saturating_add(total_nodes);
+    if aborted || all.len() != moves.len() {
+        None
+    } else {
+        Some(all)
+    }
+}
+
+fn make_candidates(mut results: Vec<RootResult>, turn: Color, depth: u32) -> Vec<Candidate> {
+    results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.uci.cmp(&b.uci)));
+    results
+        .into_iter()
+        .enumerate()
+        .map(|(index, result)| Candidate {
+            rank: (index + 1) as u32,
+            score: public_score(result.score, turn),
+            depth,
+            move_uci: result.uci,
+            pv: result.pv,
+        })
+        .collect()
+}
+
+fn static_output(
+    board: &Board,
+    moves: &[Move],
+    ctx: &mut SearchContext<'_>,
+) -> Option<SearchOutput> {
+    let mut results = Vec::with_capacity(moves.len());
+    for m in moves {
+        if ctx.cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut child = board.clone();
+        let score = if child.play(m).is_ok() {
+            if child.is_checkmate() {
+                MATE - 100
+            } else if child.is_draw() {
+                0
+            } else {
+                -side_eval(&child)
+            }
+        } else {
+            // Legal moves returned by Board should always play. Keep the
+            // ranking complete even if an adapter error occurs.
+            -side_eval(board)
+        };
+        results.push(RootResult {
+            uci: m.uci.clone(),
+            score,
+            pv: vec![m.uci.clone()],
+        });
+    }
+    Some(SearchOutput {
+        depth: 0,
+        nodes: ctx.nodes,
+        ranked: make_candidates(results, board.turn(), 0),
+    })
+}
+
+fn finish_output(
+    board: &Board,
+    moves: &[Move],
+    ctx: &mut SearchContext<'_>,
+    last: Option<(u32, Vec<Candidate>)>,
+) -> Option<SearchOutput> {
+    match last {
+        Some((depth, ranked)) => Some(SearchOutput {
+            depth,
+            nodes: ctx.nodes,
+            ranked,
+        }),
+        None => static_output(board, moves, ctx),
+    }
+}
+
+fn search_impl(
+    board: &Board,
+    req: &SearchRequest,
+    ctx: &mut SearchContext<'_>,
+    parallel: bool,
+) -> Option<SearchOutput> {
+    if ctx.cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    let mut moves = board.legal_moves();
+    if moves.is_empty() {
+        return Some(SearchOutput {
+            depth: 0,
+            nodes: ctx.nodes,
+            ranked: Vec::new(),
+        });
+    }
+    moves.sort_by(|a, b| a.uci.cmp(&b.uci));
+    if req.max_depth == 0 || Instant::now() >= ctx.deadline {
+        return static_output(board, &moves, ctx);
+    }
+
+    let workers = if parallel {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(MAX_WORKERS)
+            .min(moves.len())
+            .max(1)
+    } else {
+        1
+    };
+    let mut last: Option<(u32, Vec<Candidate>)> = None;
+    for depth in 1..=req.max_depth {
+        if ctx.cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        if Instant::now() >= ctx.deadline {
             break;
         }
-    }
-    best
-}
-
-fn terminal_result(board: &Board, ply: u32) -> SearchResult {
-    let score = if board.is_check() {
-        -MATE + ply as i32
-    } else {
-        0
-    };
-    SearchResult {
-        score,
-        pv: Vec::new(),
-    }
-}
-
-fn draw_result() -> SearchResult {
-    SearchResult {
-        score: 0,
-        pv: Vec::new(),
-    }
-}
-
-fn order_moves(board: &Board, mut moves: Vec<Move>) -> Vec<Move> {
-    moves.sort_by(|a, b| {
-        move_order_score(board, b)
-            .cmp(&move_order_score(board, a))
-            .then_with(|| a.uci.cmp(&b.uci))
-    });
-    moves
-}
-
-fn move_order_score(board: &Board, m: &Move) -> i32 {
-    let attacker = board
-        .piece_at(m.from)
-        .map(|(_, kind)| kind.material_value())
-        .unwrap_or(0);
-    let victim = m.captured.map(|kind| kind.material_value()).unwrap_or(0);
-    let promotion = m.promotion.map(|kind| kind.material_value()).unwrap_or(0);
-    victim * 10 - attacker / 10 + promotion * 2
-}
-
-fn evaluate_side(board: &Board) -> i32 {
-    let white = evaluate_white(board);
-    if board.turn() == Color::White {
-        white
-    } else {
-        -white
-    }
-}
-
-fn color_index(color: Color) -> usize {
-    match color {
-        Color::White => 0,
-        Color::Black => 1,
-    }
-}
-
-fn square_index(sq: Square) -> usize {
-    (sq.rank() * 8 + sq.file()) as usize
-}
-
-fn evaluate_white(board: &Board) -> i32 {
-    let pieces: Vec<_> = board.pieces_iter().collect();
-    let mut mg = 0i32;
-    let mut eg = 0i32;
-    let mut pawn_files = [[0u8; 8]; 2];
-    let mut bishops = [0u8; 2];
-    let mut phase = 0i32;
-
-    for (sq, color, kind) in pieces.iter().copied() {
-        let sign = if color == Color::White { 1 } else { -1 };
-        let material = kind.material_value();
-        mg += sign * material;
-        eg += sign * material;
-
-        let (piece_mg, piece_eg) = pst_value(kind, sq, color);
-        mg += sign * piece_mg;
-        eg += sign * piece_eg;
-
-        let ci = color_index(color);
-        if kind == PieceKind::Pawn {
-            pawn_files[ci][sq.file() as usize] += 1;
-        }
-        if kind == PieceKind::Bishop {
-            bishops[ci] += 1;
-        }
-        match kind {
-            PieceKind::Knight | PieceKind::Bishop => phase += 1,
-            PieceKind::Rook => phase += 2,
-            PieceKind::Queen => phase += 4,
-            _ => {}
-        }
-    }
-    phase = phase.min(24);
-
-    // Attack mobility is a cheap positional proxy which does not generate
-    // legal moves for every piece at every leaf.
-    let white_attacks = board.attacked_by(Color::White);
-    let black_attacks = board.attacked_by(Color::Black);
-    let attack_difference = white_attacks.len() as i32 - black_attacks.len() as i32;
-    mg += attack_difference * 2;
-    eg += attack_difference;
-
-    // Pawn structure: doubled, isolated and passed pawns.
-    const PASSED_MG: [i32; 8] = [0, 0, 8, 16, 28, 45, 70, 100];
-    const PASSED_EG: [i32; 8] = [0, 0, 15, 30, 55, 90, 140, 220];
-    for (sq, color, kind) in pieces.iter().copied() {
-        if kind != PieceKind::Pawn {
-            continue;
-        }
-        let ci = color_index(color);
-        let file = sq.file();
-        let rank = sq.rank();
-        let relative_rank = if color == Color::White {
-            rank
+        let results = if parallel {
+            root_parallel(board, &moves, depth, ctx, workers)
         } else {
-            7 - rank
+            root_sequential(board, &moves, depth, ctx)
         };
-        let mut adjacent_friendly = 0;
-        if file > 0 && pawn_files[ci][(file - 1) as usize] > 0 {
-            adjacent_friendly += 1;
-        }
-        if file < 7 && pawn_files[ci][(file + 1) as usize] > 0 {
-            adjacent_friendly += 1;
-        }
-        if pawn_files[ci][file as usize] > 1 {
-            mg -= 10;
-            eg -= 16;
-        }
-        if adjacent_friendly == 0 {
-            mg -= 14;
-            eg -= 18;
-        } else {
-            mg += 3;
-            eg += 4;
-        }
-
-        let mut passed = true;
-        for (enemy_sq, enemy_color, enemy_kind) in pieces.iter().copied() {
-            if enemy_kind != PieceKind::Pawn || enemy_color == color {
-                continue;
+        let Some(results) = results else {
+            if ctx.cancel.load(Ordering::SeqCst) {
+                return None;
             }
-            let enemy_file = enemy_sq.file();
-            let enemy_rank = enemy_sq.rank();
-            let ahead = if color == Color::White {
-                enemy_rank > rank
-            } else {
-                enemy_rank < rank
-            };
-            if enemy_file.abs_diff(file) <= 1 && ahead {
-                passed = false;
-                break;
-            }
-        }
-        if passed {
-            mg += PASSED_MG[relative_rank as usize];
-            eg += PASSED_EG[relative_rank as usize];
-        }
-    }
-
-    // Rooks benefit from open and semi-open files.
-    for (sq, color, kind) in pieces.iter().copied() {
-        if kind != PieceKind::Rook {
-            continue;
-        }
-        let ci = color_index(color);
-        let file = sq.file() as usize;
-        if pawn_files[ci][file] == 0 {
-            mg += 8;
-            eg += 12;
-            if pawn_files[1 - ci][file] == 0 {
-                mg += 10;
-                eg += 18;
-            }
-        }
-    }
-
-    for color in [Color::White, Color::Black] {
-        let ci = color_index(color);
-        let sign = if color == Color::White { 1 } else { -1 };
-        if bishops[ci] >= 2 {
-            mg += sign * 25;
-            eg += sign * 45;
-        }
-    }
-
-    // King shelter and attacks around the king are middlegame terms; the
-    // endgame king table instead rewards centralization.
-    for color in [Color::White, Color::Black] {
-        let Some(king) = board.king_square(color) else {
-            continue;
+            break;
         };
-        let sign = if color == Color::White { 1 } else { -1 };
-        let enemy_attacks = if color == Color::White {
-            &black_attacks
-        } else {
-            &white_attacks
-        };
-        let mut shelter = 0i32;
-        for file_delta in -1i8..=1 {
-            for rank_delta in 1..=2i8 {
-                let file = king.file() as i8 + file_delta;
-                let rank = if color == Color::White {
-                    king.rank() as i8 + rank_delta
-                } else {
-                    king.rank() as i8 - rank_delta
-                };
-                if (0..8).contains(&file) && (0..8).contains(&rank) {
-                    let sq = Square::from_coords(file as u8, rank as u8);
-                    if board.piece_at(sq) == Some((color, PieceKind::Pawn)) {
-                        shelter += 1;
-                    }
-                }
-            }
+        if results.len() != moves.len() {
+            break;
         }
-        mg += sign * shelter * 3;
-
-        let mut attacked_neighbors = 0i32;
-        for file_delta in -1i8..=1 {
-            for rank_delta in -1i8..=1 {
-                if file_delta == 0 && rank_delta == 0 {
-                    continue;
-                }
-                let file = king.file() as i8 + file_delta;
-                let rank = king.rank() as i8 + rank_delta;
-                if (0..8).contains(&file) && (0..8).contains(&rank) {
-                    let sq = Square::from_coords(file as u8, rank as u8);
-                    if enemy_attacks.contains(&sq) {
-                        attacked_neighbors += 1;
-                    }
-                }
-            }
+        let ranked = make_candidates(results, board.turn(), depth);
+        if let Some(progress) = ctx.progress.as_ref() {
+            progress(depth, &ranked, ctx.nodes);
         }
-        mg -= sign * attacked_neighbors * 3;
-        eg -= sign * attacked_neighbors;
+        last = Some((depth, ranked));
     }
-
-    let mut score = (mg * phase + eg * (24 - phase)) / 24;
-    // A small tempo term makes the side to move prefer active play without
-    // changing the White-perspective convention of the public output.
-    if board.turn() == Color::White {
-        score += 8;
-    } else {
-        score -= 8;
+    if ctx.cancel.load(Ordering::SeqCst) {
+        return None;
     }
-    score
+    finish_output(board, &moves, ctx, last)
 }
 
-fn pst_value(kind: PieceKind, sq: Square, color: Color) -> (i32, i32) {
-    let index = if color == Color::White {
-        square_index(sq)
-    } else {
-        square_index(Square::from_coords(sq.file(), 7 - sq.rank()))
-    };
-    let (mg, eg) = match kind {
-        PieceKind::Pawn => (PAWN_MG, PAWN_EG),
-        PieceKind::Knight => (KNIGHT_PST, KNIGHT_PST),
-        PieceKind::Bishop => (BISHOP_PST, BISHOP_PST),
-        PieceKind::Rook => (ROOK_MG, ROOK_EG),
-        PieceKind::Queen => (QUEEN_PST, QUEEN_PST),
-        PieceKind::King => (KING_MG, KING_EG),
-    };
-    (mg[index], eg[index])
-}
+impl ChessEngine for Mistral5NanoEngine {
+    fn info(&self) -> EngineInfo {
+        info()
+    }
 
-// Tables are written from White's point of view, rank 1 first. Black uses
-// the rank-mirrored square, so both colors share the same tables.
-const PAWN_MG: [i32; 64] = [
-    0, 0, 0, 0, 0, 0, 0, 0, // rank 1
-    0, 0, 0, 0, 0, 0, 0, 0, // rank 2
-    4, 4, 4, 4, 4, 4, 4, 4, // rank 3
-    8, 8, 12, 16, 16, 12, 8, 8, // rank 4
-    12, 12, 20, 24, 24, 20, 12, 12, // rank 5
-    16, 16, 24, 32, 32, 24, 16, 16, // rank 6
-    24, 24, 36, 48, 48, 36, 24, 24, // rank 7
-    0, 0, 0, 0, 0, 0, 0, 0, // rank 8
-];
-const PAWN_EG: [i32; 64] = [
-    0, 0, 0, 0, 0, 0, 0, 0, // rank 1
-    0, 0, 0, 0, 0, 0, 0, 0, // rank 2
-    8, 8, 8, 8, 8, 8, 8, 8, // rank 3
-    16, 16, 16, 16, 16, 16, 16, 16, // rank 4
-    28, 28, 28, 28, 28, 28, 28, 28, // rank 5
-    45, 45, 45, 45, 45, 45, 45, 45, // rank 6
-    70, 70, 70, 70, 70, 70, 70, 70, // rank 7
-    0, 0, 0, 0, 0, 0, 0, 0, // rank 8
-];
-const KNIGHT_PST: [i32; 64] = [
-    -50, -40, -30, -30, -30, -30, -40, -50, // rank 1
-    -40, -20, 0, 0, 0, 0, -20, -40, // rank 2
-    -30, 0, 10, 15, 15, 10, 0, -30, // rank 3
-    -30, 5, 15, 20, 20, 15, 5, -30, // rank 4
-    -30, 5, 15, 20, 20, 15, 5, -30, // rank 5
-    -30, 0, 10, 15, 15, 10, 0, -30, // rank 6
-    -40, -20, 0, 5, 5, 0, -20, -40, // rank 7
-    -50, -40, -30, -30, -30, -30, -40, -50, // rank 8
-];
-const BISHOP_PST: [i32; 64] = [
-    -20, -10, -10, -10, -10, -10, -10, -20, // rank 1
-    -10, 0, 0, 0, 0, 0, 0, -10, // rank 2
-    -10, 0, 5, 10, 10, 5, 0, -10, // rank 3
-    -10, 5, 5, 10, 10, 5, 5, -10, // rank 4
-    -10, 5, 5, 10, 10, 5, 5, -10, // rank 5
-    -10, 0, 5, 10, 10, 5, 0, -10, // rank 6
-    -10, 0, 0, 0, 0, 0, 0, -10, // rank 7
-    -20, -10, -10, -10, -10, -10, -10, -20, // rank 8
-];
-const ROOK_MG: [i32; 64] = [
-    0, 0, 0, 0, 0, 0, 0, 0, // rank 1
-    4, 4, 4, 4, 4, 4, 4, 4, // rank 2
-    4, 4, 4, 4, 4, 4, 4, 4, // rank 3
-    8, 8, 8, 8, 8, 8, 8, 8, // rank 4
-    8, 8, 8, 8, 8, 8, 8, 8, // rank 5
-    12, 12, 12, 12, 12, 12, 12, 12, // rank 6
-    16, 16, 16, 16, 16, 16, 16, 16, // rank 7
-    16, 16, 16, 16, 16, 16, 16, 16, // rank 8
-];
-const ROOK_EG: [i32; 64] = [
-    0, 0, 0, 0, 0, 0, 0, 0, // rank 1
-    6, 6, 6, 6, 6, 6, 6, 6, // rank 2
-    6, 6, 6, 6, 6, 6, 6, 6, // rank 3
-    10, 10, 10, 10, 10, 10, 10, 10, // rank 4
-    10, 10, 10, 10, 10, 10, 10, 10, // rank 5
-    14, 14, 14, 14, 14, 14, 14, 14, // rank 6
-    18, 18, 18, 18, 18, 18, 18, 18, // rank 7
-    18, 18, 18, 18, 18, 18, 18, 18, // rank 8
-];
-const QUEEN_PST: [i32; 64] = [
-    -10, -10, -10, -10, -10, -10, -10, -10, // rank 1
-    -5, -5, -5, -5, -5, -5, -5, -5, // rank 2
-    0, 0, 5, 5, 5, 5, 0, 0, // rank 3
-    0, 0, 5, 10, 10, 5, 0, 0, // rank 4
-    0, 0, 5, 10, 10, 5, 0, 0, // rank 5
-    0, 0, 5, 5, 5, 5, 0, 0, // rank 6
-    -5, -5, -5, -5, -5, -5, -5, -5, // rank 7
-    -10, -10, -10, -10, -10, -10, -10, -10, // rank 8
-];
-const KING_MG: [i32; 64] = [
-    20, 30, 10, 0, 0, 10, 30, 20, // rank 1
-    20, 20, 0, 0, 0, 0, 20, 20, // rank 2
-    -10, -10, -20, -20, -20, -20, -10, -10, // rank 3
-    -20, -20, -30, -30, -30, -30, -20, -20, // rank 4
-    -20, -20, -30, -30, -30, -30, -20, -20, // rank 5
-    -20, -20, -30, -30, -30, -30, -20, -20, // rank 6
-    -20, -20, -30, -30, -30, -30, -20, -20, // rank 7
-    -30, -30, -30, -30, -30, -30, -30, -30, // rank 8
-];
-const KING_EG: [i32; 64] = [
-    -20, -10, 0, 0, 0, 0, -10, -20, // rank 1
-    -10, 0, 10, 10, 10, 10, 0, -10, // rank 2
-    0, 10, 20, 20, 20, 20, 10, 0, // rank 3
-    0, 10, 20, 30, 30, 20, 10, 0, // rank 4
-    0, 10, 20, 30, 30, 20, 10, 0, // rank 5
-    0, 10, 20, 20, 20, 20, 10, 0, // rank 6
-    -10, 0, 10, 10, 10, 10, 0, -10, // rank 7
-    -20, -10, 0, 0, 0, 0, -10, -20, // rank 8
-];
+    fn search(
+        &mut self,
+        board: &Board,
+        req: &SearchRequest,
+        ctx: &mut SearchContext<'_>,
+    ) -> Option<SearchOutput> {
+        search_impl(board, req, ctx, true)
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{Score, SearchPurpose};
+    use crate::engine::SearchPurpose;
     use std::time::Duration;
 
-    fn run(fen: &str, max_depth: u32, time_ms: u64) -> Option<SearchOutput> {
-        let board = Board::from_fen(fen).expect("valid test FEN");
-        let request = SearchRequest {
-            engine_id: "mistral5nano",
+    fn run<E: ChessEngine>(
+        engine: &mut E,
+        board: &Board,
+        max_depth: u32,
+        time_ms: u64,
+    ) -> SearchOutput {
+        let cancel = AtomicBool::new(false);
+        let req = SearchRequest {
+            engine_id: engine.info().id,
             fen: board.to_fen(),
-            request_id: 0,
-            purpose: SearchPurpose::Analysis,
-            multipv: 1,
+            request_id: 1,
+            purpose: SearchPurpose::Match,
+            multipv: 0,
             max_depth,
             time_ms,
-            seed: 0,
+            seed: 7,
         };
-        let cancel = AtomicBool::new(false);
         let mut ctx = SearchContext {
             deadline: Instant::now() + Duration::from_millis(time_ms),
             cancel: &cancel,
             nodes: 0,
             progress: None,
         };
-        create().search(&board, &request, &mut ctx)
+        engine
+            .search(board, &req, &mut ctx)
+            .expect("engine returned None without cancellation")
     }
 
-    fn assert_legal_pvs(fen: &str, output: &SearchOutput) {
-        let original = Board::from_fen(fen).expect("valid test FEN");
-        let mut expected: Vec<String> = original.legal_moves().into_iter().map(|m| m.uci).collect();
-        let mut actual: Vec<String> = output
-            .ranked
-            .iter()
-            .map(|candidate| candidate.move_uci.clone())
-            .collect();
-        expected.sort();
-        actual.sort();
-        assert_eq!(
-            actual, expected,
-            "ranking must contain every legal move once"
-        );
-
-        for (index, candidate) in output.ranked.iter().enumerate() {
-            assert_eq!(candidate.rank, index as u32 + 1);
-            assert!(!candidate.pv.is_empty());
-            assert_eq!(candidate.pv[0].as_str(), candidate.move_uci.as_str());
-            let mut replay = original.clone();
+    fn assert_legal(board: &Board, output: &SearchOutput) {
+        assert_eq!(output.ranked.len(), board.legal_moves().len());
+        for candidate in &output.ranked {
+            assert_eq!(
+                candidate.pv.first().map(String::as_str),
+                Some(candidate.move_uci.as_str())
+            );
+            let mut position = board.clone();
             for uci in &candidate.pv {
-                replay
-                    .play_uci(uci)
-                    .unwrap_or_else(|error| panic!("illegal PV {uci}: {error}"));
+                let m = position
+                    .legal_moves()
+                    .into_iter()
+                    .find(|m| m.uci == *uci)
+                    .unwrap_or_else(|| panic!("illegal PV move {uci}"));
+                position.play(&m).expect("legal PV move failed");
             }
         }
+        for m in board.legal_moves() {
+            assert!(output.ranked.iter().any(|c| c.move_uci == m.uci));
+        }
+    }
+
+    fn assert_best(board: &Board, output: &SearchOutput, uci: &str) {
+        assert_eq!(
+            output.ranked.first().map(|c| c.move_uci.as_str()),
+            Some(uci)
+        );
+        assert_legal(board, output);
     }
 
     #[test]
-    fn finds_white_mate_in_one() {
-        let fen = "6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1";
-        let output = run(fen, 1, 1000).expect("search result");
-        assert_eq!(output.ranked[0].move_uci, "e1e8");
+    fn conformance_positions() {
+        let cases = [
+            ("6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1", "e1e8"),
+            ("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1", "d1d5"),
+            ("8/P7/8/8/8/8/k6K/8 w - - 0 1", "a7a8q"),
+            ("3rk3/8/8/8/3Q4/8/8/4K3 b - - 0 1", "d8d4"),
+            ("4r1k1/8/8/8/8/8/5PPP/6K1 b - - 0 1", "e8e1"),
+        ];
+        for (fen, best) in cases {
+            let board = Board::from_fen(fen).expect("valid conformance FEN");
+            let output = run(&mut create(), &board, 2, 500);
+            assert_best(&board, &output, best);
+        }
+        let stalemate =
+            Board::from_fen("k7/8/1Q6/8/8/8/8/K7 b - - 0 1").expect("valid stalemate FEN");
+        let output = run(&mut create(), &stalemate, 2, 500);
+        assert!(output.ranked.is_empty());
+        assert_eq!(output.depth, 0);
+    }
+
+    #[test]
+    fn mate_scores_have_white_perspective() {
+        let white = Board::from_fen("6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1").expect("valid mate FEN");
+        let output = run(&mut create(), &white, 1, 500);
         match &output.ranked[0].score {
             Score::Mate(n) => assert_eq!(*n, 1),
-            _ => panic!("expected mate score"),
+            _ => panic!("expected White Mate(1)"),
         }
-        assert_legal_pvs(fen, &output);
-    }
-
-    #[test]
-    fn captures_free_white_queen() {
-        let fen = "4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1";
-        let output = run(fen, 1, 1000).expect("search result");
-        assert_eq!(output.ranked[0].move_uci, "d1d5");
-        assert_legal_pvs(fen, &output);
-    }
-
-    #[test]
-    fn promotes_to_queen() {
-        let fen = "8/P7/8/8/8/8/k6K/8 w - - 0 1";
-        let output = run(fen, 1, 1000).expect("search result");
-        assert_eq!(output.ranked[0].move_uci, "a7a8q");
-        assert_legal_pvs(fen, &output);
-    }
-
-    #[test]
-    fn captures_free_black_queen() {
-        let fen = "3rk3/8/8/8/3Q4/8/8/4K3 b - - 0 1";
-        let output = run(fen, 1, 1000).expect("search result");
-        assert_eq!(output.ranked[0].move_uci, "d8d4");
-        match &output.ranked[0].score {
-            Score::Cp(cp) => assert!(*cp < 0),
-            Score::Mate(n) => assert!(*n < 0),
-        }
-        assert_legal_pvs(fen, &output);
-    }
-
-    #[test]
-    fn finds_black_mate_in_one() {
-        let fen = "4r1k1/8/8/8/8/8/5PPP/6K1 b - - 0 1";
-        let output = run(fen, 1, 1000).expect("search result");
-        assert_eq!(output.ranked[0].move_uci, "e8e1");
+        let black = Board::from_fen("4r1k1/8/8/8/8/8/5PPP/6K1 b - - 0 1").expect("valid mate FEN");
+        let output = run(&mut create(), &black, 1, 500);
         match &output.ranked[0].score {
             Score::Mate(n) => assert_eq!(*n, -1),
-            _ => panic!("expected mate score"),
+            _ => panic!("expected Black Mate(-1)"),
         }
-        assert_legal_pvs(fen, &output);
     }
 
     #[test]
-    fn returns_empty_ranking_for_stalemate() {
-        let output = run("k7/8/1Q6/8/8/8/8/K7 b - - 0 1", 3, 1000).expect("terminal search result");
-        assert_eq!(output.depth, 0);
-        assert!(output.ranked.is_empty());
+    fn turn_only_change_has_only_tempo_difference() {
+        let white = Board::startpos();
+        let black = Board::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1")
+            .expect("valid turn-flipped FEN");
+        // Startpos is full middlegame phase: tempo contributes +10/-10.
+        assert_eq!(evaluate_white(&white) - evaluate_white(&black), 20);
     }
 
     #[test]
-    fn root_results_are_independent_of_worker_count() {
+    fn tiny_budgets_return_complete_rankings() {
         let board = Board::startpos();
-        let mut moves = board.legal_moves();
-        moves.sort_by(|a, b| a.uci.cmp(&b.uci));
-        let cancel = AtomicBool::new(false);
-        let single_control = Control::new(Instant::now() + Duration::from_secs(30), &cancel);
-        let single =
-            root_iteration(&board, &moves, 2, &single_control, 1).expect("single-worker iteration");
-        let multi_control = Control::new(Instant::now() + Duration::from_secs(30), &cancel);
-        let multi =
-            root_iteration(&board, &moves, 2, &multi_control, 4).expect("multi-worker iteration");
-        assert_eq!(single.len(), multi.len());
-        for (single, multi) in single.iter().zip(multi.iter()) {
-            assert_eq!(single.score, multi.score);
-            assert_eq!(single.pv, multi.pv);
+        let output = run(&mut create(), &board, 4, 50);
+        assert!(output.depth >= 1);
+        assert_legal(&board, &output);
+        let start = Instant::now();
+        let output = run(&mut create(), &board, 4, 1);
+        assert!(start.elapsed() <= Duration::from_secs(2));
+        assert_legal(&board, &output);
+    }
+
+    struct NoAbort;
+
+    impl Poll for NoAbort {
+        fn tick(&mut self) -> bool {
+            false
         }
     }
 
     #[test]
-    fn start_position_completes_depth_one_within_fifty_ms() {
-        let output = run(
-            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-            4,
-            50,
-        )
-        .expect("depth one should complete");
-        assert!(output.depth >= 1);
-        assert_legal_pvs(
-            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-            &output,
-        );
+    fn quiescence_resolves_checks_and_honors_cap() {
+        let checked = Board::from_fen("r7/8/8/8/8/2k5/8/K7 w - - 0 1").expect("valid checked FEN");
+        assert!(checked.is_check());
+        let evasions = checked.legal_moves();
+        assert_eq!(evasions.len(), 1);
+        assert_eq!(evasions[0].uci, "a1b1");
+
+        let mut poll = NoAbort;
+        let result = quiescence(&checked, 0, MAX_QDEPTH, -INF, INF, &mut poll)
+            .expect("checked quiescence completed");
+        assert_eq!(result.pv.first().map(String::as_str), Some("a1b1"));
+        assert!(result.score > -INF);
+
+        let capped =
+            quiescence(&checked, 0, 0, -INF, INF, &mut poll).expect("capped quiescence completed");
+        assert_eq!(capped.score, side_eval(&checked));
+        assert!(capped.pv.is_empty());
+
+        let mate = Board::from_fen("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1").expect("valid mate FEN");
+        assert!(mate.is_checkmate());
+        let result = quiescence(&mate, 0, MAX_QDEPTH, -INF, INF, &mut poll)
+            .expect("mate quiescence completed");
+        assert_eq!(result.score, checkmate_value(0));
+        assert!(result.pv.is_empty());
     }
 
     #[test]
-    fn one_ms_budget_returns_promptly() {
-        let start = Instant::now();
-        let _ = run(
-            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-            4,
-            1,
-        );
-        assert!(start.elapsed() < Duration::from_secs(2));
+    fn sequential_and_parallel_rankings_agree() {
+        let board = Board::startpos();
+        let cancel = AtomicBool::new(false);
+        let req = SearchRequest {
+            engine_id: "mistral5nano",
+            fen: board.to_fen(),
+            request_id: 2,
+            purpose: SearchPurpose::Match,
+            multipv: 0,
+            max_depth: 2,
+            time_ms: 1000,
+            seed: 7,
+        };
+        let mut sequential_ctx = SearchContext {
+            deadline: Instant::now() + Duration::from_millis(1000),
+            cancel: &cancel,
+            nodes: 0,
+            progress: None,
+        };
+        let sequential =
+            search_impl(&board, &req, &mut sequential_ctx, false).expect("sequential search");
+        let mut parallel_ctx = SearchContext {
+            deadline: Instant::now() + Duration::from_millis(1000),
+            cancel: &cancel,
+            nodes: 0,
+            progress: None,
+        };
+        let parallel = search_impl(&board, &req, &mut parallel_ctx, true).expect("parallel search");
+        assert_eq!(sequential.depth, parallel.depth);
+        assert_eq!(sequential.ranked.len(), parallel.ranked.len());
+        for (a, b) in sequential.ranked.iter().zip(parallel.ranked.iter()) {
+            assert_eq!(a.move_uci, b.move_uci);
+            assert_eq!(a.pv, b.pv);
+            match (&a.score, &b.score) {
+                (Score::Cp(x), Score::Cp(y)) => assert_eq!(x, y),
+                (Score::Mate(x), Score::Mate(y)) => assert_eq!(x, y),
+                _ => panic!("score variant mismatch"),
+            }
+        }
     }
 }

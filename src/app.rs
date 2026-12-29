@@ -141,7 +141,6 @@ pub(crate) struct SnapshotData<'a> {
     pub coach_message: Option<&'a str>,
     pub hanging: &'a [String],
     pub engine_status: &'a str,
-    pub level: u8,
     pub language: &'a str,
     pub theme: &'a str,
     pub opponent_engine: &'a str,
@@ -228,7 +227,7 @@ pub(crate) fn build_snapshot_json(d: &SnapshotData) -> String {
         None => "null".to_string(),
     };
     format!(
-        "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}, \"best_move\": {}, \"arrow\": {}, \"pv\": [{}]}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"level\": {}, \"language\": \"{}\", \"theme\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
+        "{{\n  \"timestamp_unix\": {},\n  \"version\": \"{}\",\n  \"mode\": \"{}\",\n  \"board_fen\": \"{}\",\n  \"turn\": \"{}\",\n  \"is_check\": {},\n  \"is_checkmate\": {},\n  \"is_stalemate\": {},\n  \"is_draw\": {},\n  \"status_text\": \"{}\",\n  \"history_uci\": [{}],\n  \"san_history\": [{}],\n  \"last_move\": {},\n  \"selected\": {},\n  \"legal_targets\": [{}],\n  \"hint_move\": {},\n  \"search_depth\": {},\n  \"opponent_pending\": {},\n  \"analysis_pending\": {},\n  \"player_color\": \"{}\",\n  \"flipped\": {},\n  \"candidates\": [{}],\n  \"thinking\": {{\"engine\": {}, \"nodes\": {}, \"max_depth\": {}, \"running\": {}, \"best_move\": {}, \"arrow\": {}, \"pv\": [{}]}},\n  \"coach_message\": {},\n  \"hanging\": [{}],\n  \"engine_status\": \"{}\",\n  \"settings\": {{\"language\": \"{}\", \"theme\": \"{}\", \"opponent_engine\": \"{}\", \"analysis_engine\": \"{}\", \"analysis_on\": {}, \"coach_on\": {}, \"show_hints\": {}, \"match_white\": \"{}\", \"match_black\": \"{}\"}},\n  \"match\": {{\"running\": {}, \"current\": {}, \"total\": {}, \"records\": [{}], \"standings\": [{}]}},\n  \"log_file\": {}\n}}\n",
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|ts| ts.as_secs())
@@ -279,7 +278,6 @@ pub(crate) fn build_snapshot_json(d: &SnapshotData) -> String {
             .collect::<Vec<_>>()
             .join(","),
         esc(d.engine_status),
-        d.level,
         esc(d.language),
         esc(d.theme),
         esc(d.opponent_engine),
@@ -530,7 +528,6 @@ pub(crate) struct GameSave {
     pub(crate) mode: String,
     pub(crate) player_color: String,
     pub(crate) player_current: String,
-    pub(crate) level: u8,
     pub(crate) flipped: bool,
     pub(crate) opponent_engine: String,
     pub(crate) analysis_engine: String,
@@ -546,13 +543,12 @@ impl GameSave {
             .map(|u| format!("\"{}\"", json_escape(u)))
             .collect();
         format!(
-            "{{\n  \"format_version\": 1,\n  \"saved_at_unix\": {saved_at_unix},\n  \"game_start_fen\": \"{}\",\n  \"history_uci\": [{}],\n  \"mode\": \"{}\",\n  \"player_color\": \"{}\",\n  \"player_current\": \"{}\",\n  \"level\": {},\n  \"flipped\": {},\n  \"opponent_engine\": \"{}\",\n  \"analysis_engine\": \"{}\",\n  \"match_white\": \"{}\",\n  \"match_black\": \"{}\"\n}}\n",
+            "{{\n  \"format_version\": 1,\n  \"saved_at_unix\": {saved_at_unix},\n  \"game_start_fen\": \"{}\",\n  \"history_uci\": [{}],\n  \"mode\": \"{}\",\n  \"player_color\": \"{}\",\n  \"player_current\": \"{}\",\n  \"flipped\": {},\n  \"opponent_engine\": \"{}\",\n  \"analysis_engine\": \"{}\",\n  \"match_white\": \"{}\",\n  \"match_black\": \"{}\"\n}}\n",
             json_escape(&self.game_start_fen),
             hist.join(", "),
             json_escape(&self.mode),
             json_escape(&self.player_color),
             json_escape(&self.player_current),
-            self.level,
             self.flipped,
             json_escape(&self.opponent_engine),
             json_escape(&self.analysis_engine),
@@ -573,7 +569,6 @@ impl GameSave {
             mode: crate::settings::get_str(text, "mode").unwrap_or_else(|| "engine".into()),
             player_color: crate::settings::get_str(text, "player_color").unwrap_or_else(|| "white".into()),
             player_current: crate::settings::get_str(text, "player_current").unwrap_or_default(),
-            level: crate::settings::get_int(text, "level").unwrap_or(3).clamp(1, 5) as u8,
             flipped: crate::settings::get_bool(text, "flipped").unwrap_or(false),
             opponent_engine: crate::settings::get_str(text, "opponent_engine")
                 .unwrap_or_else(|| engines::DEFAULT_ENGINE.into()),
@@ -739,7 +734,6 @@ mod tests {
             mode: "two".into(),
             player_color: "white".into(),
             player_current: "black".into(),
-            level: 3,
             flipped: true,
             opponent_engine: "qwen4".into(),
             analysis_engine: "auto".into(),

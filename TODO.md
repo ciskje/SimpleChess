@@ -12,12 +12,288 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `engines`: ENGINE_SPEC clarifications from the mistral5nanopyroclast
+      integration audit — owner question 2026-12-28 (whose fault was the
+      ply-as-moves mate score?): §2.2/§3.2 define `Mate(n)` in moves but
+      §3.2 only demands sign+ordering and §4 only tested mate-in-1 (ply 1 =
+      move 1, so the bug class is invisible); progress "top candidates"
+      count undefined (§3.8 vs §3.11 "merged ranking"); §2.3 board API
+      stale (no `play_trusted`/`pieces_iter`/`attacked_count`/
+      `is_terminal_draw`, so authors use the slow `play()` path the spec
+      lists). Amended ENGINE_SPEC.md only: mate-in-moves definition +
+      conversion formula (§2.2 note, §3.2), a verified mate-in-2
+      conformance row (`3q2k1/4R3/5PP1/8/8/8/8/4R1K1 w`, e7e8, Mate(2);
+      probe-verified on pyroclast twins + qwen4sc, temporary test
+      removed after verification), progress = top `multipv` candidates
+      (§3.8/§3.11 aligned), §2.3 additions (`play_trusted`,
+      `pieces_iter`, `attacked_count`, `is_terminal_draw` + hot-path
+      note) — docs-only: Verified: `engines::tests` 6 passed after the
+      probe removal; gate ALL CHECKS OK (`version=0.14.0.316`);
+      `git diff --check` clean (2026-12-28). Fault split recorded in
+      the reply: the delivered mate conversion broke the §2.2
+      definition, but §3.2/§4 as written could not catch it (only
+      sign/ordering + mate-in-1), and the progress/`play()` items were
+      spec gaps, not author errors
+- [x] `engines`: register the delivered Mistral 5 Nano Pyroclast pair
+      (`mistral5nanopyroclast` multicore + `mistral5nanopyroclastsc`
+      single-core, both v0.3.0, files
+      `src/engines/{multicore/mistral5nanopyroclast,singlecore/mistral5nanopyroclastsc}.rs`)
+      — owner request 2026-12-28; integrator audit before registering:
+      fix mate-score conversion to moves (ply distance via
+      `to_white_score`, was ply labelled as moves), truncate the
+      progress callback to the top MultiPV candidates, and use
+      `Board::play_trusted` in the search hot path (same moves,
+      no behavior change); modules + registry + `feature_keys` +
+      l10n desc rows (5 languages) + twin/normalization tests +
+      README/PLAN/AGENTS lists; rides unreleased 0.14.0.0 (no app
+      version change) — done in 0.14.0.0 (in development): Verified:
+      release `cargo test` 331 passed, 0 failed (14 new module tests);
+      forced-rebuild `cargo build --release` 0 warnings; `--selfcheck`
+      PASS (both twins: mate in 1, free queen, 1 ms deadline complete
+      ranking); `--diag` depth 3 twins identical node-for-node
+      (startpos 9231 nodes best b1c3 +0.44, mc 5 ms / sc 20 ms;
+      kiwipete 178917 nodes best e2a6 +2.17, mc 206 ms / sc 893 ms);
+      `--match mistral5nanopyroclastsc random --games 1 --depth 2`
+      clean 1-0 checkmate in 31 plies, PGN cites `0.3.0`; gate ALL
+      CHECKS OK (`version=0.14.0.316`); `git diff --check` clean;
+      audit clean (no unsafe, no I/O/process/network in engine files)
+      (2026-12-28)
+- [x] `ui`: remove the dead Level setting entirely — owner request
+      2026-12-28 (audit: `settings.level` was persisted, clamped,
+      snapshotted and carried in saved games but never read by play;
+      the Slint layout declares `level`/`level-labels`/
+      `level-changed` with no widget invoking them, and
+      `start_opponent` always sends `Opponent{level: 5}`): remove
+      the settings field + `Level` JSON key, the Slint property/
+      callback/labels and handler, the `app.level1..5` l10n rows,
+      the snapshot and saved-game level fields, the log-diagnostics
+      level line and the selfcheck mention; PLAN/AGENTS/README
+      current-state claims updated; the internal
+      `SearchPurpose::Opponent{level}` contract stays (always 5,
+      opponent strength is the header Budget); unknown `Level`
+      keys in existing settings/saved-game files are ignored by
+      the tolerant loaders — Windows platform — done in 0.14.0.0
+      (in development): Verified: release `cargo test` 317 passed,
+      0 failed; `cargo build --release` 0 warnings; `--selfcheck`
+      PASS; gate ALL CHECKS OK (`version=0.14.0.315`); grep audit
+      clean (only the legacy-key tolerance test still mentions
+      Level); `git diff --check` clean (2026-12-28)
+- [x] `match`: budget change pauses a live runner and applies
+      immediately on resume — owner request 2026-12-28 ("voglio la
+      pausa per cambio budget, e voglio che valga immediatamente";
+      speed/delay stays pause-free and launch-scoped): the header
+      Budget kind/value handlers now go through
+      `budget_kind_changed`/`budget_value_changed` +
+      `on_budget_changed`: a real change publishes the new budget
+      into the runner's shared live budget (`Arc<Mutex<MatchBudget>>`
+      in `MatchRequest`, re-read before every ply like the
+      eval-engine Arc) and pauses the runner at the next move
+      boundary, so Play resumes with the new budget from the next
+      move — no series restart; without a runner, a VsEngine budget
+      change on the opponent's turn restarts the pending opponent
+      search with the new budget; re-selecting the current
+      kind/value is a no-op (no spurious pause from combo
+      refreshes); PLAN §6.6 intent + types listing updated — done
+      in 0.14.0.0 (in development): Verified: release `cargo test`
+      317 passed, 0 failed (new
+      `live_budget_update_applies_from_next_ply_after_resume`,
+      `budget_change_pauses_live_runner_and_publishes_live_budget`,
+      `budget_change_restarts_pending_opponent_search_in_vs_engine`);
+      `--selfcheck` PASS; CLI `--match mistral5nanosc random
+      --games 1 --depth 2` clean 1-0 in 37 plies with the budget
+      PGN header; gate ALL CHECKS OK; `git diff --check` clean;
+      GUI click-through not obtained (covered by the UiState/runner
+      unit tests) (2026-12-28)
+- [x] `engines`: Mistral 5 Nano quiescence must not stand pat under
+      check — repro: code audit 2026-12-27 (owner report: centipawn
+      score oscillation while watching mistral5nano play; color-swap/
+      mirror antisymmetry checks clean and a tempo-zeroed probe
+      confirmed the opening oscillation is horizon parity, but
+      `quiescence` returned the stand-pat score also under check,
+      with non-capture evasions unexplored); both twins now search
+      every legal evasion under check, bounded by the qdepth cap
+      (qdepth 0 remains the static horizon fallback), new
+      `quiescence_resolves_checks_and_honors_cap` test in both twins;
+      integrator adds `feat.checkq` to the mistral feature list —
+      done in 0.14.0.0 (in development), engine v0.1.2: Verified:
+      release `cargo test` 314 passed, 0 failed; `--selfcheck` PASS;
+      `--diag` depth 3 twins identical node-for-node (startpos 7500
+      nodes b1c3 +0.10; kiwipete 416272 nodes e2a6 +1.20; node counts
+      moved from 6784/451632 at v0.1.1, best moves/scores unchanged);
+      gate ALL CHECKS OK (`version=0.14.0.314`); `git diff --check`
+      clean; audit clean (no unsafe, no I/O/process/network in engine
+      files) (2026-12-27)
+- [x] `engines`: Mistral 5 Nano mobility must not depend on the side to
+      move — repro `b1c3 b8c6 g1f3 g8f6 d2d4 d7d5`: legal-move mobility
+      generated only the current side's moves, adding an unintended
+      tempo-like term; both twins now use the two-color attacked-square
+      differential and retain the explicit tempo term — done in 0.14.0.0
+      (in development), engine v0.1.1: Verified: release `cargo test`
+      312 passed, 0 failed; `--selfcheck` PASS; `--diag` depth 3 twins
+      identical node-for-node (startpos 6784 nodes b1c3 +0.10; kiwipete
+      451632 nodes e2a6 +1.20; mc 3/343 ms, sc 12/1351 ms); turn-only
+      regression tests pass; `git diff --check` clean (2026-12-27)
+- [x] `ui`: About window is not resizable (owner report 2026-12-27,
+      after the engine technique tags landed) — `AboutWindow` in
+      `src/ui/simplechess.slint` set only fixed `width`/`height`;
+      now the `AppWindow` pattern (`preferred-width/height` 620x520
+      initial, min 420x300, max 10000px; Slint rejects width+min/max
+      together), so it drags bigger/smaller and the ScrollView +
+      word-wrap text reflows — done in 0.14.0.0 (in development):
+      Verified: release `cargo test` 310 passed, 0 failed;
+      forced-rebuild `cargo build --release` 0 warnings; gate ALL
+      CHECKS OK; `git diff --check` clean; pattern identical to the
+      resizable main window; GUI drag check not obtained (synthetic
+      debug-port clicks kept landing on the toolbar under window
+      focus limits, same limitation as the About screenshot attempt)
+      — manual drag is a two-second check (2026-12-27)
+- [x] `ui`: About dialog lists every engine's implemented techniques
+      (owner request 2026-12-27: "l'elenco degli engine, e tutte le
+      cose che implementano ognuno (ad esempio PVS)") — central
+      per-engine feature table `engines::feature_keys` in
+      `src/engines/mod.rs` (l10n `feat.*` tags in 5 languages; twins
+      share the base list, multi-core adds `feat.parallel`), audited
+      against each engine's header/search code (PVS only where a
+      null-window probe + re-search exists: basalt, deepseek, argon;
+      TT only basalt; random gets no tags); `about_text` appends the
+      translated tags under each Multi-core/Single-core bullet;
+      PLAN/AGENTS About lines updated — done in 0.14.0.0 (in
+      development): Verified: release `cargo test` 310 passed, 0
+      failed (new `feature_keys_cover_every_engine_and_match_twins`
+      + strengthened about test: basalt shows PVS/TT, mistral shows
+      alpha-beta and not PVS); forced-rebuild `cargo build --release`
+      0 warnings; `--selfcheck` not affected (no engine change);
+      gate ALL CHECKS OK; `git diff --check` clean; layout by source
+      (`wrap: word-wrap` Text in the About ScrollView, 620px dialog);
+      GUI screenshot attempted via the debug port (several launches):
+      synthetic focus/menu input never reliably opened the dialog
+      under the covering Explorer window, so no pixel check —
+      content is covered by the about_text unit test (2026-12-27)
+- [x] `engines`: re-integrate the redone Mistral 5 Nano pair (owner
+      request 2026-12-27; fresh redo, engine v0.1.0 in both `info()`,
+      files `src/engines/{multicore/mistral5nano,singlecore/mistral5nanosc}.rs`
+      modified 2026-12-27) — modules + registry + l10n desc rows (5
+      languages) + twin/normalization tests restored, README/PLAN/
+      AGENTS lists and ENGINE_SPEC example restored; supersedes the
+      same-day removal (never shipped: 0.14.0.0 still unreleased, no
+      app version change; `Board::king_square` stays removed, unused
+      by the redo; one unused-import warning in the single-core twin
+      fixed at landing); Windows platform — done in 0.14.0.0 (in
+      development): Verified: release `cargo test` 309 passed, 0
+      failed; forced-rebuild `cargo build --release` 0 warnings;
+      `--selfcheck` PASS (both twins: mate in 1, free queen, 1 ms
+      deadline complete ranking); `--diag` depth 3 twins identical
+      node-for-node (startpos 6312 nodes b1c3 −0.28 / kiwipete 271408
+      nodes e2a6 +0.68; mc 3/164 ms, sc 11/722 ms); `--match
+      mistral5nanosc random --games 1 --depth 2` clean 1-0 checkmate
+      in 27 plies, PGN cites `0.1.0`; gate ALL CHECKS OK; `git diff
+      --check` clean; audit clean (no unsafe, no I/O/process/network
+      in engine files) (2026-12-27)
+- [x] `engines`: qwen4basalt/qwen4basaltsc search-defect batch 3 (owner
+      work list, priority order) — (1) CRITICAL quiescence must explore
+      all legal evasions when in check (today it stand-pats under check and
+      only detects check via `moves.is_empty()`; add check-aware quiescence
+      with a qply cap like Argon's MAX_QPLY=16 to bound perpetual chains);
+      (2) HIGH draw recognition: `is_terminal_draw()` (insufficient material
+      + 50-move) in negamax and quiescence of both twins (stalemate/mate
+      already covered by `moves.is_empty()`; full `is_draw()` only where
+      cheap); (3) HIGH search efficiency: share move-ordering heuristics
+      across ID iterations without breaking §3.11 PV-identity (iteration-
+      seeded shared heuristics merged in base UCI order + relaxed TT stamps
+      for cross-iteration/sibling reuse); (4) MEDIUM eval closer to Argon's
+      pawn structure (per-file doubling/isolation, chains, passed-pawn rank
+      table) and king safety (shields); (5) MEDIUM time control: node counter
+      aggregated across root moves and deadline checked between root moves so
+      an expired deadline cannot start a new root-move subtree — version
+      0.2.0 → 0.3.0 in both `info()` (playing behavior changes); Windows
+      platform, A/B node counts vs 0.2.0 baseline from `--diag` —
+      done in 0.14.0.0 (in development): Verified: release `cargo test`
+      318 passed, 0 failed, 0 warnings (forced rebuild check clean);
+      `--selfcheck` PASS (both twins in the conformance loop); shipped
+      (1) check-aware quiescence (all legal evasions while in check, no
+      stand-pat under check, MAX_QPLY=16 cap), (2) `is_terminal_draw()`
+      at negamax/quiescence entry after the move-list test (mate still
+      scores as mate), (3) iteration-seeded shared Heuristics — read-only
+      snapshot per root move, local updates merged in base UCI order after
+      each completed iteration (relaxed TT stamps DROPPED: unvalidated
+      against §3.11 worker-count PV identity; stamp filter unchanged),
+      (4) eval tuned to Argon (per-file doubled −12/−18 per extra pawn,
+      isolated −14/−16 per pawn, passed-pawn rank tables MG [0,6,12,22,38,
+      65,110,0] / EG [0,12,22,40,68,110,175,0], castled-only shield +10/
+      pawn), (5) one node accumulator per worker across root moves +
+      deadline/cancel checked between root moves. A/B `--diag` depth 3
+      (same machine, same toolchain): startpos 3537→3689 nodes (+4%),
+      kiwipete 219815→606790 (+176% — the intended cost of (1): full
+      check-evasion chains in a check-heavy position), wall mc kiwipete
+      70→239 ms / sc 396→1046 ms, best moves unchanged (b1c3 −0.02 /
+      e2a6, score +0.57→+0.60 from (4)); twins still identical node-for-
+      node; worker-count determinism test green with the new shared
+      heuristics (2026-12-24)
+- [x] `engines`: register the delivered Qwen4 Basalt pair
+      (`qwen4basalt` multicore + `qwen4basaltsc` single-core, both
+      v0.2.0, files `src/engines/{multicore/qwen4basalt,singlecore/qwen4basaltsc}.rs`,
+      PVS + quiescence + transposition table + tapered eval) —
+      modules + registry + l10n desc rows (5 languages) + twin/
+      normalization tests + docs (PLAN/README/AGENTS lists);
+      app bump 0.13.0.0 → 0.14.0.0 (adding an engine changes the
+      user-visible function set, AGENTS §Versioning) — done in
+      0.14.0.0 (in development): Verified: debug `cargo test` 323
+      passed, release `cargo test --release` 318 passed, 0 failed/
+      0 warnings; `--selfcheck` PASS (both Basalt twins: mate in 1,
+      free queen, 1 ms deadline complete ranking); `--diag` depth 3
+      twins identical (startpos 3537 nodes best b1c3 −0.02 /
+      kiwipete 219815 nodes best e2a6 +0.57; mc 4/158 ms, sc 5/602 ms);
+      `--match qwen4basaltsc random --games 1 --depth 2` clean PGN;
+      gate OK (`version=0.14.0.304`), `git diff --check` clean,
+      audit clean (no unsafe, no I/O/process/network in engine files)
+      (2026-12-23)
+- [x] `engines`: qwen4basalt/qwen4basaltsc efficiency batch 2 —
+      transposition table (owner: "è fondamentale l'efficienza, perchè le
+      partite vengono fatte a budget di tempo", batch 2 approved): Zobrist
+      keys tracked incrementally (fixed-seed splitmix64 tables built once
+      per `search()`, no unmake — the board API is play-only), per-worker
+      `Tt` (1<<16 entries, ~1.5 MB each, mc) + single slot (sc), persisted
+      across ID iterations, probe cutoff on stamp+depth (EXACT/LOWER/UPPER,
+      aborted iterations break the ID loop), TT move first in move ordering
+      (+200 000), fail-soft store after the node; mate scores ply-adjusted
+      on store/restore; no TT in quiescence (v1); version 0.1.0 → 0.2.0 in
+      both `info()` (TT changes playing behavior under time pressure) —
+      done 2026-12-23: Verified: cargo test --release qwen4basalt 23/23,
+      0 warnings; worker-count determinism test green (fresh empty TTs both
+      paths); same-machine scratch A/B (median of 3 alternating runs,
+      before = batch-1 deliverable + scratch bench): node counts mc
+      33 956→24 896 / 592 000→434 150 / 222 596→175 433 and sc
+      33 956→24 899 / 592 000→438 302 / 222 596→175 427 (−21…−27%);
+      wall time mc 13→9 / 329→231 / 99→83 ms and sc 35→26 / 1399→1018 /
+      396→320 ms (−13…−30%); audit clean (no unsafe, no new deps, no
+      I/O, English-only); `python3 tools/check_release.py` ALL CHECKS OK;
+      deliverables src/engines/multicore/qwen4basalt.rs +
+      src/engines/singlecore/qwen4basaltsc.rs (0.2.0) only — bench
+      scaffolding stayed in $TMPDIR/simplechess-q4b-test; registration
+      into src/engines/mod.rs + l10n engine rows pending integrator step
+- [x] `engines`: qwen4basalt/qwen4basaltsc efficiency batch 1 (owner:
+      "è fondamentale l'efficienza, perchè le partite vengono fatte a budget
+      di tempo") — allocation-free `evaluate()` (three per-leaf heap `Vec`s →
+      fixed-capacity stacks with overflow guards) and deadline clock re-read
+      only every 1024 nodes (cancel flag still polled per node; aborts are
+      only noticed at iteration boundaries, so determinism is preserved) —
+      done 2026-12-23: Verified: cargo test --release qwen4basalt 23/23,
+      0 warnings, node counts identical to baseline (startpos 33 956 /
+      kiwipete 592 000 / ply79 222 596 → eval value-identical); same-machine
+      A/B (2 alternating cycles, baseline variant rebuilt from the same
+      edits): neutral-to-positive, no regression — mc startpos +5–10%,
+      sc ply79 +3–4%, big positions noise-dominated (mc bimodal from
+      P/E-core thread placement). Absolute kN/s this session are ~2× lower
+      than the baseline session for the SAME baseline code (machine load
+      ~2.8: iTerm/WindowServer/coreaudiod) → cross-session numbers not
+      comparable; official numbers come from --diag at integrator time.
+      Deliverables stay unregistered until the integrator step
 - [x] `ui`: remove the Stop transport button completely in every mode (owner decision 2026-12-23 "Rimuoverlo del tutto") — deleted the Tournament-only Stop rectangle, root properties/callback (`stop-enabled`, `tip-stop`, `match-stop-label`, `match-stop`), `on_match_stop` wiring, `set_stop_enabled`/label/tip refresh, `stop_enabled()` helper and UI stop assertions (test renamed `pause_stays_active_for_background_match`), and l10n keys `app.stop_match` / `tip.stop`; Play/Pause remain. App-level `stop_match_internal` kept for console `stopmatch`, New game / Load FEN and internal mode-switch stops; PLAN §6.3/§6.6/§9 aligned (no AGENTS Stop-button text existed) — done in 0.13.0.0: Verified: debug `cargo test` 300 passed, release 295 passed, 0 failed/0 warnings; builds 0 warnings; `--selfcheck` PASS; gate OK (`version=0.13.0.301`); isolated live screenshots v6_tournament4.png (Tournament idle: Play+Pause only), v6_tournament_running3.png (Tournament running: Play+Pause only, no Stop), v6_match_running.png (Engine vs engine running: no Stop), v6_vs.png (VsEngine: no Stop) (2026-12-23)
 - [x] `ui`: show the right-panel Standings section only in Tournament (`root.mode == 4`), not in Engine vs engine (`root.mode == 1`) — owner feedback "in engine vs engine non ha molto senso la sezione standings"; guard changed to `root.mode == 4`, Rust standings-text composition untouched; PLAN §6.3/6.4 wording updated — done in 0.13.0.0: Verified: debug `cargo test` 300 passed, release 295 passed; isolated screenshots v6_tournament4.png / v6_tournament_running3.png (Standings present; populated run shows Glimmer 1 / Qwen4 1), v6_match_running.png (no Standings section; Opening follows Score/Depth), v6_light_tournament.png (2026-12-23)
 - [x] `ui`: LabelChip background follows the theme with a clearly distinct dark/light surface (owner feedback "vorrei che le label avessero uno sfondo scuro/chiaro in tema con la label") — `Palette.color-scheme == ColorScheme.dark ? #333a42 : Palette.color-scheme == ColorScheme.light ? #d3dae2 : Palette.alternate-background` (unknown falls back to palette alternate); only LabelChip changed (InfoRows + combo chips inherit), border/radius/clip kept, SectionTitle and status panel keep alternate-background; PLAN §6.3 sentence added — done in 0.13.0.0: Verified: debug `cargo test` 300 passed, release 295 passed, 0 warnings; screenshots v6_tournament_running3.png (dark chips clearly lighter than panel, white text readable), v6_light_tournament.png (light chips clearly darker than panel, dark text readable), v6_vs.png (2026-12-23)
-- [x] `engine`: deadline/timeout aborts must never yield `None`/empty ranked moves while legal moves exist — owner Tournament game 31 forfeit: deepseekv41flash1214sc vs qwen4mxfp8sc, BudgetTimeMs=250, ply 79 log line `15:11:28 match forfeit game 31: deepseekv41flash1214sc fault (engine returned no output) move ''` (log simplechess-2026-12-23.log line 5764, game result 0-1 IllegalMove plies=78, empty-move dialog). Root cause: engines returned None when a fixed-time deadline expired before depth 1 completed. Fix: every registered single/multi engine (deepseekv41flash1214/sc, qwen4 0.2.1/qwen4sc, qwen4mxfp8sc, argon, glimmer/glimmersc, mistral5nano/sc, museember11/sc, random) returns a complete valid ranking on deadline expiry (last completed depth, else deterministic depth-0 static ranking of all legal moves); cancellation (`ctx.cancel`) still returns `None`; baseline AlphaBetaEngine aligned; ENGINE_SPEC §3.4/§3.5/§3.9 + PLAN §5 updated; `validate_ranked` empty-ranked path unreachable after fix (validated before selection; match adjudicates terminal before searching). Reconstructed ply-79 FEN from log moves 1-78: `2bq2r1/1p6/r1kNp3/1R1Rn3/2p5/5BP1/pQ5P/6K1 w - - 0 40` (48 legal moves); deterministic past-deadline repro previously returned None, now returns Some complete ranking for every engine and None on cancel. Depth-1 wall time measurement for deepseekv41flash1214sc at ply79 (release, unloaded): 280 ms / 197,252 nodes (just over the 250 ms budget — separate observation, no search rewrite). Versions bumped: deepseekv41flash1214/sc 0.1.1, qwen4 0.2.1, qwen4sc 0.1.2, qwen4mxfp8sc 0.1.1, argon 0.1.1, glimmer/glimmersc 0.1.3, mistral5nano/sc 0.1.1, museember11/sc 0.1.1, random 0.1.1 — done in 0.13.0.0: Verified: new tests `past_deadline_returns_complete_ranking_and_cancel_returns_none_at_ply79` (all registered engines) and `baseline_past_deadline_returns_complete_ranking_and_cancel_returns_none`, conformance tiny-deadline and `--selfcheck` now assert a complete valid `Some` ranking (selfcheck gates promptness + `validate_ranked`), ply-79 test also asserts cancel beats an expired deadline, and completed-depth arms in glimmer/glimmersc, qwen4/qwen4sc and qwen4mxfp8sc return `None` on cancel after depth>=1 (no version bumps: callers discard cancelled output, so game behavior is unchanged); debug `cargo test` 300 passed, release `cargo test --release` 295 passed, 0 failed/0 warnings; `cargo build` and `cargo build --release` 0 warnings; `--selfcheck` PASS (isolated temp env); gate ALL CHECKS OK (`version=0.13.0.298`); `git diff --check` clean (2026-12-23)
+- [x] `engine`: deadline/timeout aborts must never yield `None`/empty ranked moves while legal moves exist — owner Tournament game 31 forfeit: deepseekv41flash1214sc vs qwen4mxfp8sc, BudgetTimeMs=250, ply 79 log line `15:11:28 match forfeit game 31: deepseekv41flash1214sc fault (engine returned no output) move ''` (log simplechess-2026-12-23.log line 5764, game result 0-1 IllegalMove plies=78, empty-move dialog). Root cause: engines returned None when a fixed-time deadline expired before depth 1 completed. Fix: every registered single/multi engine (deepseekv41flash1214/sc, qwen4 0.2.1/qwen4sc, qwen4mxfp8sc, argon, glimmer/glimmersc, museember11/sc, random) returns a complete valid ranking on deadline expiry (last completed depth, else deterministic depth-0 static ranking of all legal moves); cancellation (`ctx.cancel`) still returns `None`; baseline AlphaBetaEngine aligned; ENGINE_SPEC §3.4/§3.5/§3.9 + PLAN §5 updated; `validate_ranked` empty-ranked path unreachable after fix (validated before selection; match adjudicates terminal before searching). Reconstructed ply-79 FEN from log moves 1-78: `2bq2r1/1p6/r1kNp3/1R1Rn3/2p5/5BP1/pQ5P/6K1 w - - 0 40` (48 legal moves); deterministic past-deadline repro previously returned None, now returns Some complete ranking for every engine and None on cancel. Depth-1 wall time measurement for deepseekv41flash1214sc at ply79 (release, unloaded): 280 ms / 197,252 nodes (just over the 250 ms budget — separate observation, no search rewrite). Versions bumped: deepseekv41flash1214/sc 0.1.1, qwen4 0.2.1, qwen4sc 0.1.2, qwen4mxfp8sc 0.1.1, argon 0.1.1, glimmer/glimmersc 0.1.3, museember11/sc 0.1.1, random 0.1.1 — done in 0.13.0.0: Verified: new tests `past_deadline_returns_complete_ranking_and_cancel_returns_none_at_ply79` (all registered engines) and `baseline_past_deadline_returns_complete_ranking_and_cancel_returns_none`, conformance tiny-deadline and `--selfcheck` now assert a complete valid `Some` ranking (selfcheck gates promptness + `validate_ranked`), ply-79 test also asserts cancel beats an expired deadline, and completed-depth arms in glimmer/glimmersc, qwen4/qwen4sc and qwen4mxfp8sc return `None` on cancel after depth>=1 (no version bumps: callers discard cancelled output, so game behavior is unchanged); debug `cargo test` 300 passed, release `cargo test --release` 295 passed, 0 failed/0 warnings; `cargo build` and `cargo build --release` 0 warnings; `--selfcheck` PASS (isolated temp env); gate ALL CHECKS OK (`version=0.13.0.298`); `git diff --check` clean (2026-12-23)
 - [x] `ui`: delineate the right info column with a shared horizontal alignment grid — full-width `SectionTitle` bars with turquoise accent, fixed-width label chips ("button-like" `InfoRow`/combo labels), right-aligned value column edge across the whole column; structured InfoRows for Header Score/Depth, Material (captures as body text), Engine thinking (Engine/Depth/Nodes/Elapsed/Best/PV), and chip labels on White/Black/Budget/Games combo rows; status/opening/standings/coach/match progress remain delineated paragraphs; preserve callbacks/conditions/l10n, add l10n keys for the new labels — owner request; done in 0.13.0.0: design: shared 6px left/right inset on the right column (header + scroll), one 100px chip width for every chip/label, right-aligned value column, SectionTitle bars with Palette alternate-background + 1px border + turquoise 3px accent; new l10n keys `app.score`, `app.engine`, `app.opening`, `app.best`, `app.pv`; Rust exposes structured header score/depth, material value/captures and thinking engine/depth/nodes/elapsed/best/PV; status/opening/standings/coach/match text stay paragraphs. Verified: debug `cargo test` 298 passed, release `cargo test --release` 293 passed, 0 failed/0 warnings; `cargo build` and `cargo build --release` 0 warnings; `--selfcheck` PASS (isolated temp env); gate ALL CHECKS OK (`version=0.13.0.298`); `git diff --check` clean; review follow-up fixes: thinking throttle signature empty again at idle (`thinking_engine.is_none()` -> `String::new()`, immediate publish on restart), duplicate Material chip removed (right-aligned Material value + captures body text), `LabelChip` clip + ScrollView block indentation; live screenshots on isolated profile: v5_vs_material.png (loaded capture-rich FEN: Material bar + right-aligned +1.0 + captures `P/` row in VsEngine), v5_analysis_thinking.png (Analysis thinking rows Engine/Depth/Nodes/Elapsed/Best/PV populated with no blank-first-publish glitch), plus v4_a_vs_default.png, v4_b_match.png, v4_c_analysis.png, v4_d_german.png, v4_e_light.png, v4_long_engine.png (2026-12-23)
-- [x] `ui`: stale native (muda/Win32) menu checkmarks accumulated after mode/selection changes — root cause: Slint 1.19 `MenuFromItemTree::activate` toggles `checked` via a property set that removes plain one-way bindings, and Muda's cached menu tree skips a native update when the new entry looks the same (so re-clicking the current item also stays unchecked). Fix: fresh model Rc identities for every one-way repeater-driven checkable group (`mode-labels`, `engines`, `analysis-choices` (Auto + engines, dedicated menu-only model), `languages`, `themes`) rebuilt on selection-signature change; menu-selection callbacks start a non-bypassable two-refresh-tick countdown (always wait both ticks, even when the signature changed, so Muda observes the activation toggle before the fresh model reapplies the check; non-menu changes with zero ticks rebuild immediately); only the four direct View toggles use two-way `checked <=> root.<flag>` with their bool root properties promoted to `in-out` (Slint rejects two-way links to `in` properties); analysis-auto stays `in` and Auto is a one-way repeater item (a two-way Auto lost its checkmark on re-click because refresh restored true before Muda rebuilt); root-cause note recorded in AGENTS Deliberate deviations — done in 0.13.0.0: Verified: debug `cargo test` 298 passed, release `cargo test --release` 293 passed, 0 failed/0 warnings (plain runs); `cargo build` and `cargo build --release` 0 warnings; `--selfcheck` PASS (isolated env); gate ALL CHECKS OK (`version=0.13.0.289`); `git diff --check` clean; unit test `menu_models_sig_tracks_selection_inputs`; live GUI verified on isolated profile: a-h matrix on the fix series (mode chain/toolbar/console keep single checks, White engine Argon->Mistral, View Coach, Theme shift) and after the final Auto/countdown correction critical re-tests: Auto re-click with Game menu held open >1s shows single check on Auto (`v3_auto_reclick.png`), Analysis Argon single check then Auto single check (`v3_analysis_argon.png`, `v3_analysis_auto.png`), mode re-click still single check (`v3_mode_reclick.png`), Language Italiano single check moves and UI switches live to Italian (`v3_language_it.png`) — screenshots v2_a1_match_final.png, v2_a2_analysis_final.png, v2_a3_tourn_final.png, v2_a4_two_final.png, v2_a5_vs_final.png, v2_b_toolbar_final.png, v2_c1_analysis_final.png, v2_c2_match_final.png, v2_d_reclick_final.png, v2_e_white_argon.png, v2_e_white_mistral.png, v2_f_analysis_argon.png, v2_f_analysis_auto.png, v2_g_coach_off.png, v2_g_coach_on.png, v2_h_theme_light.png plus v3_auto_reclick.png, v3_analysis_argon.png, v3_analysis_auto.png, v3_mode_reclick.png, v3_language_it.png (2026-12-23)
+- [x] `ui`: stale native (muda/Win32) menu checkmarks accumulated after mode/selection changes — root cause: Slint 1.19 `MenuFromItemTree::activate` toggles `checked` via a property set that removes plain one-way bindings, and Muda's cached menu tree skips a native update when the new entry looks the same (so re-clicking the current item also stays unchecked). Fix: fresh model Rc identities for every one-way repeater-driven checkable group (`mode-labels`, `engines`, `analysis-choices` (Auto + engines, dedicated menu-only model), `languages`, `themes`) rebuilt on selection-signature change; menu-selection callbacks start a non-bypassable two-refresh-tick countdown (always wait both ticks, even when the signature changed, so Muda observes the activation toggle before the fresh model reapplies the check; non-menu changes with zero ticks rebuild immediately); only the four direct View toggles use two-way `checked <=> root.<flag>` with their bool root properties promoted to `in-out` (Slint rejects two-way links to `in` properties); analysis-auto stays `in` and Auto is a one-way repeater item (a two-way Auto lost its checkmark on re-click because refresh restored true before Muda rebuilt); root-cause note recorded in AGENTS Deliberate deviations — done in 0.13.0.0: Verified: debug `cargo test` 298 passed, release `cargo test --release` 293 passed, 0 failed/0 warnings (plain runs); `cargo build` and `cargo build --release` 0 warnings; `--selfcheck` PASS (isolated env); gate ALL CHECKS OK (`version=0.13.0.289`); `git diff --check` clean; unit test `menu_models_sig_tracks_selection_inputs`; live GUI verified on isolated profile: a-h matrix on the fix series (mode chain/toolbar/console keep single checks, White engine change, View Coach, Theme shift) and after the final Auto/countdown correction critical re-tests: Auto re-click with Game menu held open >1s shows single check on Auto (`v3_auto_reclick.png`), Analysis Argon single check then Auto single check (`v3_analysis_argon.png`, `v3_analysis_auto.png`), mode re-click still single check (`v3_mode_reclick.png`), Language Italiano single check moves and UI switches live to Italian (`v3_language_it.png`) — screenshots v2_a1_match_final.png, v2_a2_analysis_final.png, v2_a3_tourn_final.png, v2_a4_two_final.png, v2_a5_vs_final.png, v2_b_toolbar_final.png, v2_c1_analysis_final.png, v2_c2_match_final.png, v2_d_reclick_final.png, v2_e_white_argon.png, v2_f_analysis_argon.png, v2_f_analysis_auto.png, v2_g_coach_off.png, v2_g_coach_on.png, v2_h_theme_light.png plus v3_auto_reclick.png, v3_analysis_argon.png, v3_analysis_auto.png, v3_mode_reclick.png, v3_language_it.png (2026-12-23)
 - [x] `ui`: debug-build-only local UI command port for driving the real GUI and taking screenshots — new `src/debug_ui.rs` (Windows GDI full-window `shot`, Win32 `SetCursorPos`/`mouse_event`/`keybd_event` for `click`/`move`/`key`; non-Windows Slint snapshot fallback and unsupported input errors) plus `#[cfg(debug_assertions)]` listener in `src/feedback.rs` (default `127.0.0.1:8766`, `SIMPLECHESS_DEBUG_PORT=off|N|ADDR`, distinct debug banner), `debug_rx` drained in `slint_ui::poll` for console fallbacks and direct handling of `shot`/`click`/`move`/`key`/`help` on the Windows debug-port client thread so native open menus do not block them (console fallbacks still run on the UI thread and wait for a modal native menu); no release behavior/version bump — implemented: Verified: debug `cargo test` 297 passed, release `cargo test --release` 292 passed, both 0 failed/0 warnings (plain runs, no profile overrides); `cargo build` and `cargo build --release` 0 warnings; `--selfcheck` PASS (isolated temp env); gate ALL CHECKS OK (`version=0.13.0.285`); `git diff --check` clean (2026-12-23); live GUI verified 2026-12-23 on isolated profile: help/state/settings/ping/mode/startmatch via debug port; shot captured normal window and open File/Game native menus (dbg_shot1.png 137527B, dbg_menu_vs.png 23795B, v_menu_file.png 139192B, v_menu_game_vs.png 140268B, v_menu_game_analysis.png 216751B); click opened menus and selected Argon as opponent (e1_white_before.png 133346B, e2_white_after.png 132806B); distinct debug banner and SIMPLECHESS_DEBUG_PORT override exercised
 - [x] `ui`: changing engines mid-game applies immediately — in Engine vs Engine / Tournament a White/Black engine change while the match owns the current mode restarts a fresh single game / fresh series from startpos with the new pair (old runner cancelled, stale events discarded, standings/records reset, unpaused; background-paused Tournament in another mode left alone); Multi-core normalization maps to each engine's single/multi-core twin when available (else first pool engine) so the normalized pair stays distinct; in VsEngine changing Opponent engine while the opponent is to move cancels the pending search and starts a new one with the new engine; changing Analysis engine (or Multicore pool) updates the live match runner's evaluator Arc and the next evaluated move uses the new engine, with `auto` following the runner's actual Black engine even while a background-paused Tournament is frozen; same-selection Analysis engine change is a no-op; test builds use `Settings::default()` and a no-op `save_settings` so plain `cargo test` never touches the user profile — owner report; done in 0.13.0.0: Verified: new tests `match_engine_change_restarts_running_single_game` (includes stale-event discard), `match_engine_change_restarts_running_tournament`, `match_engine_change_leaves_background_frozen_tournament_alone`, `opponent_engine_change_restarts_pending_search_only_on_opponent_turn`, `analysis_engine_change_updates_live_match_evaluator`, `multicore_toggle_restarts_running_match_and_syncs_evaluator`, `background_paused_tournament_evaluator_stays_on_runner_black_engine`, twin normalization assertions in `core_mode_lists_and_normalization`; suite green (292 passed, 0 failed, release, 0 warnings, plain `cargo test` without profile overrides), `--selfcheck` SelfCheck passed, gate ALL CHECKS OK (`version=0.13.0.284`), `git diff --check` clean (2026-12-23); live GUI verified 2026-12-23 on isolated profile: startmatch qwen4sc vs glimmersc then White engine > Argon via real Game menu within ~1.3s -> log `match restarted: engine selection changed`, new pairing argon vs glimmersc, `MatchWhite: "argon"` persisted (gui_after_engine_change.png 41510B, gui_menu_check1.png 35755B, gui_menu_check2.png 35900B, gui_submenu_white.png 57331B)
 - [x] `menus`: mode-aware Game menu engine selectors — show `Opponent engine ▸` only in Against engine (`mode == 0`), add `White engine ▸` / `Black engine ▸` radio submenus in Engine vs engine (`mode == 1`) and Tournament (`mode == 4`) mirroring the panel White/Black combos (`match-white-changed` / `match-black-changed`), and keep `Analysis engine ▸` (Auto + engines) in every mode; add l10n keys `app.white_engine` / `app.black_engine` (5 languages) and clean separators; docs `PLAN.md` §6.4/§6.6 and `AGENTS.md` menu structure aligned — done in 0.13.0.0: Verified: suite green (285 passed, 0 failed, release, 0 warnings), `--selfcheck` SelfCheck passed, gate ALL CHECKS OK (`version=0.13.0.284`), `git diff --check` clean (2026-12-23); live GUI verified 2026-12-23 on isolated profile: per-mode Game menu screenshots confirmed Opponent only in Vs and White/Black only in Match+Tournament with Analysis engine everywhere (v_menu_game_vs.png 140268B, v_menu_game_match.png 127410B, v_menu_game_analysis.png 216751B, v_menu_game_tournament.png 149437B, crops v_menu_game_*_crop.png); submenu check on Qwen4->Argon persisted (e1_white_before.png 133346B, e2_white_after.png 132806B, gui_submenu_white.png 57331B)
@@ -311,8 +587,8 @@ version + `Verified:` evidence and are deleted at each release
       derived from the name of the AI model writing the engine (owner
       request 2026-12-22) — done: Verified: `ENGINE_SPEC.md` header
       derivation table + §2.1/§6, `AGENTS.md` engine rule and
-      `PLAN.md` §5.9 aligned (examples: Mistral 5 Nano →
-      `mistral5nano` / `Mistral 5 Nano` / `Mistral5Nano`); docs-only
+      `PLAN.md` §5.9 aligned (examples: Qwen4 Basalt →
+      `qwen4basalt` / `Qwen4 Basalt` / `Qwen4Basalt`); docs-only
       change, no code touched (2026-12-22)
 - [x] `engines`: specs require two versions per engine, one
       single-core and one multi-core (owner request 2026-12-22) —
@@ -322,27 +598,6 @@ version + `Verified:` evidence and are deleted at each release
       rankings and two l10n/registry entries; `AGENTS.md` and
       `PLAN.md` engine rules/checklists aligned; docs-only change, no
       code touched (2026-12-22)
-- [x] `engines`: register the delivered single-core engine
-      `mistral5nanosc` (Mistral 5 Nano 0.1.0,
-      `src/engines/singlecore/mistral5nanosc.rs`) — done: Verified:
-      `singlecore::mistral5nanosc` module + `all_engines()`/
-      `create_engine()` entries, l10n `engine.mistral5nanosc.desc`
-      (5 languages), twin-name test covers the pair, docs tables
-      updated; suite green (282 passed, release, 0 warnings),
-      `--selfcheck` PASS (mistral5nanosc mate/free queen/1 ms
-      deadline), `--diag` depth 3 startpos 15842 nodes 23 ms best b1c3
-      +0.98 / kiwipete 627448 nodes 1452 ms best e2a6 +0.56, gate OK
-      (2026-12-22). Rides unreleased 0.12.0.0
-- [x] `engines`: register the delivered multi-core engine `mistral5nano`
-      (Mistral 5 Nano 0.1.0, `src/engines/multicore/mistral5nano.rs`) —
-      done: Verified: `multicore::mistral5nano` module +
-      `all_engines()`/`create_engine()` entries, l10n
-      `engine.mistral5nano.desc` (5 languages), docs tables updated;
-      suite green (273 passed, release, 0 warnings), `--selfcheck` PASS
-      (mistral5nano mate/free queen/1 ms deadline), `--diag` depth 3
-      startpos 7921 nodes 5 ms best b1c3 +0.98 / kiwipete 313724 nodes
-      393 ms best e2a6 +0.56, gate OK (2026-12-22). Rides unreleased
-      0.12.0.0
 - [x] `engines`: glimmer/glimmersc deadline handling (owner report
       2026-12-20: 250 ms budget not respected; CLI matches hung on
       the first searched ply) — root causes: the depth-1 fallback
@@ -788,4 +1043,25 @@ version + `Verified:` evidence and are deleted at each release
       (network physically off; selfcheck+match), first real Windows
       build/run. Tag `simplechess-v0.3.0.0` + `dist/` artifact already
       cut; gate script green.
+- [ ] `match`: skip the designated-evaluator re-search when the
+      evaluator is one of the two playing engines (owner decision
+      2026-12-24: with Analysis engine `auto` or explicitly set to a
+      match engine, reuse the mover's score for `MoveEvaluated`; only
+      an explicitly selected outside engine still triggers full-budget
+      evaluation searches) — evidence: Tournament qwen4 vs
+      deepseekv41flash1214 at BudgetTimeMs=8000, log 2026-12-24 g1
+      ply11-22: every qwen4 move is followed by an 8 s `evaluated`
+      line and the next deepseek move lands 16 s after its previous
+      move (8 s eval search + 8 s move search), while deepseek moves
+      are followed instantly by `evaluated`; root cause is
+      `live_match_eval_engine_id` (auto -> match Black) plus
+      `eval_score_after` re-searching at full `time_ms` in
+      `src/match.rs`; Windows platform — done in 0.14.0.0 (in
+      development): Verified: new test
+      `player_eval_engine_skips_evaluation_searches` (zero Analysis
+      searches with a player evaluator, searches retained with an
+      outside evaluator, identical moves); release `cargo test`
+      319 passed, 0 failed; `--selfcheck` PASS (separate scratch
+      build; the running GUI binary is untouched until restart)
+      (2026-12-24)
 

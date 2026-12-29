@@ -109,7 +109,7 @@ contract.
 
 ```sh
 ./run.sh --match qwen4 glimmer --games 10 --depth 3
-./run.sh --match mistral5nano museember11 --games 10 --time-ms 500 --out match.pgn
+./run.sh --match qwen4basalt museember11 --games 10 --time-ms 500 --out match.pgn
 ./run.sh --match deepseekv41flash1214 deepseekv41flash1214sc --games 4 --depth 2
 ```
 
@@ -143,7 +143,7 @@ confirms contract compliance before trusting match results.
 
 ## What the app does
 
-- **Play vs engine** — 5 difficulty levels; click/tap or drag to move,
+- **Play vs engine** — header depth/time budget; click/tap or drag to move,
   promotion picker, undo, board flip, FEN load, save/load games.
 - **Engine vs engine matches** — pair selection (filtered by core
   mode), preset lengths 2–128 games, depth/time budgets, alternating
@@ -173,6 +173,8 @@ Rows in UI selector order:
 | `qwen4` | Qwen4 | Multi-core alpha-beta + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
 | `qwen4sc` | Qwen4 | Single-core twin of `qwen4` (same name, no ⚡; sequential search) |
 | `qwen4mxfp8sc` | Qwen4-MXFP8 | Single-core engine: negamax + quiescence + killer/history ordering + late-move reduction, rich tapered positional evaluation |
+| `qwen4basalt` | Qwen4 Basalt | Multi-core PVS + quiescence + transposition table + tapered positional eval |
+| `qwen4basaltsc` | Qwen4 Basalt | Single-core twin of `qwen4basalt` |
 | `deepseekv41flash1214` | DeepSeek V4.1 Flash 1214 | Multi-core alpha-beta + quiescence + tapered positional eval |
 | `deepseekv41flash1214sc` | DeepSeek V4.1 Flash 1214 | Single-core twin of `deepseekv41flash1214` |
 | `argon` | Argon | Single-core PVS negamax + quiescence + killer/history ordering, tapered pawn-structure eval |
@@ -180,6 +182,8 @@ Rows in UI selector order:
 | `glimmersc` | Glimmer | Single-core twin of `glimmer` |
 | `mistral5nano` | Mistral 5 Nano | Multi-core alpha-beta + quiescence + tapered positional eval |
 | `mistral5nanosc` | Mistral 5 Nano | Single-core twin of `mistral5nano` |
+| `mistral5nanopyroclast` | Mistral 5 Nano Pyroclast | Multi-core alpha-beta + quiescence + pawn structure/mobility/king-safety eval |
+| `mistral5nanopyroclastsc` | Mistral 5 Nano Pyroclast | Single-core twin of `mistral5nanopyroclast` |
 | `museember11` | Muse Ember 1.1 | Multi-core alpha-beta + quiescence + tapered positional eval |
 | `museember11sc` | Muse Ember 1.1 | Single-core twin of `museember11` |
 | `random` | Random | Seeded random legal moves, for tests/smoke matches |

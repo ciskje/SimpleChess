@@ -5,6 +5,168 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
+## Unreleased — v0.14.0.0 in development
+
+- **Mistral 5 Nano Pyroclast integrated** (owner request 2026-12-28):
+  the delivered pair (`mistral5nanopyroclast` multi-core +
+  `mistral5nanopyroclastsc` single-core twin, both engine v0.3.0;
+  alpha-beta + quiescence with check evasions + MVV-LVA ordering,
+  tapered king PST, pawn structure, pseudo-legal mobility and king
+  safety) is registered — modules, registry entries, `feat.*` tags in
+  the About dialog, l10n desc rows in 5 languages, twin/normalization
+  tests and README/PLAN/AGENTS lists. Integrator fixes at landing:
+  mate scores now convert ply distance to moves via `to_white_score`
+  (was ply labelled as moves), the progress callback reports only the
+  top MultiPV candidates, and the hot path uses
+  `Board::play_trusted` (same moves). No app version change (rides
+  unreleased 0.14.0.0). Verified: release `cargo test` 331 passed,
+  0 failed; forced-rebuild `cargo build --release` 0 warnings;
+  `--selfcheck` PASS; `--diag` depth 3 twins identical node-for-node
+  (startpos 9231 nodes, best b1c3 +0.44, mc 5 ms / sc 20 ms; kiwipete
+  178917 nodes, best e2a6 +2.17, mc 206 ms / sc 893 ms);
+  `--match mistral5nanopyroclastsc random --games 1 --depth 2` clean
+  1-0 checkmate in 31 plies, PGN cites `0.3.0`; gate ALL CHECKS OK
+  (`version=0.14.0.316`); `git diff --check` clean (2026-12-28).
+- **Dead Level (difficulty) setting removed** (owner request
+  2026-12-28): `settings.level` was persisted, clamped,
+  snapshotted and carried in saved games but never read by play
+  (the Slint layout declared the level property/callback/labels
+  with no widget, and the opponent always searches at
+  `Opponent{level: 5}`). Removed the settings field and `Level`
+  JSON key, the Slint `level`/`level-labels`/`difficulty-label`
+  properties and callback/handler/setters, the `app.level1..5`
+  and `app.difficulty` l10n rows, the snapshot and saved-game
+  level fields, and the log-diagnostics level line; existing
+  settings/saved-game files with a `Level` key still load
+  (unknown keys ignored). Opponent strength is the header
+  Budget; the internal `Opponent{level}` contract is unchanged.
+  Verified: release `cargo test` 317 passed, 0 failed;
+  `cargo build --release` 0 warnings; `--selfcheck` PASS; gate
+  ALL CHECKS OK; `git diff --check` clean (2026-12-28).
+- **Budget change pauses a live match and applies immediately**
+  (owner decision 2026-12-28): changing the header Budget kind or
+  value while an Engine vs Engine / Tournament runner is live now
+  pauses the runner at the next move boundary and writes the new
+  budget into the runner's shared live budget
+  (`Arc<Mutex<MatchBudget>>` in `MatchRequest`, re-read before
+  every ply), so Play resumes with the new budget from the next
+  move — no series restart, standings and current game kept; in
+  VsEngine a budget change on the opponent's turn restarts the
+  pending opponent search with the new budget at once.
+  Re-selecting the current kind/value is a no-op. Speed (delay)
+  stays pause-free and applies from the next launch. Verified:
+  release `cargo test` 317 passed, 0 failed (new
+  `live_budget_update_applies_from_next_ply_after_resume`,
+  `budget_change_pauses_live_runner_and_publishes_live_budget`,
+  `budget_change_restarts_pending_opponent_search_in_vs_engine`);
+  `--selfcheck` PASS; gate ALL CHECKS OK; `git diff --check`
+  clean (2026-12-28).
+- **Mistral 5 Nano quiescence check-evasion fix** (owner report
+  2026-12-27, centipawn score oscillation audited; the evaluation
+  itself is color-swap antisymmetric and the opening oscillation is
+  fixed-depth horizon parity, but quiescence stand-patted also under
+  check): both twins are now engine v0.1.2 and search every legal
+  evasion when the side to move is in check — no stand-pat, no
+  beta cutoff on a static score — bounded by the existing qdepth
+  cap (at cap 0 the static side evaluation stays the horizon
+  fallback). New `quiescence_resolves_checks_and_honors_cap` tests in
+  both twins; the About-dialog feature list gains `feat.checkq` for
+  mistral5nano. Verified: release `cargo test` 314 passed, 0 failed;
+  `--selfcheck` PASS; `--diag` depth 3 twins identical node-for-node
+  (startpos 7500 nodes, best b1c3 +0.10; kiwipete 416272 nodes, best
+  e2a6 +1.20; best moves/scores unchanged from v0.1.1); gate ALL
+  CHECKS OK; `git diff --check` clean (2026-12-27).
+- **Mistral 5 Nano re-integrated** (owner request 2026-12-27): the
+  redone pair (`mistral5nano` multi-core + `mistral5nanosc`
+  single-core twin, both engine v0.1.0; a fresh redo superseding the
+  same-day removal, which never shipped) is registered again —
+  modules, registry entries, l10n desc rows in 5 languages,
+  README/PLAN/AGENTS lists and the ENGINE_SPEC naming example
+  restored; `Board::king_square` stays removed (the redone engines
+  do not use it) and one unused-import warning in the single-core
+  twin was fixed at landing. No app version change (rides unreleased
+  0.14.0.0). Verified: release `cargo test` 309 passed, 0 failed;
+  forced-rebuild `cargo build --release` 0 warnings; `--selfcheck`
+  PASS (both twins: mate in 1, free queen, 1 ms deadline complete
+  ranking); `--diag` depth 3 twins identical node-for-node (startpos
+  6312 nodes, best b1c3 −0.28; kiwipete 271408 nodes, best e2a6
+  +0.68; mc 3/164 ms, sc 11/722 ms); `--match mistral5nanosc random
+  --games 1 --depth 2` clean 1-0 checkmate in 27 plies, PGN cites
+  `mistral5nanosc 0.1.0`; gate OK; `git diff --check` clean
+  (2026-12-27).
+- **Mistral 5 Nano mobility fix** (owner report 2026-12-27): both engine
+  versions are now v0.1.1. The evaluation's legal-move mobility term only
+  generated moves for the side to move, adding an unintended tempo-like
+  term; it now uses the two-color attacked-square differential in both
+  twins, while the explicit tempo term remains. Added turn-only regression
+  tests. Verified: release `cargo test` 312 passed, 0 failed; `--selfcheck`
+  PASS; `--diag` depth 3 twins identical node-for-node (startpos 6784
+  nodes, best b1c3 +0.10; kiwipete 451632 nodes, best e2a6 +1.20; mc
+  3/343 ms, sc 12/1351 ms); `git diff --check` clean (2026-12-27).
+- **Match evaluator re-search removed for player evaluators** (owner
+  decision 2026-12-24): when the designated evaluation engine is one
+  of the two playing engines — including `auto`, which resolves to
+  the runner's Black engine — the runner now reuses each mover's
+  score for the evaluated-move update instead of running a second
+  full-budget search after every opponent move (that extra search
+  made the evaluator's apparent thinking time double its per-move
+  budget in wall-clock logs, e.g. DeepSeek at 16 s vs Qwen's 8 s
+  under an 8000 ms time budget, without ever affecting played
+  moves); an explicitly selected outside evaluator still gets its
+  own evaluation searches. Verified: new test
+  `player_eval_engine_skips_evaluation_searches` (zero Analysis
+  searches with a player evaluator, searches retained with an
+  outside evaluator, identical moves); release `cargo test`
+  319 passed, 0 failed; `--selfcheck` PASS (2026-12-24).
+- **Qwen4 Basalt** engine pair search-defect batch 3 (owner work list):
+  engine v0.2.0 → **v0.3.0** in both `info()` (playing behavior changes).
+  (1) CRITICAL: quiescence now searches ALL legal evasions while the side
+  to move is in check (no stand-pat under check; a checked side is forced
+  to answer), bounded by `MAX_QPLY = 16` against perpetual-check chains.
+  (2) Draw recognition: negamax and quiescence return 0 at terminal draws
+  (insufficient material / fifty-move rule, `Board::is_terminal_draw()`),
+  checked after the empty-move-list test so checkmate still scores as
+  mate. (3) Move-ordering heuristics (killers + history) are now shared
+  across iterative-deepening iterations: every root move searches from a
+  read-only snapshot and local updates merge back in base UCI order after
+  each completed iteration — §3.11 worker-count PV identity preserved
+  (worker-determinism test green); the proposed relaxed TT stamps were
+  dropped as unvalidated. (4) Evaluation tuned toward the Argon
+  reference: per-file doubled pawns (−12/−18 per extra pawn), isolated
+  (−14/−16 per pawn), passed-pawn rank tables, castled-only king shield
+  (+10/pawn). (5) Time control: one node accumulator per worker across
+  root moves (consistent 1024-node deadline throttle) and deadline/
+  cancel checked between root moves, so an expired deadline never
+  starts a new root-move subtree. Verified: release `cargo test` 318
+  passed, 0 failed, 0 warnings; `--selfcheck` PASS; `--diag` depth 3
+  A/B vs v0.2.0 (same machine/toolchain): startpos 3537→3689 nodes
+  (+4%), kiwipete 219815→606790 (+176%, the intended cost of full
+  check-evasion quiescence; mc kiwipete 70→239 ms, sc 396→1046 ms),
+  best moves unchanged (startpos b1c3 −0.02 / kiwipete e2a6, score
+  +0.57→+0.60 from the eval tuning); twins identical node-for-node
+  (2026-12-24).
+- New engine pair **Qwen4 Basalt** (`qwen4basalt` multi-core +
+  `qwen4basaltsc` single-core twin, both engine v0.2.0,
+  `src/engines/multicore/qwen4basalt.rs` +
+  `src/engines/singlecore/qwen4basaltsc.rs`): iterative-deepening PVS
+  with quiescence (captures + promotions, MVV-LVA), transposition
+  table (per-worker on multi-core, persistent across iterations,
+  batch-2 efficiency work), tapered positional evaluation (PeSTO
+  scheme: passed/isolated/doubled pawns, bishop pair, rooks on open
+  files and 7th, king safety, tempo). Deterministic root split on
+  multi-core (identical rankings for any worker count, twins in
+  lockstep); deadline expiry returns a complete ranking, only
+  cancellation returns `None`. Registered in UI selector order after
+  `qwen4mxfp8sc`; l10n desc rows in 5 languages. App bump
+  0.13.0.0 → 0.14.0.0 (adding an engine changes the user-visible
+  function set). Verified: debug `cargo test` 323 passed, release
+  `cargo test --release` 318 passed, 0 failed/0 warnings;
+  `--selfcheck` PASS (both twins: mate in 1, free queen, 1 ms deadline
+  complete ranking); `--diag` depth 3 twins identical (startpos 3537
+  nodes best b1c3 −0.02 / kiwipete 219815 nodes best e2a6 +0.57;
+  mc 4/158 ms, sc 5/602 ms); `--match qwen4basaltsc random --games 1
+  --depth 2` clean PGN; gate OK (`version=0.14.0.304`) (2026-12-23).
+
 ## v0.13.0.0 — 2026-12-23
 
 - Fixed fixed-time tournament forfeits caused by engines returning no
@@ -16,7 +178,7 @@ Release notes on GitHub mirror these sections in English.
   legal root moves); cancellation still returns `None`. Bumped engine
   versions: deepseekv41flash1214/deepseekv41flash1214sc 0.1.1, qwen4
   0.2.1, qwen4sc 0.1.2, qwen4mxfp8sc 0.1.1, argon 0.1.1,
-  glimmer/glimmersc 0.1.3, mistral5nano/mistral5nanosc 0.1.1,
+  glimmer/glimmersc 0.1.3,
   museember11/museember11sc 0.1.1, random 0.1.1. ENGINE_SPEC §3.4/§3.5/
   §3.9 and PLAN §5 updated (deadline never `None`; promptness
   unchanged). New tests `past_deadline_returns_complete_ranking_and_cancel_returns_none_at_ply79`
@@ -103,7 +265,7 @@ Release notes on GitHub mirror these sections in English.
   --release` 0 warnings; `--selfcheck` PASS; gate OK
   (`version=0.13.0.289`, 2026-12-23); live GUI verified on isolated
   profile (mode chain/toolbar/console single checks, White engine
-  Argon->Mistral, View Coach, Theme shift, and after the final Auto /
+  change, View Coach, Theme shift, and after the final Auto /
   countdown correction: Auto re-click with menu held open >1s shows a
   single check on Auto, v3_auto_reclick.png; Analysis Argon then Auto
   single check, v3_analysis_argon.png / v3_analysis_auto.png; mode
@@ -442,21 +604,6 @@ Release notes on GitHub mirror these sections in English.
   (`cfg(test)`) so release builds stay warning-free. Verified: suite
   green (282 passed, release, 0 warnings), `--selfcheck` PASS (no
   ember checks), gate OK (2026-12-22).
-- Single-core twin **Mistral 5 Nano SC** (registry id `mistral5nanosc`,
-  engine v0.1.0, `src/engines/singlecore/mistral5nanosc.rs`): same
-  name and search/eval as `mistral5nano`, sequential (`multicore:
-  false`) with its own `engine.mistral5nanosc.desc`. Verified: suite
-  green (282 passed, release, 0 warnings), `--selfcheck` PASS,
-  `--diag` depth 3 startpos 15842 nodes 23 ms best b1c3 +0.98 /
-  kiwipete 627448 nodes 1452 ms best e2a6 +0.56, gate OK (2026-12-22).
-- New multi-core engine **Mistral 5 Nano** (registry id `mistral5nano`,
-  engine v0.1.0, `src/engines/multicore/mistral5nano.rs`): parallel
-  alpha-beta with quiescence and tapered positional evaluation,
-  registered in the engine registry with l10n description in all five
-  languages. Verified: suite green (273 passed, release, 0 warnings),
-  `--selfcheck` PASS (mistral5nano mate/free queen/1 ms deadline),
-  `--diag` depth 3 startpos 7921 nodes 5 ms best b1c3 +0.98 /
-  kiwipete 313724 nodes 393 ms best e2a6 +0.56, gate OK (2026-12-22).
 - Glimmer deadline handling fixed (owner report 2026-12-20: the
   250 ms budget was not respected and time-budget matches hung):
   the depth-1 fallback in both Glimmer engines redid a full

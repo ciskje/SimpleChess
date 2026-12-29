@@ -1368,7 +1368,9 @@ mod tests {
             engine_b: "qwen4sc",
             games: 4,
             start_fen: Board::startpos().to_fen(),
-            budget: crate::r#match::MatchBudget::FixedDepth(2),
+            budget: Arc::new(std::sync::Mutex::new(
+                crate::r#match::MatchBudget::FixedDepth(2),
+            )),
             max_plies: 50,
             seed: 1,
             delay_ms: 0,

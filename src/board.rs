@@ -197,14 +197,6 @@ impl Board {
             .map(|p: Piece| (Color::from_shak(p.color), PieceKind::from_shak(p.role)))
     }
 
-    pub fn king_square(&self, color: Color) -> Option<Square> {
-        self.chess
-            .board()
-            .iter()
-            .find(|(_, p)| p.color == color.to_shak() && p.role == Role::King)
-            .map(|(sq, _)| Square::from_shak(sq))
-    }
-
     /// (from, to, promotion) of a shakmaty move, without allocating.
     fn fields_of(m: &ShakMove) -> (Square, Square, Option<PieceKind>) {
         match *m {

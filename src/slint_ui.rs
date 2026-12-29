@@ -221,6 +221,10 @@ struct UiState {
     /// Evaluator Arc shared with the live match runner (updated when
     /// the Analysis engine selection changes mid-match).
     match_eval_engine: Option<Arc<Mutex<EngineId>>>,
+    /// Budget Arc shared with the live match runner (updated, with a
+    /// pause, when the header Budget changes mid-run: owner decision
+    /// 2026-12-28).
+    match_budget: Option<Arc<Mutex<MatchBudget>>>,
     /// Mode that owns the live runner (a paused background runner is
     /// resumed back into this mode).
     match_owner_mode: Mode,
@@ -497,6 +501,7 @@ impl UiState {
             match_cancel: None,
             match_pause: None,
             match_eval_engine: None,
+            match_budget: None,
             match_owner_mode: Mode::EngineMatch,
             preserve_history_for_next_game: false,
             match_handover: false,
@@ -1024,6 +1029,84 @@ impl UiState {
         }
     }
 
+    /// Header Budget kind selector (Depth/Time). Re-selecting the
+    /// current kind is a no-op.
+    fn budget_kind_changed(&mut self, idx: i32) {
+        let new_time = idx == 1;
+        if self.opp_budget_time == new_time {
+            return;
+        }
+        self.opp_budget_time = new_time;
+        self.settings.opp_budget_time = new_time;
+        self.opp_budget_sig.replace(String::new());
+        self.save_settings();
+        self.on_budget_changed();
+    }
+
+    /// Header Budget value selector (depth/time preset for the
+    /// active kind). Re-selecting the current value is a no-op, so
+    /// combo refreshes never pause a live runner spuriously.
+    fn budget_value_changed(&mut self, idx: i32) {
+        let i = idx.max(0) as usize;
+        let changed = if self.opp_budget_time {
+            let v = MATCH_TIME_PRESETS_MS.get(i).copied().unwrap_or(1000);
+            if v == self.opp_time_ms {
+                false
+            } else {
+                self.opp_time_ms = v;
+                self.settings.opp_time_ms = v;
+                true
+            }
+        } else {
+            let v = MATCH_DEPTH_PRESETS.get(i).copied().unwrap_or(2);
+            if v == self.opp_depth {
+                false
+            } else {
+                self.opp_depth = v;
+                self.settings.opp_depth = v;
+                true
+            }
+        };
+        if !changed {
+            return;
+        }
+        self.save_settings();
+        self.on_budget_changed();
+    }
+
+    /// A real budget change (owner decision 2026-12-28): publish it
+    /// to the live runner's shared budget and pause the runner at
+    /// the next move boundary, so Play resumes with the new budget
+    /// from the next move — immediately, with no series restart.
+    /// Without a runner, a VsEngine opponent search pending on the
+    /// opponent's turn restarts at once with the new budget (the
+    /// next opponent move would pick it up anyway).
+    fn on_budget_changed(&mut self) {
+        if let Some(arc) = &self.match_budget {
+            if let Ok(mut guard) = arc.lock() {
+                *guard = self.budget();
+            }
+        }
+        if self.match_running {
+            if !self.match_paused {
+                self.match_paused = true;
+                if let Some(p) = &self.match_pause {
+                    p.store(true, Ordering::Relaxed);
+                }
+                self.thinking_started = None;
+                log::add("match paused: budget changed");
+            }
+            return;
+        }
+        if self.mode == Mode::VsEngine
+            && !self.is_game_over()
+            && self.board.turn() != self.player_color
+            && !self.match_background_frozen()
+        {
+            self.after_position_change();
+        }
+    }
+
     /// Hint search budget: the header budget everywhere the
     /// budget is shown; TwoPlayers (no budget UI) keeps the
     /// fixed depth-4 suggestion.
@@ -1536,6 +1619,7 @@ impl UiState {
         self.match_running = false;
         self.match_paused = false;
         self.match_eval_engine = None;
+        self.match_budget = None;
         self.preserve_history_for_next_game = false;
         self.thinking_started = None;
         // Invalidate the stopped runner: its late events carry the old
@@ -1758,6 +1842,13 @@ impl UiState {
                     info.id,
                     self.tr(info.description_key, &[])
                 ));
+                let feats: Vec<String> = engines::feature_keys(&info)
+                    .iter()
+                    .map(|k| self.tr(k, &[]))
+                    .collect();
+                if !feats.is_empty() {
+                    engines_text.push_str(&format!("\n    {}", feats.join(" · ")));
+                }
             }
         }
         format!("{controls}\n\n{engines_text}")
@@ -1765,14 +1856,13 @@ impl UiState {
 
     fn log_text(&self) -> String {
         let mut s = format!(
-            "SimpleChess   v{}\nopen: {}\nplatform: {} / {}\n\n=== Engine ===\nopponent: {} · analysis: {}\nlevel: {}\n\n=== Saved settings ===\n{}\n\n=== Event log ===\n",
+            "SimpleChess   v{}\nopen: {}\nplatform: {} / {}\n\n=== Engine ===\nopponent: {} · analysis: {}\n\n=== Saved settings ===\n{}\n\n=== Event log ===\n",
             crate::version::FULL,
             "session",
             std::env::consts::OS,
             std::env::consts::ARCH,
             self.settings.opponent_engine,
             self.settings.analysis_engine,
-            self.settings.level,
             self.settings.to_json().trim(),
         );
         let lines = log::lines();
@@ -2003,7 +2093,6 @@ impl UiState {
                 PieceColor::White => "white".into(),
                 PieceColor::Black => "black".into(),
             },
-            level: self.settings.level,
             flipped: self.settings.flipped,
             opponent_engine: self.settings.opponent_engine.clone(),
             analysis_engine: self.settings.analysis_engine.clone(),
@@ -2136,7 +2225,6 @@ impl UiState {
                 fallback.to_string()
             }
         };
-        self.settings.level = save.level;
         self.settings.flipped = save.flipped;
         self.settings.opponent_engine =
             valid_engine(&save.opponent_engine, &self.settings.opponent_engine.clone());
@@ -2527,7 +2615,6 @@ impl UiState {
             coach_message: self.coach_message.as_deref(),
             hanging: &hanging,
             engine_status: &self.engine_status,
-            level: self.settings.level,
             language: &self.settings.language,
             theme: &self.settings.theme,
             opponent_engine: &self.settings.opponent_engine,
@@ -2593,6 +2680,8 @@ impl UiState {
         self.match_black_id = crate::app::static_engine_id(&self.settings.match_black.clone());
         let eval_engine = Arc::new(Mutex::new(self.live_match_eval_engine_id()));
         self.match_eval_engine = Some(eval_engine.clone());
+        let budget_arc = Arc::new(Mutex::new(budget));
+        self.match_budget = Some(budget_arc.clone());
         let pause = Arc::new(AtomicBool::new(false));
         let req = MatchRequest {
             match_id,
@@ -2600,7 +2689,7 @@ impl UiState {
             engine_b: self.match_black_id,
             games,
             start_fen,
-            budget,
+            budget: budget_arc,
             max_plies: 200,
             seed,
             delay_ms: self.match_delay_ms,
@@ -2612,7 +2701,7 @@ impl UiState {
             req.engine_a,
             req.engine_b,
             req.games,
-            req.budget.label(),
+            budget.label(),
             owner_mode,
             req.start_fen
         ));
@@ -3636,7 +3725,6 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     ui.set_eval_white_share(share);
 
     ui.set_mode(mode_index(state.mode));
-    ui.set_level(state.settings.level as i32);
     ui.set_opp_budget_kind_index(if state.opp_budget_time { 1 } else { 0 });
     ui.set_opp_budget_value_index(state.opp_budget_value_index());
     {
@@ -4187,7 +4275,6 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_undo_label(state.tr("app.undo", &[]).into());
     ui.set_flip_label(state.tr("app.flip", &[]).into());
     ui.set_hint_label(state.tr("app.hint", &[]).into());
-    ui.set_difficulty_label(state.tr("app.difficulty", &[]).into());
     ui.set_opponent_label(state.tr("app.opponent_engine", &[]).into());
     ui.set_white_engine_label(state.tr("app.white_engine", &[]).into());
     ui.set_black_engine_label(state.tr("app.black_engine", &[]).into());
@@ -4196,11 +4283,6 @@ fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_language_label(state.tr("app.language", &[]).into());
     ui.set_theme_label(state.tr("app.theme", &[]).into());
     ui.set_load_label(state.tr("app.load_position", &[]).into());
-    ui.set_level_labels(slint::ModelRc::new(slint::VecModel::from(
-        (1..=5u8)
-            .map(|lvl| slint::SharedString::from(state.tr(&format!("app.level{lvl}"), &[])))
-            .collect::<Vec<_>>(),
-    )));
     ui.set_color_labels(slint::ModelRc::new(slint::VecModel::from(vec![
         slint::SharedString::from(state.tr("app.white", &[])),
         slint::SharedString::from(state.tr("app.black", &[])),
@@ -4654,12 +4736,6 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         s.set_mode(mode_from_index(idx));
         s.menu_models_refresh_ticks.set(2);
     });
-    let st = state.clone();
-    ui.on_level_changed(move |lvl| {
-        let mut s = st.borrow_mut();
-        s.settings.level = lvl.clamp(1, 5) as u8;
-        s.save_settings();
-    });
     let ui_weak = ui.as_weak();
     let st = state.clone();
     ui.on_color_changed(move |c| {
@@ -5053,29 +5129,14 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let st = state.clone();
     ui.on_opp_budget_kind_changed(move |idx| {
         if let Some(ui) = ui_weak.upgrade() {
-            {
-                let mut s = st.borrow_mut();
-                s.opp_budget_time = idx == 1;
-                s.settings.opp_budget_time = s.opp_budget_time;
-                s.opp_budget_sig.replace(String::new());
-                s.save_settings();
-            }
+            st.borrow_mut().budget_kind_changed(idx);
             refresh_opp_budget_values(&ui, &st.borrow());
             refresh(&ui, &st.borrow());
         }
     });
     let st = state.clone();
     ui.on_opp_budget_value_changed(move |idx| {
-        let mut s = st.borrow_mut();
-        let i = idx.max(0) as usize;
-        if s.opp_budget_time {
-            s.opp_time_ms = MATCH_TIME_PRESETS_MS.get(i).copied().unwrap_or(1000);
-            s.settings.opp_time_ms = s.opp_time_ms;
-        } else {
-            s.opp_depth = MATCH_DEPTH_PRESETS.get(i).copied().unwrap_or(2);
-            s.settings.opp_depth = s.opp_depth;
-        }
-        s.save_settings();
+        st.borrow_mut().budget_value_changed(idx);
     });
 
     let ui_weak = ui.as_weak();
@@ -5135,6 +5196,12 @@ mod tests {
         assert!(text.find("• Qwen4 ⚡").expect("multi-core entry") > multi);
         assert!(text.find("• Argon").expect("single-core entry") > single);
         assert!(engines < multi && multi < single, "{text}");
+        let basalt = text.find("• Qwen4 Basalt ⚡").expect("basalt entry");
+        assert!(text[basalt..].contains("PVS"), "basalt tags must list PVS: {text}");
+        assert!(text[basalt..].contains("transposition table"), "basalt tags must list the TT: {text}");
+        let mistral = text.find("• Mistral 5 Nano ⚡").expect("mistral entry");
+        assert!(text[mistral..single].contains("alpha-beta"), "mistral tags must list alpha-beta: {text}");
+        assert!(!text[mistral..single].contains("PVS"), "mistral has no PVS: {text}");
     }
 
     #[test]
@@ -5198,8 +5265,8 @@ mod tests {
         st.mode = Mode::Tournament;
         assert_eq!(st.analysis_engine_id(), "glimmer", "tournament follows match_black too");
         st.mode = Mode::EngineMatch;
-        st.settings.analysis_engine = "mistral5nano".into();
-        assert_eq!(st.analysis_engine_id(), "mistral5nano");
+        st.settings.analysis_engine = "deepseekv41flash1214".into();
+        assert_eq!(st.analysis_engine_id(), "deepseekv41flash1214");
     }
 
     #[test]
@@ -5613,6 +5680,70 @@ mod tests {
         st.set_mode(Mode::Tournament);
         assert!(st.match_paused, "switching back keeps the pause");
         assert!(!st.match_background_frozen());
+    }
+
+    #[test]
+    fn budget_change_pauses_live_runner_and_publishes_live_budget() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.mode = Mode::Tournament;
+        st.match_owner_mode = Mode::Tournament;
+        st.match_running = true;
+        st.match_paused = false;
+        let pause = Arc::new(AtomicBool::new(false));
+        st.match_pause = Some(pause.clone());
+        let budget = Arc::new(Mutex::new(MatchBudget::FixedDepth(2)));
+        st.match_budget = Some(budget.clone());
+        st.opp_budget_time = false;
+        st.opp_depth = 2;
+        st.opp_time_ms = 1000;
+        // Re-selecting the current value (depth preset idx 1 = 2) is a no-op.
+        st.budget_value_changed(1);
+        assert!(!st.match_paused, "same budget value must not pause");
+        assert!(!pause.load(Ordering::Relaxed));
+        // A real change (idx 2 = depth 4) pauses and publishes live.
+        st.budget_value_changed(2);
+        assert!(st.match_paused, "budget change pauses the live runner");
+        assert!(pause.load(Ordering::Relaxed));
+        assert_eq!(*budget.lock().unwrap(), MatchBudget::FixedDepth(4));
+        // Kind change while paused: the live budget follows, still paused.
+        st.budget_kind_changed(1);
+        assert!(st.match_paused);
+        assert_eq!(*budget.lock().unwrap(), MatchBudget::FixedTimeMs(1000));
+        // Resume via Play: unpaused, the new budget governs the next move.
+        st.trigger_play();
+        assert!(!st.match_paused, "Play resumes after a budget pause");
+        assert!(!pause.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn budget_change_restarts_pending_opponent_search_in_vs_engine() {
+        let mut st = UiState::new();
+        st.settings.analysis_on = false;
+        st.settings.coach_on = false;
+        st.mode = Mode::VsEngine;
+        st.player_color = PieceColor::White;
+        st.board =
+            AppBoard::from_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")
+                .unwrap();
+        st.opp_budget_time = false;
+        st.opp_depth = 2;
+        st.opp_time_ms = 1000;
+        st.after_position_change();
+        let first = st
+            .opponent_pending
+            .as_ref()
+            .expect("opponent search pending")
+            .id;
+        st.budget_value_changed(2); // depth 2 -> 4
+        let second = st
+            .opponent_pending
+            .as_ref()
+            .expect("opponent search restarted with the new budget")
+            .id;
+        assert_ne!(first, second, "budget change restarts the pending search");
+        st.cancel_searches();
     }
 
     #[test]
@@ -6194,9 +6325,9 @@ mod tests {
         st.board = AppBoard::from_fen("4R1k1/5ppp/8/8/8/8/8/6K1 b - - 1 1").unwrap();
         assert!(st.is_game_over());
         assert_ne!(st.board.turn(), st.player_color);
-        let fourth_idx = engine_index("mistral5nanosc", false);
+        let fourth_idx = engine_index("qwen4basaltsc", false);
         st.opponent_changed(fourth_idx);
-        assert_eq!(st.settings.opponent_engine, "mistral5nanosc");
+        assert_eq!(st.settings.opponent_engine, "qwen4basaltsc");
         assert!(st.opponent_pending.is_none(), "no search on a finished game");
         st.cancel_searches();
     }

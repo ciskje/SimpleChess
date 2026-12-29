@@ -20,6 +20,8 @@ pub fn all_engines() -> Vec<EngineInfo> {
         multicore::qwen4::create().info(),
         singlecore::qwen4::create().info(),
         singlecore::qwen4mxfp8::create().info(),
+        multicore::qwen4basalt::create().info(),
+        singlecore::qwen4basaltsc::create().info(),
         multicore::deepseekv41flash1214::create().info(),
         singlecore::deepseekv41flash1214sc::create().info(),
         singlecore::argon::create().info(),
@@ -27,6 +29,8 @@ pub fn all_engines() -> Vec<EngineInfo> {
         singlecore::glimmer::create().info(),
         multicore::mistral5nano::create().info(),
         singlecore::mistral5nanosc::create().info(),
+        multicore::mistral5nanopyroclast::create().info(),
+        singlecore::mistral5nanopyroclastsc::create().info(),
         multicore::museember11::create().info(),
         singlecore::museember11sc::create().info(),
         singlecore::random::create().info(),
@@ -40,6 +44,8 @@ pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
         "qwen4" => Some(Box::new(multicore::qwen4::create())),
         "qwen4sc" => Some(Box::new(singlecore::qwen4::create())),
         "qwen4mxfp8sc" => Some(Box::new(singlecore::qwen4mxfp8::create())),
+        "qwen4basalt" => Some(Box::new(multicore::qwen4basalt::create())),
+        "qwen4basaltsc" => Some(Box::new(singlecore::qwen4basaltsc::create())),
         "deepseekv41flash1214" => {
             Some(Box::new(multicore::deepseekv41flash1214::create()))
         }
@@ -51,6 +57,12 @@ pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
         "glimmersc" => Some(Box::new(singlecore::glimmer::create())),
         "mistral5nano" => Some(Box::new(multicore::mistral5nano::create())),
         "mistral5nanosc" => Some(Box::new(singlecore::mistral5nanosc::create())),
+        "mistral5nanopyroclast" => {
+            Some(Box::new(multicore::mistral5nanopyroclast::create()))
+        }
+        "mistral5nanopyroclastsc" => {
+            Some(Box::new(singlecore::mistral5nanopyroclastsc::create()))
+        }
         "museember11" => Some(Box::new(multicore::museember11::create())),
         "museember11sc" => Some(Box::new(singlecore::museember11sc::create())),
         "random" => Some(Box::new(singlecore::random::create())),
@@ -111,6 +123,56 @@ pub fn display_name(info: &EngineInfo) -> String {
     }
 }
 
+/// Technique tags (l10n `feat.*` keys) an engine actually implements,
+/// audited against its search/evaluation code: PVS only where a
+/// null-window probe with re-search exists, a transposition table only
+/// where one is probed/stored. Twins share the base list; the
+/// multi-core variant adds the deterministic parallel root search.
+pub fn feature_keys(info: &EngineInfo) -> Vec<&'static str> {
+    let base = info.id.strip_suffix("sc").unwrap_or(info.id);
+    let mut keys: Vec<&'static str> = match base {
+        "qwen4" => vec!["feat.id", "feat.ab", "feat.qs", "feat.checkq", "feat.pst"],
+        "qwen4mxfp8" => vec![
+            "feat.id", "feat.ab", "feat.qs", "feat.delta", "feat.mvv", "feat.order",
+            "feat.lmr", "feat.ext", "feat.tapered", "feat.pst", "feat.pawn",
+            "feat.mobility", "feat.king",
+        ],
+        "qwen4basalt" => vec![
+            "feat.id", "feat.pvs", "feat.qs", "feat.checkq", "feat.tt", "feat.mvv",
+            "feat.order", "feat.tapered", "feat.pst", "feat.pawn", "feat.king",
+        ],
+        "deepseekv41flash1214" => vec![
+            "feat.id", "feat.pvs", "feat.qs", "feat.order", "feat.lmr", "feat.ext",
+            "feat.tapered", "feat.pst", "feat.pawn", "feat.mobility", "feat.king",
+        ],
+        "argon" => vec![
+            "feat.id", "feat.pvs", "feat.qs", "feat.delta", "feat.checkq", "feat.mvv",
+            "feat.order", "feat.tapered", "feat.pst", "feat.pawn", "feat.mobility", "feat.king",
+        ],
+        "glimmer" => vec![
+            "feat.id", "feat.ab", "feat.qs", "feat.checkq", "feat.mvv", "feat.order",
+            "feat.lmr", "feat.tapered", "feat.pst", "feat.pawn", "feat.mobility", "feat.king",
+        ],
+        "mistral5nano" => vec![
+            "feat.id", "feat.ab", "feat.qs", "feat.checkq", "feat.mvv", "feat.tapered",
+            "feat.pst", "feat.mobility", "feat.king",
+        ],
+        "mistral5nanopyroclast" => vec![
+            "feat.id", "feat.ab", "feat.qs", "feat.checkq", "feat.mvv", "feat.tapered",
+            "feat.pst", "feat.pawn", "feat.mobility", "feat.king",
+        ],
+        "museember11" => vec![
+            "feat.id", "feat.ab", "feat.qs", "feat.checkq", "feat.order", "feat.ext",
+            "feat.tapered", "feat.pst", "feat.pawn", "feat.mobility", "feat.king",
+        ],
+        _ => vec![], // random: seeded legal moves, no search or evaluation
+    };
+    if info.multicore {
+        keys.push("feat.parallel");
+    }
+    keys
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,10 +215,14 @@ mod tests {
         assert_eq!(normalize_engine_id("glimmersc", true), "glimmer");
         assert_eq!(normalize_engine_id("mistral5nano", false), "mistral5nanosc");
         assert_eq!(normalize_engine_id("museember11sc", true), "museember11");
+        assert_eq!(normalize_engine_id("mistral5nanopyroclast", false), "mistral5nanopyroclastsc");
+        assert_eq!(normalize_engine_id("mistral5nanopyroclastsc", true), "mistral5nanopyroclast");
         assert_eq!(
             normalize_engine_id("deepseekv41flash1214", false),
             "deepseekv41flash1214sc"
         );
+        assert_eq!(normalize_engine_id("qwen4basalt", false), "qwen4basaltsc");
+        assert_eq!(normalize_engine_id("qwen4basaltsc", true), "qwen4basalt");
         // Non-twins keep the fallback to the first engine of the target pool.
         assert_eq!(normalize_engine_id("random", true), multi[0].id);
         assert_eq!(normalize_engine_id("argon", true), multi[0].id);
@@ -192,11 +258,40 @@ mod tests {
         }
         // Single-core twins show the plain base name; ⚡ alone tells
         // them apart from their multi-core counterparts.
-        for (multi, single) in [("qwen4", "qwen4sc"), ("glimmer", "glimmersc"), ("mistral5nano", "mistral5nanosc"), ("museember11", "museember11sc"), ("deepseekv41flash1214", "deepseekv41flash1214sc")] {
+        for (multi, single) in [("qwen4", "qwen4sc"), ("glimmer", "glimmersc"), ("mistral5nano", "mistral5nanosc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("qwen4basalt", "qwen4basaltsc")] {
             assert!(by_id(multi).multicore && !by_id(single).multicore);
             assert_eq!(by_id(multi).name, by_id(single).name, "{multi}/{single} base names differ");
             assert_eq!(display_name(&by_id(single)), by_id(single).name);
         }
+    }
+
+    #[test]
+    fn feature_keys_cover_every_engine_and_match_twins() {
+        let by_id = |id: &str| all_engines().into_iter().find(|i| i.id == id).unwrap();
+        for info in all_engines() {
+            for key in feature_keys(&info) {
+                assert_ne!(
+                    crate::l10n::tr("en", key, &[]),
+                    key,
+                    "{}: unknown feature key {key}",
+                    info.id
+                );
+            }
+        }
+        for (multi, single) in [("qwen4", "qwen4sc"), ("qwen4basalt", "qwen4basaltsc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("glimmer", "glimmersc"), ("mistral5nano", "mistral5nanosc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc")] {
+            let m = feature_keys(&by_id(multi));
+            let s = feature_keys(&by_id(single));
+            assert_eq!(&m[..m.len() - 1], s.as_slice(), "{multi}/{single} base features differ");
+            assert_eq!(m.last(), Some(&"feat.parallel"), "{multi} must carry the parallel tag");
+        }
+        assert!(feature_keys(&by_id("qwen4basalt")).contains(&"feat.pvs"));
+        assert!(feature_keys(&by_id("qwen4basalt")).contains(&"feat.tt"));
+        assert!(!feature_keys(&by_id("mistral5nano")).contains(&"feat.pvs"));
+        assert!(feature_keys(&by_id("mistral5nano")).contains(&"feat.checkq"));
+        assert!(!feature_keys(&by_id("mistral5nanopyroclast")).contains(&"feat.pvs"));
+        assert!(feature_keys(&by_id("mistral5nanopyroclast")).contains(&"feat.pawn"));
+        assert!(!feature_keys(&by_id("qwen4")).contains(&"feat.tt"));
+        assert!(feature_keys(&by_id("random")).is_empty());
     }
 
     #[test]

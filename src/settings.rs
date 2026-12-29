@@ -11,7 +11,6 @@ use crate::engines;
 pub struct Settings {
     pub language: String,
     pub theme: String,
-    pub level: u8,
     pub mode: String,
     pub analysis_on: bool,
     pub coach_on: bool,
@@ -42,7 +41,6 @@ impl Default for Settings {
         Settings {
             language: "auto".into(),
             theme: "dark".into(),
-            level: 3,
             mode: "engine".into(),
             analysis_on: true,
             coach_on: true,
@@ -84,10 +82,9 @@ impl Settings {
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Level\": {},\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
+            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
             self.language,
             self.theme,
-            self.level,
             self.mode,
             self.analysis_on,
             self.coach_on,
@@ -122,9 +119,6 @@ impl Settings {
             if ["system", "light", "dark"].contains(&v.as_str()) {
                 s.theme = v;
             }
-        }
-        if let Some(v) = get_int(text, "Level") {
-            s.level = v.clamp(1, 5) as u8;
         }
         if let Some(v) = get_str(text, "Mode") {
             if ["engine", "match", "tournament", "analysis", "two"].contains(&v.as_str()) {
@@ -342,7 +336,6 @@ mod tests {
     #[test]
     fn roundtrip_and_defaults() {
         let mut s = Settings::default();
-        s.level = 5;
         s.flipped = true;
         s.language = "it".into();
         s.theme = "dark".into();
@@ -358,7 +351,6 @@ mod tests {
         s.opp_time_ms = 4000;
         s.move_colors = false;
         let back = Settings::from_json(&s.to_json());
-        assert_eq!(back.level, 5);
         assert!(back.flipped);
         assert!(!back.move_colors, "MoveColors false round-trips");
         assert_eq!(back.language, "it");
@@ -402,18 +394,17 @@ mod tests {
 
     #[test]
     fn corrupt_or_out_of_range_falls_back() {
-        let d = Settings::default();
         let back = Settings::from_json("not json at all {{{");
-        assert_eq!(back.level, d.level);
         assert_eq!(back.language, "auto");
+        let legacy = Settings::from_json("{\"Level\": 99}");
+        assert_eq!(legacy.mode, "engine", "legacy Level key is ignored, defaults kept");
         assert_eq!(back.theme, "dark");
         assert!(back.move_colors, "missing MoveColors keeps the true default");
         let off = Settings::from_json("{\"MoveColors\": false}");
         assert!(!off.move_colors, "explicit false is honored");
         let bogus_theme = Settings::from_json("{\"Theme\": \"bogus\"}");
         assert_eq!(bogus_theme.theme, "dark");
-        let clamped = Settings::from_json("{\"Level\": 99, \"Mode\": \"bogus\"}");
-        assert_eq!(clamped.level, 5);
+        let clamped = Settings::from_json("{\"Mode\": \"bogus\"}");
         assert_eq!(clamped.mode, "engine");
         let tournament = Settings::from_json("{\"Mode\": \"tournament\"}");
         assert_eq!(tournament.mode, "tournament", "tournament mode persists");

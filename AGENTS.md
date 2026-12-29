@@ -67,9 +67,9 @@ SimpleChess/
     engines/                 // one module per AI author + mod.rs registry;
                              //   split by core mode (owner request 2026-12-18)
       mod.rs                 // registry (single registration point)
-      multicore/             // multicore:true — qwen4 glimmer mistral5nano museember11 deepseekv41flash1214
+      multicore/             // multicore:true — qwen4 glimmer mistral5nano mistral5nanopyroclast museember11 deepseekv41flash1214 qwen4basalt
       singlecore/            // multicore:false — qwen4 argon qwen4mxfp8
-                             //   mistral5nanosc museember11sc deepseekv41flash1214sc random (file
+                             //   mistral5nanosc mistral5nanopyroclastsc museember11sc deepseekv41flash1214sc qwen4basaltsc random (file
                              //   names match their multicore twins)
     match.rs                 // engine-vs-engine runner (pure, §6.6)
     feedback.rs              // TCP feedback command port (§Feedback port)
@@ -200,7 +200,12 @@ Normative details:
 - About dialog: `SimpleChess v{Display}` title line, one-line engine
   description (internal engine, offline), full `v{Full}` line, and the
   command list (click-to-move, promotion, shortcuts). Open via Help
-  menu and **F1**.
+  menu and **F1**. Each engine bullet (grouped Multi-core /
+  Single-core) is followed by the technique tags the engine actually
+  implements (l10n `feat.*` keys from `engines::feature_keys` —
+  PVS, transposition table, quiescence, ordering, reductions,
+  tapered evaluation/PST, …; twins share the base list, multi-core
+  adds the deterministic parallel root search).
 
 Open question (recorded in `QUESTIONS.md`): the Hint shortcut has
 no key yet — the menu shows Hint without a shortcut suffix.
@@ -262,8 +267,8 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.13.0.0`** (released 2026-12-23; tag
-  `simplechess-v0.13.0.303`, build `0.13.0.303`). Update this line in
+- **Current: `0.14.0.0`** (in development; previous release 0.13.0.0,
+  tag `simplechess-v0.13.0.303`, build `0.13.0.303`). Update this line in
   the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
@@ -329,7 +334,7 @@ gate + CHANGELOG "Verified:" lines):
    plus: l10n parity (every row has 5 non-empty cells, identical
    placeholder sets, unknown key/code → English, `auto` resolves);
    version mirror test (§Versioning); settings tolerance (corrupt file
-   → defaults, out-of-range level clamped, enum whitelist).
+   → defaults, enum whitelist).
 2. **`--selfcheck`** (headless CLI in `main.rs`, MandelF SelfCheck
    pattern: `ok:`/`FAIL:` lines, exit 1 on first failure, no window):
    perft spot values (`perft(1..3)` from startpos = 20/400/8902, and
@@ -364,8 +369,8 @@ diagnostics… opens a read-only monospace window (Copy + Close buttons):
 
 ```text
 SimpleChess   v{Full}        (open time, OS/arch, Rust/Slint versions)
-=== Engine ===               level, analysis depth/time budget, last depth
-=== Saved settings ===       Language, level, mode, toggles (as in file)
+=== Engine ===               analysis depth/time budget, last depth
+=== Saved settings ===       Language, mode, toggles (as in file)
 === Event log ===            the 200-line ring, or (empty)
 ```
 
@@ -381,8 +386,7 @@ appears in the file):
   `%APPDATA%/SimpleChess/`. File: `settings.json`.
 - Fields (defaults): `Language` (`"auto"`), `Theme`
   (`"system"|"light"|"dark"`, default `"dark"` → Slint
-  `ColorScheme`), `Level` (3, clamp 1..5),
-  `Mode` (`"engine"|"match"|"tournament"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
+  `ColorScheme`), `Mode` (`"engine"|"match"|"tournament"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
   `ShowHints` (true), `MoveColors` (true), `Flipped` (false),
   `Multicore` (false: engine
   selectors list single-core engines; true: multi-core engines),

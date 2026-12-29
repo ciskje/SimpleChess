@@ -177,7 +177,7 @@ fn run_selfcheck() -> i32 {
     check(rows > 0 && bad.is_empty(), "l10n table complete (5 languages, placeholders)");
 
     let settings = settings::Settings::from_json(&settings::Settings::default().to_json());
-    check(settings.level == 3 && settings.opponent_engine == "qwen4sc", "settings round-trip");
+    check(settings.opponent_engine == "qwen4sc", "settings round-trip");
 
     let mate_board = Board::from_fen("6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1").unwrap();
     let queen_board = Board::from_fen("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1").unwrap();
@@ -434,7 +434,7 @@ fn run_match_cli(args: &[String]) -> i32 {
         engine_b: black,
         games,
         start_fen: Board::startpos().to_fen(),
-        budget,
+        budget: std::sync::Arc::new(std::sync::Mutex::new(budget)),
         max_plies,
         seed,
         delay_ms: 0,
