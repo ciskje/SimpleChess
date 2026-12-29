@@ -192,6 +192,30 @@ struct UiState {
     /// replacing the models so Muda's cache first observes the checked
     /// property toggle, then applies the rebuilt fresh model.
     menu_models_refresh_ticks: std::cell::Cell<u8>,
+    /// Signature of the opening sub-block inputs (resolved language plus
+    /// a full-content FNV-1a hash of the UCI move history): the opening
+    /// name is recomputed and republished only when it changes.
+    opening_sig: RefCell<String>,
+    /// FEN of the live board — the only input `material_info` reads
+    /// (it iterates piece placement): the material texts are republished
+    /// only when the FEN changes. Not the display board: match/engine
+    /// moves apply to the live board even while history is browsed, and
+    /// the display FEN would not track that.
+    material_sig: RefCell<String>,
+    /// Signature of the history-text sub-block inputs (resolved lang,
+    /// SAN list, start FEN, start fullmove number).
+    history_text_sig: RefCell<String>,
+    /// Signature of the match progress/colors sub-block inputs (mode,
+    /// match counters, both engine ids, flipped, lang). Engine display
+    /// names are a pure function of the ids (static registry), so the
+    /// ids cover them.
+    match_texts_sig: RefCell<String>,
+    /// Last standings text published to the UI: the set_ is skipped when
+    /// the freshly composed text is identical (no separate record hash).
+    standings_published: RefCell<String>,
+    /// Last coach message published to the UI (`None` == hidden): both
+    /// coach properties are republished only when the message changes.
+    coach_published: RefCell<Option<String>>,
     thinking_sig: RefCell<String>,
     thinking_at: RefCell<Option<Instant>>,
     thinking_depth: RefCell<u32>,
@@ -478,6 +502,12 @@ impl UiState {
             charts_sig: RefCell::new(String::new()),
             menu_models_sig: RefCell::new(String::new()),
             menu_models_refresh_ticks: std::cell::Cell::new(0),
+            opening_sig: RefCell::new(String::new()),
+            material_sig: RefCell::new(String::new()),
+            history_text_sig: RefCell::new(String::new()),
+            match_texts_sig: RefCell::new(String::new()),
+            standings_published: RefCell::new(String::new()),
+            coach_published: RefCell::new(None),
             thinking_sig: RefCell::new(String::new()),
             thinking_at: RefCell::new(None),
             thinking_depth: RefCell::new(0),
@@ -3859,6 +3889,62 @@ fn charts_signature_of(state: &UiState) -> String {
     )
 }
 
+/// FNV-1a over a list of strings: the list length, then each string's
+/// length plus its bytes, so pushes, pops, truncates and in-place
+/// rewrites all change the digest.
+fn fnv1a_str_list(seed: u64, list: &[String]) -> u64 {
+    let mut h = fnv1a_bytes(seed, &(list.len() as u64).to_le_bytes());
+    for s in list {
+        h = fnv1a_bytes(h, &(s.len() as u64).to_le_bytes());
+        h = fnv1a_bytes(h, s.as_bytes());
+    }
+    h
+}
+
+/// Signature of every input the opening sub-block reads: the resolved
+/// language (the opening name is localized through `tr`) and the full
+/// UCI move history (hashed with lengths). `analysis::opening_key` is a
+/// pure function of the history, so these two cover the whole body.
+fn opening_signature_of(state: &UiState) -> String {
+    let h = fnv1a_str_list(FNV_OFFSET_BASIS, &state.history);
+    format!("{}|{}", state.lang, h)
+}
+
+/// Signature of the material sub-block: the live board FEN. `material_info`
+/// only reads piece placement (`board.pieces_iter`), which the FEN covers
+/// (turn/castling/en-passant are extra, harmless coverage).
+fn material_signature_of(state: &UiState) -> String {
+    state.board.to_fen()
+}
+
+/// Signature of every input the history-text sub-block reads: the resolved
+/// lang (`app.none`), the SAN list, the start FEN and the start fullmove
+/// number (both feed the move numbering); the SAN list is hashed with
+/// lengths so appends and rewrites all change it.
+fn history_text_signature_of(state: &UiState) -> String {
+    let mut h = fnv1a_str_list(FNV_OFFSET_BASIS, &state.san_history);
+    h = fnv1a_bytes(h, state.game_start_fen.as_bytes());
+    h = fnv1a_bytes(h, &state.game_start_fullmove.to_le_bytes());
+    format!("{}|{}", state.lang, h)
+}
+
+/// Signature of every input the match progress/colors sub-block reads:
+/// the mode (selects the progress branch and `is_match_like`), the match
+/// counters, both engine ids (their display names are a pure function of
+/// the id via the static registry) and the flipped/board orientation.
+fn match_texts_signature_of(state: &UiState) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        mode_index(state.mode),
+        state.match_total,
+        state.match_current,
+        state.match_white_id,
+        state.match_black_id,
+        state.settings.flipped,
+        state.lang,
+    )
+}
+
 fn refresh_charts(ui: &AppWindow, state: &UiState) {
     // Signature guard: every property below is rebuilt only when one of
     // its inputs changed; an unchanged signature skips the whole body
@@ -4060,25 +4146,55 @@ fn refresh_score_and_arrows(ui: &AppWindow, state: &UiState) {
 }
 
 fn refresh_panel_texts(ui: &AppWindow, state: &UiState) {
-    ui.set_opening_text(
-        analysis::opening_key(&state.history)
-            .map(|key| state.tr(key, &[]))
-            .unwrap_or_default()
-            .into(),
-    );
-    let mat = analysis::material_info(&state.board);
-    let caps = |v: &[PieceKind]| -> String {
-        v.iter().map(|k| k.letter().to_string()).collect::<Vec<_>>().join("")
-    };
-    let captures = if mat.captured_by_white.is_empty() && mat.captured_by_black.is_empty() {
-        String::new()
-    } else {
-        format!("{}/{}", caps(&mat.captured_by_white), caps(&mat.captured_by_black))
-    };
-    ui.set_material_value(format!("{:+.1}", mat.diff_cp as f64 / 100.0).into());
-    ui.set_material_captures(captures.into());
-    ui.set_show_coach(state.coach_message.is_some());
-    ui.set_coach_text(state.coach_message.clone().unwrap_or_default().into());
+    // Per-sub-block signature guards (step 7.2): each text group below is
+    // recomputed and published only when one of its real inputs changed.
+    // Each guard skips only its own group's set_/rebuild — never an early
+    // return of this function — so the thinking block keeps running on
+    // every tick exactly as before.
+    {
+        let sig = opening_signature_of(state);
+        let mut cached = state.opening_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            drop(cached);
+            ui.set_opening_text(
+                analysis::opening_key(&state.history)
+                    .map(|key| state.tr(key, &[]))
+                    .unwrap_or_default()
+                    .into(),
+            );
+        }
+    }
+    {
+        let sig = material_signature_of(state);
+        let mut cached = state.material_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            drop(cached);
+            let mat = analysis::material_info(&state.board);
+            let caps = |v: &[PieceKind]| -> String {
+                v.iter().map(|k| k.letter().to_string()).collect::<Vec<_>>().join("")
+            };
+            let captures = if mat.captured_by_white.is_empty() && mat.captured_by_black.is_empty()
+            {
+                String::new()
+            } else {
+                format!("{}/{}", caps(&mat.captured_by_white), caps(&mat.captured_by_black))
+            };
+            ui.set_material_value(format!("{:+.1}", mat.diff_cp as f64 / 100.0).into());
+            ui.set_material_captures(captures.into());
+        }
+    }
+    {
+        let current = state.coach_message.clone();
+        let mut published = state.coach_published.borrow_mut();
+        if *published != current {
+            *published = current;
+            drop(published);
+            ui.set_show_coach(state.coach_message.is_some());
+            ui.set_coach_text(state.coach_message.clone().unwrap_or_default().into());
+        }
+    }
     let mut t_engine = String::new();
     let mut t_depth = String::new();
     let mut t_nodes = String::new();
@@ -4156,61 +4272,78 @@ fn refresh_panel_texts(ui: &AppWindow, state: &UiState) {
         ui.set_thinking_best(best.into());
         ui.set_thinking_pv(pv.into());
     }
-    let history_text = if state.san_history.is_empty() {
-        state.tr("app.none", &[])
-    } else {
-        let mut out = String::new();
-        let start_black = AppBoard::from_fen(&state.game_start_fen)
-            .map(|b| b.turn() == PieceColor::Black)
-            .unwrap_or(false);
-        let mut i = 0;
-        while i < state.san_history.len() {
-            let is_white = (i % 2 == 0) == !start_black;
-            let move_no = state.game_start_fullmove + ((i + start_black as usize) / 2) as u32;
-            if is_white || i == 0 {
-                out.push_str(&format!("{}. {}", move_no, state.san_history[i]));
+    {
+        let sig = history_text_signature_of(state);
+        let mut cached = state.history_text_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            drop(cached);
+            let history_text = if state.san_history.is_empty() {
+                state.tr("app.none", &[])
             } else {
-                out.push_str(&state.san_history[i]);
-            }
-            out.push_str(if i + 1 < state.san_history.len() { "  " } else { "\n" });
-            i += 1;
+                let mut out = String::new();
+                let start_black = AppBoard::from_fen(&state.game_start_fen)
+                    .map(|b| b.turn() == PieceColor::Black)
+                    .unwrap_or(false);
+                let mut i = 0;
+                while i < state.san_history.len() {
+                    let is_white = (i % 2 == 0) == !start_black;
+                    let move_no = state.game_start_fullmove + ((i + start_black as usize) / 2) as u32;
+                    if is_white || i == 0 {
+                        out.push_str(&format!("{}. {}", move_no, state.san_history[i]));
+                    } else {
+                        out.push_str(&state.san_history[i]);
+                    }
+                    out.push_str(if i + 1 < state.san_history.len() { "  " } else { "\n" });
+                    i += 1;
+                }
+                out
+            };
+            ui.set_history_text(history_text.into());
         }
-        out
-    };
-    ui.set_history_text(history_text.into());
+    }
+    {
+        let sig = match_texts_signature_of(state);
+        let mut cached = state.match_texts_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            drop(cached);
+            let in_match = state.mode.is_match_like();
+            ui.set_match_progress_text(
+                if state.mode == Mode::Tournament && state.match_total > 0 {
+                    state
+                        .tr(
+                            "app.match_progress",
+                            &[&state.match_current.to_string(), &state.match_total.to_string()],
+                        )
+                        .into()
+                } else {
+                    "".into()
+                },
+            );
+            let colors_text = if in_match && state.match_total > 0 {
+                let white_line = format!(
+                    "{}: {}",
+                    state.color_name(PieceColor::White),
+                    engine_name_of(state.match_white_id)
+                );
+                let black_line = format!(
+                    "{}: {}",
+                    state.color_name(PieceColor::Black),
+                    engine_name_of(state.match_black_id)
+                );
+                if state.settings.flipped {
+                    format!("{white_line}\n{black_line}")
+                } else {
+                    format!("{black_line}\n{white_line}")
+                }
+            } else {
+                String::new()
+            };
+            ui.set_match_colors_text(colors_text.into());
+        }
+    }
     let in_match = state.mode.is_match_like();
-    ui.set_match_progress_text(
-        if state.mode == Mode::Tournament && state.match_total > 0 {
-            state
-                .tr(
-                    "app.match_progress",
-                    &[&state.match_current.to_string(), &state.match_total.to_string()],
-                )
-                .into()
-        } else {
-            "".into()
-        },
-    );
-    let colors_text = if in_match && state.match_total > 0 {
-        let white_line = format!(
-            "{}: {}",
-            state.color_name(PieceColor::White),
-            engine_name_of(state.match_white_id)
-        );
-        let black_line = format!(
-            "{}: {}",
-            state.color_name(PieceColor::Black),
-            engine_name_of(state.match_black_id)
-        );
-        if state.settings.flipped {
-            format!("{white_line}\n{black_line}")
-        } else {
-            format!("{black_line}\n{white_line}")
-        }
-    } else {
-        String::new()
-    };
-    ui.set_match_colors_text(colors_text.into());
     let standings_text = if in_match {
         match_mod::standings(&state.match_records)
             .iter()
@@ -4229,7 +4362,14 @@ fn refresh_panel_texts(ui: &AppWindow, state: &UiState) {
     } else {
         String::new()
     };
-    ui.set_standings_text(standings_text.into());
+    {
+        let mut published = state.standings_published.borrow_mut();
+        if *published != standings_text {
+            *published = standings_text.clone();
+            drop(published);
+            ui.set_standings_text(standings_text.into());
+        }
+    }
 }
 
 fn refresh_match_controls(ui: &AppWindow, state: &UiState) {
@@ -5460,6 +5600,106 @@ mod tests {
         assert_ne!(charts_signature_of(&st), base, "pinned eval cp");
         st.match_eval = None;
         assert_eq!(charts_signature_of(&st), base, "all inputs restored");
+    }
+
+    #[test]
+    fn opening_sig_tracks_history_and_lang() {
+        let mut st = UiState::new();
+        st.lang = "en".into();
+        st.history.push("e2e4".into());
+        let base = opening_signature_of(&st);
+        assert_eq!(opening_signature_of(&st), base, "stable while inputs unchanged");
+        st.history.push("e7e5".into());
+        assert_ne!(opening_signature_of(&st), base, "history push");
+        st.history.pop();
+        assert_eq!(opening_signature_of(&st), base, "pop restores the base");
+        st.history[0] = "d2d4".into();
+        assert_ne!(opening_signature_of(&st), base, "in-place history rewrite");
+        st.history[0] = "e2e4".into();
+        st.lang = "it".into();
+        assert_ne!(opening_signature_of(&st), base, "lang");
+        st.lang = "en".into();
+        assert_eq!(opening_signature_of(&st), base, "all inputs restored");
+    }
+
+    #[test]
+    fn material_sig_tracks_live_board_fen() {
+        let mut st = UiState::new();
+        let base = material_signature_of(&st);
+        assert_eq!(material_signature_of(&st), base, "stable on startpos");
+        st.board = AppBoard::from_fen(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+        )
+        .unwrap();
+        let moved = material_signature_of(&st);
+        assert_ne!(moved, base, "board move");
+        // The signature covers the live board only: browsing history
+        // sets view_board without changing the material signature
+        // (material_info reads `state.board`, never the display board).
+        st.view_board = Some(AppBoard::startpos());
+        assert_eq!(material_signature_of(&st), moved, "view_board does not feed the sig");
+        st.view_board = None;
+        st.board = AppBoard::startpos();
+        assert_eq!(material_signature_of(&st), base, "board restored");
+    }
+
+    #[test]
+    fn history_text_sig_tracks_san_and_start_inputs() {
+        let mut st = UiState::new();
+        st.lang = "en".into();
+        st.san_history.push("e4".into());
+        let base = history_text_signature_of(&st);
+        assert_eq!(history_text_signature_of(&st), base, "stable while inputs unchanged");
+        st.san_history.push("e5".into());
+        assert_ne!(history_text_signature_of(&st), base, "san push");
+        st.san_history.pop();
+        assert_eq!(history_text_signature_of(&st), base, "pop restores the base");
+        st.san_history[0] = "d4".into();
+        assert_ne!(history_text_signature_of(&st), base, "in-place san rewrite");
+        st.san_history[0] = "e4".into();
+        st.game_start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1".into();
+        assert_ne!(history_text_signature_of(&st), base, "start fen");
+        st.game_start_fen = AppBoard::startpos().to_fen();
+        st.game_start_fullmove = 2;
+        assert_ne!(history_text_signature_of(&st), base, "start fullmove");
+        st.game_start_fullmove = 1;
+        st.lang = "it".into();
+        assert_ne!(history_text_signature_of(&st), base, "lang");
+        st.lang = "en".into();
+        assert_eq!(history_text_signature_of(&st), base, "all inputs restored");
+    }
+
+    #[test]
+    fn match_texts_sig_tracks_match_inputs() {
+        let mut st = UiState::new();
+        st.lang = "en".into();
+        st.mode = Mode::Tournament;
+        st.match_total = 2;
+        st.match_current = 1;
+        let base = match_texts_signature_of(&st);
+        assert_eq!(match_texts_signature_of(&st), base, "stable while inputs unchanged");
+        st.match_current = 2;
+        assert_ne!(match_texts_signature_of(&st), base, "match_current");
+        st.match_current = 1;
+        st.match_total = 4;
+        assert_ne!(match_texts_signature_of(&st), base, "match_total");
+        st.match_total = 2;
+        st.mode = Mode::EngineMatch;
+        assert_ne!(match_texts_signature_of(&st), base, "mode");
+        st.mode = Mode::Tournament;
+        st.match_white_id = "qwen4";
+        assert_ne!(match_texts_signature_of(&st), base, "white engine id");
+        st.match_white_id = crate::app::static_engine_id(&st.settings.match_white);
+        st.match_black_id = "glimmer";
+        assert_ne!(match_texts_signature_of(&st), base, "black engine id");
+        st.match_black_id = crate::app::static_engine_id(&st.settings.match_black);
+        st.settings.flipped = true;
+        assert_ne!(match_texts_signature_of(&st), base, "flipped");
+        st.settings.flipped = false;
+        st.lang = "it".into();
+        assert_ne!(match_texts_signature_of(&st), base, "lang");
+        st.lang = "en".into();
+        assert_eq!(match_texts_signature_of(&st), base, "all inputs restored");
     }
 
     #[test]
