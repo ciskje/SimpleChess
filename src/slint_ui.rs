@@ -3568,7 +3568,22 @@ fn pv_san_line(root: &AppBoard, pv: &[String]) -> String {
     out.trim_end().to_string()
 }
 
+/// Refresh every UI property from the current state. Pure sequence of
+/// block refreshes, kept in the original execution order (lot 2a:
+/// extraction of the former single-method refresh body).
 fn refresh(ui: &AppWindow, state: &UiState) {
+    refresh_board(ui, state);
+    refresh_status_and_labels(ui, state);
+    refresh_mode_and_indices(ui, state);
+    refresh_charts(ui, state);
+    refresh_promotion(ui, state);
+    refresh_match_indices(ui, state);
+    refresh_score_and_arrows(ui, state);
+    refresh_panel_texts(ui, state);
+    refresh_match_controls(ui, state);
+}
+
+fn refresh_board(ui: &AppWindow, state: &UiState) {
     // Board scales with the resizable board row (owner request
     // 2026-12-16): recomputed from the live client area on every
     // refresh, so resizing the window resizes the board row and
@@ -3687,7 +3702,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             ui.set_squares(slint::ModelRc::new(slint::VecModel::from(squares)));
         }
     }
+}
 
+fn refresh_status_and_labels(ui: &AppWindow, state: &UiState) {
     let status = if let Some(n) = state.view_ply {
         format!(
             "{}: {}/{}",
@@ -3720,7 +3737,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     // white stays on White's side.
     let share = state.eval_white_share().clamp(0.01, 0.99) as f32;
     ui.set_eval_white_share(share);
+}
 
+fn refresh_mode_and_indices(ui: &AppWindow, state: &UiState) {
     ui.set_mode(mode_index(state.mode));
     ui.set_opp_budget_kind_index(if state.opp_budget_time { 1 } else { 0 });
     ui.set_opp_budget_value_index(state.opp_budget_value_index());
@@ -3767,6 +3786,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         set_menu_models(ui, state);
     }
     ui.set_can_hint(state.can_hint());
+}
+
+fn refresh_charts(ui: &AppWindow, state: &UiState) {
     // Match charts (pinned block above the panel scroll area):
     // score series + per-ply eval trace.
     // Charts: score-by-game in match mode; the eval trace shows in
@@ -3843,6 +3865,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     let max_abs = eval_chart_max(eval_trace, state.current_material_trace());
     ui.set_eval_chart_top_label(format!("+{max_abs}").into());
     ui.set_eval_chart_bottom_label(format!("-{max_abs}").into());
+}
+
+fn refresh_promotion(ui: &AppWindow, state: &UiState) {
     // Promotion picker options, rebuilt only when the pending
     // promotion changes (same mid-press rebuild hazard as squares).
     let promo_sig = match &state.pending_promotion {
@@ -3893,6 +3918,14 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             ui.set_promotion_options(slint::ModelRc::new(slint::VecModel::from(rows)));
         }
     }
+}
+
+/// Match engine / game-count indices. Kept as its own block at the
+/// original execution position (between the promotion picker and
+/// the side-panel score); the trailing match controls (speed
+/// labels, play/pause, nav, flip) live in refresh_match_controls.
+fn refresh_match_indices(ui: &AppWindow, state: &UiState) {
+    let multicore = state.settings.multicore;
     ui.set_match_white_index(engine_index(&state.settings.match_white, multicore));
     ui.set_match_black_index(engine_index(&state.settings.match_black, multicore));
     ui.set_match_games_index(
@@ -3901,7 +3934,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
             .position(|g| *g == state.match_games)
             .unwrap_or(0) as i32,
     );
+}
 
+fn refresh_score_and_arrows(ui: &AppWindow, state: &UiState) {
     // Side-panel sections: pinned score above,
     // scrollable opening/material/coach/thinking/history/match/
     // FEN/engines sections below.
@@ -3938,6 +3973,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
     };
     ui.set_thinking_arrow(think_line.into());
     ui.set_thinking_arrow_head(think_head.into());
+}
+
+fn refresh_panel_texts(ui: &AppWindow, state: &UiState) {
     ui.set_opening_text(
         analysis::opening_key(&state.history)
             .map(|key| state.tr(key, &[]))
@@ -4108,6 +4146,9 @@ fn refresh(ui: &AppWindow, state: &UiState) {
         String::new()
     };
     ui.set_standings_text(standings_text.into());
+}
+
+fn refresh_match_controls(ui: &AppWindow, state: &UiState) {
     let mark = |active: bool, label: String| {
         if active {
             format!("✓ {label}")
