@@ -5027,48 +5027,11 @@ fn handle_debug_command(
     (out, quit)
 }
 
-pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
-    let ui = AppWindow::new()?;
-    ui.set_win_title(format!("SimpleChess v{}", crate::version::DISPLAY).into());
-    let error_win = ErrorWindow::new()?;
-    let about_win = AboutWindow::new()?;
-    let log_win = TextWindow::new()?;
-    let export_win = TextWindow::new()?;
-    let gamefiles_win = GameFilesWindow::new()?;
-    let fen_win = FenDialogWindow::new()?;
-    let win_icon = load_window_icon();
-    ui.set_win_icon(win_icon.clone());
-    error_win.set_win_icon(win_icon.clone());
-    about_win.set_win_icon(win_icon.clone());
-    log_win.set_win_icon(win_icon.clone());
-    export_win.set_win_icon(win_icon.clone());
-    fen_win.set_win_icon(win_icon.clone());
-    gamefiles_win.set_win_icon(win_icon);
-    let mut state = UiState::new();
-    state.main_win = ui.as_weak();
-    state.error_win = error_win.as_weak();
-    state.about_win = about_win.as_weak();
-    state.log_win = log_win.as_weak();
-    state.export_win = export_win.as_weak();
-    state.gamefiles_win = gamefiles_win.as_weak();
-    state.fen_win = fen_win.as_weak();
-    state.setup_feedback(console, port);
-    apply_labels(&ui, &state);
-    refresh(&ui, &state);
-    if state.settings.window_width > 0 && state.settings.window_height > 0 {
-        let win = ui.window();
-        win.set_size(slint::LogicalSize::new(
-            state.settings.window_width as f32,
-            state.settings.window_height as f32,
-        ));
-        win.set_position(slint::LogicalPosition::new(
-            state.settings.window_x as f32,
-            state.settings.window_y as f32,
-        ));
-    }
-    state.after_position_change();
-    let state = Rc::new(RefCell::new(state));
-
+/// Registers every callback on the main window (`AppWindow`).
+/// Extracted verbatim from `run()` (revision LOTTO 2c, step 8): the
+/// capture setup lines, the registration order and every closure body
+/// are unchanged from the inline wiring this replaces.
+fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiState>>) {
     let ui_weak = ui.as_weak();
     let st_press = state.clone();
     ui.on_square_pressed_at(move |x, y, size| {
@@ -5197,35 +5160,6 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     let st = state.clone();
     ui.on_focus_fen(move || {
         st.borrow().open_fen_dialog();
-    });
-    let st = state.clone();
-    fen_win.on_fen_edited(move |s| {
-        st.borrow_mut().fen_input = s.to_string();
-    });
-    let fw_load = fen_win.as_weak();
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    fen_win.on_fen_load(move || {
-        let ok = {
-            let mut s = st.borrow_mut();
-            let fen = s.fen_input.clone();
-            s.load_fen(&fen);
-            s.engine_status.is_empty()
-        };
-        if ok {
-            if let Some(w) = fw_load.upgrade() {
-                let _ = w.hide();
-            }
-        }
-        if let Some(ui) = ui_weak.upgrade() {
-            refresh(&ui, &st.borrow());
-        }
-    });
-    let fw_close = fen_win.as_weak();
-    fen_win.on_close_window(move || {
-        if let Some(w) = fw_close.upgrade() {
-            let _ = w.hide();
-        }
     });
     let ui_weak = ui.as_weak();
     let st = state.clone();
@@ -5366,6 +5300,134 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
         }
     });
 
+    // Keyboard shortcuts beyond the menus (FocusScope capture in
+    // the .slint) + promotion picker actions.
+    let st = state.clone();
+    ui.on_escape_pressed(move || {
+        st.borrow().close_dialogs();
+    });
+    let st = state.clone();
+    ui.on_f1_pressed(move || {
+        st.borrow().toggle_about();
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_promotion_picked(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().pick_promotion(idx);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_promotion_cancelled(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().cancel_promotion();
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    ui.on_speed_changed(move |idx| {
+        let mut s = st.borrow_mut();
+        s.match_delay_ms = match idx {
+            1 => 500,
+            2 => 1500,
+            _ => 0,
+        };
+        s.settings.match_delay_ms = s.match_delay_ms;
+        s.save_settings();
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_history_back(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().history_back();
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_history_forward(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().history_forward();
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_opp_budget_kind_changed(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().budget_kind_changed(idx);
+            refresh_opp_budget_values(&ui, &st.borrow());
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let st = state.clone();
+    ui.on_opp_budget_value_changed(move |idx| {
+        st.borrow_mut().budget_value_changed(idx);
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_history_opening_end(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().history_opening_end();
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_random_opening(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            st.borrow_mut().play_random_opening();
+            refresh(&ui, &st.borrow());
+        }
+    });
+}
+
+/// Registers every callback on the dialog windows. Extracted verbatim
+/// from `run()` (revision LOTTO 2c, step 8). `ui` is part of the signature
+/// because the FEN-load, error-primary and load-game callbacks refresh the
+/// main window (behaviour unchanged).
+fn wire_dialog_callbacks(
+    ui: &AppWindow,
+    state: &Rc<RefCell<UiState>>,
+    fen_win: &FenDialogWindow,
+    error_win: &ErrorWindow,
+    about_win: &AboutWindow,
+    log_win: &TextWindow,
+    export_win: &TextWindow,
+    gamefiles_win: &GameFilesWindow,
+) {
+    let st = state.clone();
+    fen_win.on_fen_edited(move |s| {
+        st.borrow_mut().fen_input = s.to_string();
+    });
+    let fw_load = fen_win.as_weak();
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    fen_win.on_fen_load(move || {
+        let ok = {
+            let mut s = st.borrow_mut();
+            let fen = s.fen_input.clone();
+            s.load_fen(&fen);
+            s.engine_status.is_empty()
+        };
+        if ok {
+            if let Some(w) = fw_load.upgrade() {
+                let _ = w.hide();
+            }
+        }
+        if let Some(ui) = ui_weak.upgrade() {
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let fw_close = fen_win.as_weak();
+    fen_win.on_close_window(move || {
+        if let Some(w) = fw_close.upgrade() {
+            let _ = w.hide();
+        }
+    });
+
     // Error dialog actions.
     let ui_weak = ui.as_weak();
     let st = state.clone();
@@ -5466,94 +5528,61 @@ pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error
     gamefiles_win.on_delete_game(move |stem| {
         st.borrow_mut().delete_game_named(&stem.to_string());
     });
+}
 
-    // Keyboard shortcuts beyond the menus (FocusScope capture in
-    // the .slint) + promotion picker actions.
-    let st = state.clone();
-    ui.on_escape_pressed(move || {
-        st.borrow().close_dialogs();
-    });
-    let st = state.clone();
-    ui.on_f1_pressed(move || {
-        st.borrow().toggle_about();
-    });
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    ui.on_promotion_picked(move |idx| {
-        if let Some(ui) = ui_weak.upgrade() {
-            st.borrow_mut().pick_promotion(idx);
-            refresh(&ui, &st.borrow());
-        }
-    });
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    ui.on_promotion_cancelled(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            st.borrow_mut().cancel_promotion();
-            refresh(&ui, &st.borrow());
-        }
-    });
+pub fn run(console: bool, port: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let ui = AppWindow::new()?;
+    ui.set_win_title(format!("SimpleChess v{}", crate::version::DISPLAY).into());
+    let error_win = ErrorWindow::new()?;
+    let about_win = AboutWindow::new()?;
+    let log_win = TextWindow::new()?;
+    let export_win = TextWindow::new()?;
+    let gamefiles_win = GameFilesWindow::new()?;
+    let fen_win = FenDialogWindow::new()?;
+    let win_icon = load_window_icon();
+    ui.set_win_icon(win_icon.clone());
+    error_win.set_win_icon(win_icon.clone());
+    about_win.set_win_icon(win_icon.clone());
+    log_win.set_win_icon(win_icon.clone());
+    export_win.set_win_icon(win_icon.clone());
+    fen_win.set_win_icon(win_icon.clone());
+    gamefiles_win.set_win_icon(win_icon);
+    let mut state = UiState::new();
+    state.main_win = ui.as_weak();
+    state.error_win = error_win.as_weak();
+    state.about_win = about_win.as_weak();
+    state.log_win = log_win.as_weak();
+    state.export_win = export_win.as_weak();
+    state.gamefiles_win = gamefiles_win.as_weak();
+    state.fen_win = fen_win.as_weak();
+    state.setup_feedback(console, port);
+    apply_labels(&ui, &state);
+    refresh(&ui, &state);
+    if state.settings.window_width > 0 && state.settings.window_height > 0 {
+        let win = ui.window();
+        win.set_size(slint::LogicalSize::new(
+            state.settings.window_width as f32,
+            state.settings.window_height as f32,
+        ));
+        win.set_position(slint::LogicalPosition::new(
+            state.settings.window_x as f32,
+            state.settings.window_y as f32,
+        ));
+    }
+    state.after_position_change();
+    let state = Rc::new(RefCell::new(state));
 
-    let st = state.clone();
-    ui.on_speed_changed(move |idx| {
-        let mut s = st.borrow_mut();
-        s.match_delay_ms = match idx {
-            1 => 500,
-            2 => 1500,
-            _ => 0,
-        };
-        s.settings.match_delay_ms = s.match_delay_ms;
-        s.save_settings();
-    });
-
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    ui.on_history_back(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            st.borrow_mut().history_back();
-            refresh(&ui, &st.borrow());
-        }
-    });
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    ui.on_history_forward(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            st.borrow_mut().history_forward();
-            refresh(&ui, &st.borrow());
-        }
-    });
-
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    ui.on_opp_budget_kind_changed(move |idx| {
-        if let Some(ui) = ui_weak.upgrade() {
-            st.borrow_mut().budget_kind_changed(idx);
-            refresh_opp_budget_values(&ui, &st.borrow());
-            refresh(&ui, &st.borrow());
-        }
-    });
-    let st = state.clone();
-    ui.on_opp_budget_value_changed(move |idx| {
-        st.borrow_mut().budget_value_changed(idx);
-    });
-
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    ui.on_history_opening_end(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            st.borrow_mut().history_opening_end();
-            refresh(&ui, &st.borrow());
-        }
-    });
-
-    let ui_weak = ui.as_weak();
-    let st = state.clone();
-    ui.on_random_opening(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            st.borrow_mut().play_random_opening();
-            refresh(&ui, &st.borrow());
-        }
-    });
+    wire_main_window_callbacks(&ui, &state);
+    wire_dialog_callbacks(
+        &ui,
+        &state,
+        &fen_win,
+        &error_win,
+        &about_win,
+        &log_win,
+        &export_win,
+        &gamefiles_win,
+    );
 
     let timer = slint::Timer::default();
     let ui_weak_poll = ui.as_weak();
