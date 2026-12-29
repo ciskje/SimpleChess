@@ -178,6 +178,11 @@ struct UiState {
     snapshot_sig_stored: String,
     last_snapshot_check: Option<Instant>,
     squares_sig: RefCell<String>,
+    /// Signature of every input `refresh_charts` reads (scalars plus
+    /// full-content FNV-1a hashes of the eval/material traces and of
+    /// the pinned score series): the chart properties are rebuilt only
+    /// when it changes, so unchanged ticks skip the work.
+    charts_sig: RefCell<String>,
     /// Selection signature for the native menu repeater models; a fresh
     /// model identity recreates the menu items with live `checked`
     /// bindings (Slint's activate setter removes a plain binding).
@@ -470,6 +475,7 @@ impl UiState {
             snapshot_sig_stored: String::new(),
             last_snapshot_check: None,
             squares_sig: RefCell::new(String::new()),
+            charts_sig: RefCell::new(String::new()),
             menu_models_sig: RefCell::new(String::new()),
             menu_models_refresh_ticks: std::cell::Cell::new(0),
             thinking_sig: RefCell::new(String::new()),
@@ -3788,7 +3794,85 @@ fn refresh_mode_and_indices(ui: &AppWindow, state: &UiState) {
     ui.set_can_hint(state.can_hint());
 }
 
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// FNV-1a over the bytes of `s`, chained from `seed`.
+fn fnv1a_bytes(seed: u64, s: &[u8]) -> u64 {
+    let mut h = seed;
+    for &b in s {
+        h ^= b as u64;
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+/// FNV-1a over a numeric slice: length plus every value (little-endian
+/// bytes), so appends, pops, truncates and in-place rewrites all change
+/// the digest (a len+last summary would miss in-place ply rewrites).
+macro_rules! fnv1a_num_slice {
+    ($seed:expr, $slice:expr) => {{
+        let mut h = fnv1a_bytes($seed, &($slice.len() as u64).to_le_bytes());
+        for &x in $slice {
+            h = fnv1a_bytes(h, &x.to_le_bytes());
+        }
+        h
+    }};
+}
+
+/// Signature of every input `refresh_charts` reads: the scalars first
+/// (resolved lang, mode index, match total, show_charts, pinned eval),
+/// then full-content FNV-1a hashes of both eval traces and both material
+/// traces (the match/human pair selected by mode) and of the pinned
+/// score series (engine ids plus every point value). Everything else
+/// the body reads is a pure function of these inputs (`engine_name_of`,
+/// `fmt_half`, `eval_x_ticks`, `eval_x_frac`, `eval_chart_max`,
+/// `eval_commands`, `score_commands`) or already covered by a component
+/// (`tr` depends on `lang` only; no settings are read by the body).
+fn charts_signature_of(state: &UiState) -> String {
+    let show_charts = state.mode == Mode::Tournament && state.match_total > 0;
+    let mut h = FNV_OFFSET_BASIS;
+    h = fnv1a_num_slice!(h, &state.eval_trace);
+    h = fnv1a_num_slice!(h, &state.human_eval);
+    h = fnv1a_num_slice!(h, &state.material_trace);
+    h = fnv1a_num_slice!(h, &state.human_material);
+    let series = match state.pinned_score_series() {
+        Some(s) => {
+            let mut sh = FNV_OFFSET_BASIS;
+            sh = fnv1a_bytes(sh, s.engine_a.as_bytes());
+            sh = fnv1a_bytes(sh, s.engine_b.as_bytes());
+            sh = fnv1a_num_slice!(sh, &s.points_a);
+            sh = fnv1a_num_slice!(sh, &s.points_b);
+            sh.to_string()
+        }
+        None => "none".to_string(),
+    };
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        state.lang,
+        mode_index(state.mode),
+        state.match_total,
+        show_charts as u8,
+        state.pinned_eval_cp().unwrap_or_default(),
+        h,
+        series,
+    )
+}
+
 fn refresh_charts(ui: &AppWindow, state: &UiState) {
+    // Signature guard: every property below is rebuilt only when one of
+    // its inputs changed; an unchanged signature skips the whole body
+    // (identical output, less work per tick). The score-chart properties
+    // stay inside the existing `show_charts` branch, so that branch's
+    // behavior is unchanged.
+    let sig = charts_signature_of(state);
+    {
+        let mut cached = state.charts_sig.borrow_mut();
+        if *cached == sig {
+            return;
+        }
+        *cached = sig;
+    }
     // Match charts (pinned block above the panel scroll area):
     // score series + per-ply eval trace.
     // Charts: score-by-game in match mode; the eval trace shows in
@@ -5298,6 +5382,84 @@ mod tests {
         st.settings.theme = "dark".into();
         st.lang = "it".into();
         assert_ne!(menu_models_sig(&st), base, "resolved lang");
+    }
+
+    #[test]
+    fn charts_sig_tracks_chart_inputs() {
+        let mut st = UiState::new();
+        st.lang = "en".into();
+        st.mode = Mode::Tournament;
+        st.match_total = 2;
+        st.eval_trace.push(10);
+        st.material_trace.push(3);
+        st.match_records.push(test_record("1-0"));
+        let base = charts_signature_of(&st);
+        assert_eq!(charts_signature_of(&st), base, "stable while inputs unchanged");
+
+        // Eval trace: push, pop, truncate, in-place rewrite.
+        st.eval_trace.push(20);
+        assert_ne!(charts_signature_of(&st), base, "eval_trace push");
+        st.eval_trace.pop();
+        assert_eq!(charts_signature_of(&st), base, "pop restores the base");
+        st.eval_trace.truncate(0);
+        assert_ne!(charts_signature_of(&st), base, "truncate");
+        st.eval_trace.push(10);
+        st.eval_trace[0] = -80;
+        assert_ne!(charts_signature_of(&st), base, "in-place eval rewrite");
+        st.eval_trace[0] = 10;
+
+        // Material trace (match-like branch): same coverage.
+        st.material_trace.push(7);
+        assert_ne!(charts_signature_of(&st), base, "material_trace push");
+        st.material_trace.pop();
+        st.material_trace[0] = -3;
+        assert_ne!(charts_signature_of(&st), base, "in-place material rewrite");
+        st.material_trace[0] = 3;
+
+        // Human-mode traces feed the same chart in human modes. They
+        // are hashed regardless of the active mode (the signature must
+        // not depend on which branch `current_*_trace` picks), so this
+        // detour restores the empty traces afterwards, like the board
+        // reset does (`reset_board`), before the `base` comparisons.
+        st.mode = Mode::TwoPlayers;
+        st.human_eval.push(12);
+        st.human_material.push(4);
+        let human_base = charts_signature_of(&st);
+        assert_eq!(charts_signature_of(&st), human_base, "human traces stable");
+        st.human_eval[0] = -12;
+        assert_ne!(charts_signature_of(&st), human_base, "human_eval rewrite");
+        st.human_eval[0] = 12;
+        st.human_material[0] = -4;
+        assert_ne!(charts_signature_of(&st), human_base, "human_material rewrite");
+        st.human_material[0] = 4;
+        st.human_eval.clear();
+        st.human_material.clear();
+        st.mode = Mode::Tournament;
+
+        // Pinned score series (derived from match_records): in-place
+        // result flip changes the points, append adds a point.
+        st.match_records[0].result = "0-1";
+        assert_ne!(charts_signature_of(&st), base, "in-place series rewrite");
+        st.match_records[0].result = "1-0";
+        assert_eq!(charts_signature_of(&st), base, "series restored");
+        st.match_records.push(test_record("0-1"));
+        assert_ne!(charts_signature_of(&st), base, "series point appended");
+        st.match_records.pop();
+
+        // Scalars: lang, mode, match_total, pinned eval.
+        st.lang = "it".into();
+        assert_ne!(charts_signature_of(&st), base, "lang");
+        st.lang = "en".into();
+        st.mode = Mode::EngineMatch;
+        assert_ne!(charts_signature_of(&st), base, "mode");
+        st.mode = Mode::Tournament;
+        st.match_total = 3;
+        assert_ne!(charts_signature_of(&st), base, "match_total");
+        st.match_total = 2;
+        st.match_eval = Some(Score::Cp(5));
+        assert_ne!(charts_signature_of(&st), base, "pinned eval cp");
+        st.match_eval = None;
+        assert_eq!(charts_signature_of(&st), base, "all inputs restored");
     }
 
     #[test]
