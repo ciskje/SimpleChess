@@ -205,6 +205,91 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
             refresh(&ui, &st_rel.borrow());
         }
     });
+    // LOT 17B — 3D board pointer surface (View > 3D board). One
+    // callback streams the pointer events (kinds documented at the
+    // .slint declaration): 0 press, 1 move (orbit while pressed; hover
+    // moves are ignored), 2 release, 3 cancel (pointer left the window
+    // mid-drag — close the drag without picking). Drag math per spec:
+    // azimuth += dx * 0.35, elevation -= dy * 0.25 (drag up raises the
+    // camera), clamped/wrapped by Camera::normalized. A release that
+    // travelled < 6 px is a click: pick_square maps the pointer into
+    // the rendered frame (logical px scaled to the integer render
+    // size), the picked square goes through the SAME press/release
+    // path as the 2D board (select / move / promotion picker).
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_board_drag(move |x, y, kind| {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        let mut s = st.borrow_mut();
+        let mut picked: Option<AppSquare> = None;
+        {
+            let mut d = s.drag3d.borrow_mut();
+            match kind {
+                0 => {
+                    d.pressed = true;
+                    d.start = (x, y);
+                    d.last = (x, y);
+                    d.total = 0.0;
+                }
+                1 if d.pressed => {
+                    let dx = x - d.last.0;
+                    let dy = y - d.last.1;
+                    d.last = (x, y);
+                    d.total += dx.hypot(dy);
+                    let mut cam = *s.camera3d.borrow();
+                    cam.azimuth_deg += dx * 0.35;
+                    cam.elevation_deg -= dy * 0.25;
+                    *s.camera3d.borrow_mut() = cam.normalized();
+                }
+                2 if d.pressed => {
+                    d.pressed = false;
+                    if d.total < 6.0 {
+                        let size = ui.get_board_size();
+                        if size > 0.0 {
+                            let size_px = (size.round() as u32).max(1);
+                            let cam = *s.camera3d.borrow();
+                            picked = render3d::pick_square(
+                                cam,
+                                size_px,
+                                x * size_px as f32 / size,
+                                y * size_px as f32 / size,
+                            );
+                        }
+                    }
+                }
+                _ => {
+                    d.pressed = false;
+                }
+            }
+        }
+        if let Some(sq) = picked {
+            let idx = s.display_index_of(sq);
+            s.press_square(idx);
+            s.release_square(idx);
+        }
+        drop(s);
+        refresh(&ui, &st.borrow());
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_toggle_board_3d(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.board3d = !s.settings.board3d;
+            s.save_settings();
+            log::add(&format!("3D board -> {}", s.settings.board3d));
+            // Both caches are stale on toggle: clear the 2D square
+            // signature and the 3D frame signature (activation forces a
+            // fresh render; the Renderer mesh cache is kept — only the
+            // signature string is dropped).
+            s.squares_sig.replace(String::new());
+            s.board3d_sig.replace(String::new());
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
     let ui_weak = ui.as_weak();
     let st = state.clone();
     ui.on_new_game(move || {
@@ -227,6 +312,17 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
         if let Some(ui) = ui_weak.upgrade() {
             let mut s = st.borrow_mut();
             s.settings.flipped = !s.settings.flipped;
+            // LOT 17B: keep the 3D camera on the flipping player's side.
+            // Rotating the azimuth by 180 deg is the trivial consistent
+            // mapping — it preserves whatever relative orbit the user set
+            // (and a double flip returns to the original azimuth). The
+            // camera is only consulted in 3D mode, so rotating it here is
+            // a no-op for 2D users.
+            {
+                let mut cam = *s.camera3d.borrow();
+                cam.azimuth_deg += 180.0;
+                *s.camera3d.borrow_mut() = cam;
+            }
             s.save_settings();
             drop(s);
             refresh(&ui, &st.borrow());

@@ -211,6 +211,13 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Zielfeld-Farben",
             "Colores de destino",
         ],
+        "view.board_3d" => [
+            "3D board",
+            "Échiquier 3D",
+            "Scacchiera 3D",
+            "3D-Brett",
+            "Tablero 3D",
+        ],
         "help.about" => ["About…", "À propos…", "Informazioni…", "Info…", "Acerca de…"],
         "help.show_log" => [
             "Show log / diagnostics…",
@@ -317,6 +324,13 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
         "tip.history_forward" => ["Next move", "Coup suivant", "Mossa successiva", "Nächster Zug", "Jugada siguiente"],
         "tip.opening_end" => ["Jump to the end of the opening", "Aller à la fin de l'ouverture", "Vai alla fine dell'apertura", "Zum Ende der Eröffnung springen", "Ir al final de la apertura"],
         "tip.random_opening" => ["Play a random opening line", "Jouer une ouverture aléatoire", "Gioca un'apertura casuale", "Zufällige Eröffnung spielen", "Jugar una apertura aleatoria"],
+        "tip.board_3d" => [
+            "Show the board in 3D: drag to orbit the camera, click a square to select or move",
+            "Afficher l'échiquier en 3D : faites glisser pour orbiter autour de la caméra, cliquez sur une case pour sélectionner ou déplacer",
+            "Mostra la scacchiera in 3D: trascina per orbitare attorno alla fotocamera, clicca una casa per selezionare o muovere",
+            "Das Brett in 3D anzeigen: Ziehen dreht die Kamera, Klick auf ein Feld wählt aus oder zieht",
+            "Mostrar el tablero en 3D: arrastra para orbitar la cámara, haz clic en una casilla para seleccionar o mover",
+        ],
         "app.thinking" => [
             "Engine thinking",
             "Réflexion du moteur",
@@ -786,6 +800,7 @@ pub const KEYS: &[&str] = &[
     "view.coach",
     "view.visual_hints",
     "view.move_colors",
+    "view.board_3d",
     "help.about",
     "help.show_log",
     "app.load_position",
@@ -820,6 +835,7 @@ pub const KEYS: &[&str] = &[
     "tip.history_forward",
     "tip.opening_end",
     "tip.random_opening",
+    "tip.board_3d",
     "app.thinking",
     "app.nodes",
     "app.elapsed",

@@ -29,6 +29,7 @@ use crate::l10n;
 use crate::log;
 use crate::pieces;
 use crate::r#match::{self as match_mod, GameRecord, MatchBudget, MatchRequest};
+use crate::render3d;
 use crate::settings::Settings;
 
 slint::include_modules!();
@@ -221,6 +222,21 @@ struct UiState {
     snapshot_sig_stored: String,
     last_snapshot_check: Option<Instant>,
     squares_sig: RefCell<String>,
+    /// LOT 17B — software 3D board (View > 3D board): the orbit camera
+    /// (stored normalized; azimuth starts at 180 when the board is
+    /// flipped so White stays at the bottom), the pointer-drag state
+    /// and the render cache. The frame is re-rendered only when the
+    /// signature (position, selection, tints, last move, check,
+    /// arrows, camera quantized to 0.5 deg, pixel size) changes. The
+    /// Renderer is keyed by pixel size and replaced on a size change:
+    /// `render_into` re-sizes its z-buffer but not its stride, so
+    /// reusing a Renderer across sizes is not safe (render3d stays
+    /// untouched; a fresh Renderer per size keeps the mesh cache for
+    /// every same-size frame).
+    camera3d: RefCell<render3d::Camera>,
+    drag3d: RefCell<Drag3d>,
+    board3d_sig: RefCell<String>,
+    renderer3d: RefCell<Option<(u32, render3d::Renderer)>>,
     /// Signature of every input `refresh_charts` reads (scalars plus
     /// full-content FNV-1a hashes of the eval/material traces and of
     /// the pinned score series): the chart properties are rebuilt only
@@ -480,6 +496,18 @@ fn initial_mode(persisted: &str) -> Mode {
     }
 }
 
+/// Orbital pointer-drag state for the 3D board (LOT 17B): the
+/// pressed flag, the press position, the last position and the
+/// accumulated travel distance (a release under 6 px counts as a
+/// click and picks the square under the pointer instead of orbiting).
+#[derive(Default)]
+struct Drag3d {
+    pressed: bool,
+    start: (f32, f32),
+    last: (f32, f32),
+    total: f32,
+}
+
 impl Drop for UiState {
     fn drop(&mut self) {
         self.cancel_searches();
@@ -510,6 +538,10 @@ impl UiState {
         let opp_time_ms = settings.opp_time_ms;
         let match_white_id = crate::app::static_engine_id(&settings.match_white);
         let match_black_id = crate::app::static_engine_id(&settings.match_black);
+        // Captured before `settings` moves into the state (LOT 17B):
+        // the 3D orbit camera starts flipped 180 deg when the board
+        // starts flipped, so White stays at the bottom of the window.
+        let camera3d_az = if settings.flipped { 180.0 } else { 0.0 };
         let (engine_tx, engine_cmd_rx) = mpsc::channel();
         let (engine_event_tx, engine_rx) = mpsc::channel();
         let latest_analysis = Arc::new(AtomicU64::new(0));
@@ -574,6 +606,13 @@ impl UiState {
             snapshot_sig_stored: String::new(),
             last_snapshot_check: None,
             squares_sig: RefCell::new(String::new()),
+            camera3d: RefCell::new(render3d::Camera {
+                azimuth_deg: camera3d_az,
+                elevation_deg: 38.0,
+            }),
+            drag3d: RefCell::new(Drag3d::default()),
+            board3d_sig: RefCell::new(String::new()),
+            renderer3d: RefCell::new(None),
             charts_sig: RefCell::new(String::new()),
             menu_models_sig: RefCell::new(String::new()),
             menu_models_refresh_ticks: std::cell::Cell::new(0),
@@ -1428,6 +1467,21 @@ impl UiState {
         let file = if self.settings.flipped { 7 - col } else { col };
         let rank = if self.settings.flipped { row } else { 7 - row };
         AppSquare::from_coords(file, rank)
+    }
+
+    /// Inverse of `display_square`: display-order index (row 0 = top
+    /// of the window, column 0 = left) of `sq` under the current flip
+    /// setting. Used by the 3D board to feed `pick_square` results
+    /// back through the same press/release path as the 2D board.
+    fn display_index_of(&self, sq: AppSquare) -> i32 {
+        let file = sq.file() as i32;
+        let rank = sq.rank() as i32;
+        let (col, row) = if self.settings.flipped {
+            (7 - file, rank)
+        } else {
+            (file, 7 - rank)
+        };
+        row * 8 + col
     }
 
     /// Attempt the selected piece's move to `sq` (promotion opens

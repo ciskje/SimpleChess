@@ -2208,3 +2208,23 @@
         assert!(st.error_dialog.is_some());
         st.cancel_searches();
     }
+
+    #[test]
+    fn display_index_round_trips_with_display_square() {
+        // LOT 17B: the 3D pick path converts a picked board square back
+        // to a display index through `display_index_of`; it must be the
+        // exact inverse of `display_square` for every square, flipped
+        // and unflipped (the 2D board uses the forward mapping only).
+        let mut st = UiState::new();
+        for flipped in [false, true] {
+            st.settings.flipped = flipped;
+            for idx in 0..64u8 {
+                let sq = st.display_square(idx);
+                assert_eq!(
+                    st.display_index_of(sq),
+                    idx as i32,
+                    "flip={flipped} idx={idx}"
+                );
+            }
+        }
+    }

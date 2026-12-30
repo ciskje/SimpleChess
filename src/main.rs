@@ -13,9 +13,9 @@ mod feedback;
 mod l10n;
 mod log;
 mod pieces;
-// LOT 17A: pure software 3D renderer; no UI wiring yet, so the whole
-// module is intentionally unused until a later lot integrates it.
-#[allow(dead_code)]
+// LOT 17A: pure software 3D renderer; wired into the Slint UI by LOT
+// 17B (View > 3D board toggle: slint_ui refresh renders the frame,
+// wiring handles the orbit drag and square picking).
 mod render3d;
 mod r#match;
 mod settings;

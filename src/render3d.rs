@@ -668,6 +668,9 @@ fn viewport(camera: Camera, size_px: u32) -> Viewport {
 /// Project a world point to continuous screen coordinates (pixel (i, j)
 /// covers [i, i+1) x [j, j+1); its center is (i+0.5, j+0.5)). Returns
 /// `None` for points behind the near plane.
+// LOT 17B: only reachable from `project_square_center` (test/overlay
+// helper), so the binary build reports it dead; kept for the pick/projection API.
+#[allow(dead_code)]
 fn project(vp: &Viewport, p: [f32; 3]) -> Option<(f32, f32)> {
     let v = sub(p, vp.pos);
     let zc = dot(v, vp.fwd);
@@ -681,6 +684,9 @@ fn project(vp: &Viewport, p: [f32; 3]) -> Option<(f32, f32)> {
 
 /// Screen position of a square's center on the z = 24 plane (test helper
 /// and the anchor for future 3D overlays).
+// LOT 17B: used by tests and external GUI verification (projecting square
+// centers for synthetic clicks), not by the wired UI path yet.
+#[allow(dead_code)]
 pub fn project_square_center(camera: Camera, size_px: u32, sq: Square) -> Option<(f32, f32)> {
     let vp = viewport(camera, size_px);
     let (cx, cy) = square_center_mm(sq);
@@ -744,6 +750,9 @@ pub struct SceneParams<'a> {
 /// One-shot convenience render: allocates the image and returns RGBA
 /// bytes (size_px * size_px * 4), transparent background. For repeated
 /// frames use [`Renderer`] to reuse the z-buffer and mesh cache.
+// LOT 17B: the UI uses the reusable `Renderer::render_into` path; the
+// one-shot helper stays for tests and external tooling.
+#[allow(dead_code)]
 pub fn render(params: &SceneParams<'_>) -> Vec<u8> {
     let n = (params.size_px as usize).saturating_mul(params.size_px as usize) * 4;
     let mut out = vec![0u8; n];

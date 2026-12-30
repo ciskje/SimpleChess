@@ -16,6 +16,8 @@ pub struct Settings {
     pub coach_on: bool,
     pub show_hints: bool,
     pub move_colors: bool,
+    /// Optional software-rendered 3D board view (View → 3D board).
+    pub board3d: bool,
     pub flipped: bool,
     /// Engine-selector filter: true shows multi-core engines in the
     /// engine dropdowns/lists, false shows single-core engines.
@@ -46,6 +48,7 @@ impl Default for Settings {
             coach_on: true,
             show_hints: true,
             move_colors: true,
+            board3d: false,
             flipped: false,
             multicore: false,
             player_color: "white".into(),
@@ -82,7 +85,7 @@ impl Settings {
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
+            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Board3D\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
             self.language,
             self.theme,
             self.mode,
@@ -90,6 +93,7 @@ impl Settings {
             self.coach_on,
             self.show_hints,
             self.move_colors,
+            self.board3d,
             self.flipped,
             self.multicore,
             self.player_color,
@@ -136,6 +140,9 @@ impl Settings {
         }
         if let Some(v) = get_bool(text, "MoveColors") {
             s.move_colors = v;
+        }
+        if let Some(v) = get_bool(text, "Board3D") {
+            s.board3d = v;
         }
         if let Some(v) = get_bool(text, "Flipped") {
             s.flipped = v;
@@ -350,9 +357,11 @@ mod tests {
         s.opp_depth = 8;
         s.opp_time_ms = 4000;
         s.move_colors = false;
+        s.board3d = true;
         let back = Settings::from_json(&s.to_json());
         assert!(back.flipped);
         assert!(!back.move_colors, "MoveColors false round-trips");
+        assert!(back.board3d, "Board3D true round-trips");
         assert_eq!(back.language, "it");
         assert_eq!(back.theme, "dark");
         assert_eq!(back.opponent_engine, "random");
@@ -367,6 +376,7 @@ mod tests {
         let fallback = Settings::default();
         assert_eq!(fallback.theme, "dark");
         assert!(fallback.move_colors, "destination colors on by default");
+        assert!(!fallback.board3d, "3D board off by default");
         assert!(!fallback.multicore);
         assert_eq!(fallback.opponent_engine, "qwen4sc");
         let mut mismatched = Settings::default();
@@ -402,6 +412,9 @@ mod tests {
         assert!(back.move_colors, "missing MoveColors keeps the true default");
         let off = Settings::from_json("{\"MoveColors\": false}");
         assert!(!off.move_colors, "explicit false is honored");
+        assert!(!back.board3d, "missing Board3D keeps the false default");
+        let on3d = Settings::from_json("{\"Board3D\": true}");
+        assert!(on3d.board3d, "explicit Board3D true is honored");
         let bogus_theme = Settings::from_json("{\"Theme\": \"bogus\"}");
         assert_eq!(bogus_theme.theme, "dark");
         let clamped = Settings::from_json("{\"Mode\": \"bogus\"}");

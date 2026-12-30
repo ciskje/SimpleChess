@@ -328,6 +328,9 @@ export component AppWindow inherits Window {
     // here would loop into the window's implicit size).
     in property <length> board-size: 512px;
     property <length> board-cell: root.board-size / 8;
+    // Software-rendered 3D board frame (Rust refresh_board, cached by
+    // signature); empty/transparent while the 2D board is shown.
+    in property <image> board-3d-image;
     in property <string> new-game-label;
     in property <string> undo-label;
     in property <string> flip-label;
@@ -381,6 +384,8 @@ export component AppWindow inherits Window {
     in property <string> view-coach-label;
     in property <string> view-hints-label;
     in property <string> view-move-colors-label;
+    in property <string> view-board-3d-label;
+    in property <string> tip-board-3d;
     in property <string> help-about-label;
     in property <string> help-log-label;
     // These five flags are written by Rust in refresh() and linked
@@ -391,6 +396,7 @@ export component AppWindow inherits Window {
     in-out property <bool> coach-on;
     in-out property <bool> show-hints;
     in-out property <bool> move-colors;
+    in-out property <bool> board-3d;
     in property <bool> can-hint;
     in property <string> score-chart-label;
     in property <string> eval-chart-label;
@@ -443,6 +449,11 @@ export component AppWindow inherits Window {
     callback toggle-coach();
     callback toggle-hints();
     callback toggle-move-colors();
+    callback toggle-board-3d();
+    // 3D board pointer stream (local coords in logical px):
+    // kind 0 = press down, 1 = move (while pressed), 2 = release up,
+    // 3 = cancel (pointer left the window mid-drag; close the drag).
+    callback board-drag(length, length, int);
     callback escape-pressed();
     callback f1-pressed();
     callback promotion-picked(int);
@@ -644,6 +655,14 @@ export component AppWindow inherits Window {
                 checked <=> root.move-colors;
                 activated => {
                     root.toggle-move-colors();
+                }
+            }
+            MenuItem {
+                title: root.view-board-3d-label;
+                checkable: true;
+                checked <=> root.board-3d;
+                activated => {
+                    root.toggle-board-3d();
                 }
             }
             MenuSeparator {}
@@ -1055,6 +1074,7 @@ export component AppWindow inherits Window {
                     width: root.board-size;
                     height: root.board-size;
                     for data[idx] in root.squares: Rectangle {
+                        visible: !root.board-3d;
                         x: root.board-cell * Math.mod(idx, 8);
                         // Slint '/' yields a float: floor the row.
                         y: root.board-cell * Math.floor(idx / 8);
@@ -1094,6 +1114,7 @@ export component AppWindow inherits Window {
                     // moving it back by half, so both map the 512 viewbox
                     // exactly onto the board squares.
                     Path {
+                        visible: !root.board-3d;
                         x: root.board-cell * -0.0390625;
                         y: root.board-cell * -0.0390625;
                         width: root.board-size + root.board-cell * 0.078125;
@@ -1109,6 +1130,7 @@ export component AppWindow inherits Window {
                         commands: root.thinking-arrow;
                     }
                     Path {
+                        visible: !root.board-3d;
                         width: 100%;
                         height: 100%;
                         viewbox-width: 512;
@@ -1119,6 +1141,7 @@ export component AppWindow inherits Window {
                         commands: root.thinking-arrow-head;
                     }
                     Path {
+                        visible: !root.board-3d;
                         x: root.board-cell * -0.0390625;
                         y: root.board-cell * -0.0390625;
                         width: root.board-size + root.board-cell * 0.078125;
@@ -1131,6 +1154,7 @@ export component AppWindow inherits Window {
                         commands: root.board-arrow;
                     }
                     Path {
+                        visible: !root.board-3d;
                         width: 100%;
                         height: 100%;
                         viewbox-width: 512;
@@ -1141,6 +1165,7 @@ export component AppWindow inherits Window {
                         commands: root.board-arrow-head;
                     }
                     TouchArea {
+                        visible: !root.board-3d;
                         width: parent.width;
                         height: parent.height;
                         mouse-cursor: pointer;
@@ -1150,6 +1175,38 @@ export component AppWindow inherits Window {
                             } else if (event.kind == PointerEventKind.up) {
                                 root.square-released-at(self.mouse-x, self.mouse-y, self.width);
                             }
+                        }
+                    }
+                    // 3D branch (View > 3D board): the software-rendered
+                    // frame from src/render3d.rs, refreshed by Rust through
+                    // a signature cache. The pointer surface forwards the
+                    // press/move/release stream as board-drag (kinds documented
+                    // at the callback declaration). Hint/thinking arrows and
+                    // destination tints are drawn into the frame itself.
+                    Image {
+                        visible: root.board-3d;
+                        width: root.board-size;
+                        height: root.board-size;
+                        source: root.board-3d-image;
+                    }
+                    TouchArea {
+                        visible: root.board-3d;
+                        width: root.board-size;
+                        height: root.board-size;
+                        mouse-cursor: pointer;
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                root.board-drag(self.mouse-x, self.mouse-y, 0);
+                            } else if (event.kind == PointerEventKind.move) {
+                                root.board-drag(self.mouse-x, self.mouse-y, 1);
+                            } else if (event.kind == PointerEventKind.up) {
+                                root.board-drag(self.mouse-x, self.mouse-y, 2);
+                            } else if (event.kind == PointerEventKind.cancel) {
+                                root.board-drag(self.mouse-x, self.mouse-y, 3);
+                            }
+                        }
+                        Tooltip {
+                            text: @markdown("\{root.tip-board-3d}");
                         }
                     }
                 }

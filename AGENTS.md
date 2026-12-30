@@ -163,7 +163,7 @@ Game:       Hint (H)
                                                                White/Black selectors; radio)
             Analysis engine ▸ ✓Auto / ✓<each registered engine> (every mode; radio)
 View:       ✓ Automatic analysis | ✓ Coach | ✓ Visual hints |
-            ✓ Destination colors                                (checkable, persisted)
+            ✓ Destination colors | ✓ 3D board                   (checkable, persisted)
             — | Language ▸ ✓System default, English, Français, Italiano,
                             Deutsch, Español                   (see §Languages)
             Theme ▸ ✓System / Light / Dark                     (radio, persisted;
@@ -390,7 +390,8 @@ appears in the file):
 - Fields (defaults): `Language` (`"auto"`), `Theme`
   (`"system"|"light"|"dark"`, default `"dark"` → Slint
   `ColorScheme`), `Mode` (`"engine"|"match"|"tournament"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
-  `ShowHints` (true), `MoveColors` (true), `Flipped` (false),
+  `ShowHints` (true), `MoveColors` (true), `Board3D` (false),
+  `Flipped` (false),
   `Multicore` (false: engine
   selectors list single-core engines; true: multi-core engines),
   `PlayerColor` (`"white"|"black"|"random"`),
@@ -684,9 +685,9 @@ decisions live in `QUESTIONS.md`.
   tick countdown (always wait both ticks, even if the selection signature
   changed) so Muda first observes the activation toggle and then applies
   the fresh model's checked state, while non-menu signature changes
-  rebuild immediately when the countdown is zero. Only the four direct
+  rebuild immediately when the countdown is zero. Only the five direct
   View toggles (Automatic analysis, Coach, Visual hints, Destination
-  colors) use a two-way `checked <=> root.<flag>` binding with the root
+  colors, 3D board) use a two-way `checked <=> root.<flag>` binding with the root
   bool flag declared `in-out` (Slint rejects two-way links to `in`
   properties). Never use title-prefix checkmark hacks or
   `checkable: false` for these items. Re-test native menu checkmarks

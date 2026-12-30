@@ -135,6 +135,125 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
             ui.set_squares(slint::ModelRc::new(slint::VecModel::from(squares)));
         }
     }
+    // LOT 17B — 3D branch (View > 3D board): render the software frame
+    // only while the toggle is on, and only when the signature changes
+    // (the 10 ms poll must not re-render a static board). Mirrors the
+    // 2D inputs exactly: the display board (history browsing included),
+    // the selection highlight, the last-move tint, the destination
+    // tints behind the same gating as the 2D rebuild above, the king in
+    // check and the hint/thinking arrows. The camera is quantized to
+    // 0.5 deg in the signature so orbit drags do not re-render more
+    // than every half degree. The frame is rendered at the integer-
+    // rounded logical board size; the drag handler scales pointer
+    // coordinates back to that size for `pick_square`.
+    if state.settings.board3d {
+        let size_f32 = ui.get_board_size();
+        let size_px = (size_f32.round() as u32).max(1);
+        let camera = *state.camera3d.borrow();
+        let selected = state.selected;
+        let last = state.display_last_move();
+        // Destination tints: same gating as the 2D rebuild (move_colors
+        // + selected owned by the side to move + game not over), mapped
+        // to the renderer codes (0 safe / 1 capturable / 2 illegal).
+        let tints: Vec<(AppSquare, u8)> = if state.settings.move_colors {
+            match selected {
+                Some(from)
+                    if disp_board
+                        .piece_at(from)
+                        .map(|(c, _)| c == disp_board.turn())
+                        .unwrap_or(false)
+                        && !disp_board.is_checkmate()
+                        && !disp_board.is_stalemate()
+                        && !disp_board.is_draw() =>
+                {
+                    analysis::destination_tints(disp_board, from)
+                        .into_iter()
+                        .map(|(sq, tint)| {
+                            let code = match tint {
+                                analysis::DestTint::Safe => 0,
+                                analysis::DestTint::Attacked => 1,
+                                analysis::DestTint::Illegal => 2,
+                            };
+                            (sq, code)
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        // King in check (side to move of the display board): scan the
+        // piece list — board.rs has no king-position helper.
+        let check_square = if disp_board.is_check() {
+            disp_board
+                .pieces_iter()
+                .find(|(_, c, k)| *k == PieceKind::King && *c == disp_board.turn())
+                .map(|(sq, _, _)| sq)
+        } else {
+            None
+        };
+        // Arrows: hint/match arrow + thinking arrow, with the same
+        // internal gating as the 2D paths (visual hints on, not
+        // browsing history).
+        let mut arrows: Vec<(AppSquare, AppSquare)> = Vec::new();
+        if let Some(a) = state.arrow_move() {
+            arrows.push(a);
+        }
+        if let Some(t) = state.thinking_arrow_move() {
+            arrows.push(t);
+        }
+        let cam_az = (camera.azimuth_deg * 2.0).round() / 2.0;
+        let cam_el = (camera.elevation_deg * 2.0).round() / 2.0;
+        let sig = format!(
+            "{}|{cam_az}|{cam_el}|{}|{}|{}|{}|{}|{}",
+            disp_board.to_fen(),
+            selected.map(|s| s.to_uci()).unwrap_or_default(),
+            last
+                .map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci()))
+                .unwrap_or_default(),
+            tints
+                .iter()
+                .map(|(s, c)| format!("{}:{}", s.to_uci(), c))
+                .collect::<Vec<_>>()
+                .join(","),
+            check_square.map(|s| s.to_uci()).unwrap_or_default(),
+            arrows
+                .iter()
+                .map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci()))
+                .collect::<Vec<_>>()
+                .join(","),
+            size_px,
+        );
+        let mut cached = state.board3d_sig.borrow_mut();
+        if *cached != sig {
+            *cached = sig;
+            // Renderer keyed by pixel size: `render_into` re-sizes the
+            // z-buffer but not the stride, so a size change gets a fresh
+            // Renderer (same-size frames keep the mesh cache).
+            let mut rc = state.renderer3d.borrow_mut();
+            if rc.as_ref().map(|(w, _)| *w) != Some(size_px) {
+                *rc = Some((size_px, render3d::Renderer::new(size_px)));
+            }
+            let (_, renderer) = rc.as_mut().expect("renderer set above");
+            let params = render3d::SceneParams {
+                board: disp_board,
+                size_px,
+                camera,
+                selected,
+                last_move: last,
+                dest_tints: &tints,
+                check_square,
+                arrows: &arrows,
+            };
+            let mut buf = vec![0u8; (size_px as usize) * (size_px as usize) * 4];
+            renderer.render_into(&params, &mut buf);
+            let mut ib =
+                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(size_px, size_px);
+            ib.make_mut_bytes().copy_from_slice(&buf);
+            ui.set_board_3d_image(slint::Image::from_rgba8(ib));
+        }
+    }
 }
 
 fn refresh_status_and_labels(ui: &AppWindow, state: &UiState) {
@@ -218,6 +337,7 @@ fn refresh_mode_and_indices(ui: &AppWindow, state: &UiState) {
     ui.set_coach_on(state.settings.coach_on);
     ui.set_show_hints(state.settings.show_hints);
     ui.set_move_colors(state.settings.move_colors);
+    ui.set_board_3d(state.settings.board3d);
     let menu_sig = menu_models_sig(state);
     let menu_models_stale = {
         let cached = state.menu_models_sig.borrow();
@@ -1135,6 +1255,7 @@ pub(super) fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_view_coach_label(state.tr("view.coach", &[]).into());
     ui.set_view_hints_label(state.tr("view.visual_hints", &[]).into());
     ui.set_view_move_colors_label(state.tr("view.move_colors", &[]).into());
+    ui.set_view_board_3d_label(state.tr("view.board_3d", &[]).into());
     ui.set_help_about_label(state.tr("help.about", &[]).into());
     ui.set_help_log_label(state.tr("help.show_log", &[]).into());
     ui.set_promotion_cancel_label(state.tr("dialog.close", &[]).into());
@@ -1165,6 +1286,7 @@ pub(super) fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_tip_history_forward(state.tr("tip.history_forward", &[]).into());
     ui.set_tip_opening_end(state.tr("tip.opening_end", &[]).into());
     ui.set_tip_random_opening(state.tr("tip.random_opening", &[]).into());
+    ui.set_tip_board_3d(state.tr("tip.board_3d", &[]).into());
 }
 
 pub(super) fn refresh_opp_budget_values(ui: &AppWindow, state: &UiState) {

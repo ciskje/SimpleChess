@@ -1204,6 +1204,19 @@ before and one after it, with no new textual title.
 - **Played moves**: two-column list (`1. e4 e5`) in SAN, read-only,
   scrollable with auto-scroll to the last move (latest move bold).
 
+**Optional 3D board view** (owner request 2026-12-30): View → *3D
+board* (persisted setting `Board3D`, default off) replaces the 2D
+board area with a software-rendered 3D board (same piece profiles as
+the 2D sprites, rendered from the same state the 2D view uses:
+displayed position, selection, destination tints, last move, check
+square, hint/thinking arrows drawn on the board plane). Mouse drag
+orbits the camera (azimuth + elevation); a click without drag selects
+/ moves exactly like the 2D click-click path (same handler logic,
+square picked by screen-to-board intersection). In 3D the board has
+no file/rank coordinate labels and no hanging-piece dots (declared v1
+limitation); the promotion picker, turn labels and history browsing
+work unchanged.
+
 ### 6.4 Command bar and settings
 
 Buttons: *New game* (color menu: White/Black/Random),
