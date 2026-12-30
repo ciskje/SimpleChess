@@ -1173,6 +1173,74 @@ live game/search state (standings, match, thinking) first, then the
 interpretative coach, then the stable position facts (opening,
 material), with the history at the bottom.
 
+**Compact pinned header (owner request 2026-12-30, LOT 22)**:
+the pinned header above the pre-Multi-core divider is vertically
+optimized so the scroll viewport below shows more (target: at least
+60 px less from the title to that divider at equal window size, with
+no loss of readability and no truncated label/value at the 344 px
+column minimum in any of the five languages). The chosen layout is
+two rows — the composed status sentence on its own row, then Score
+and Depth side by side — because the single-row variant (status text
+plus both rows on one line) cannot be kept truncation-free: the
+status sentence legitimately varies in length (check, mate and
+forfeit texts wrap in the full-width box) and must never be split.
+Concretely: the title drops from 20 px to 18 px; the header elements
+(title, status box, Score/Depth row) form one group with 3 px
+internal spacing; the pinned column spacing drops from 8 px to 6 px;
+the status box keeps its full width and its soft panel look but its
+vertical padding drops from 6 px to 2 px (horizontal padding 8 px),
+so ordinary one-line statuses ("Turn: White" and its EFIGS variants)
+occupy one line and only long check/forfeit texts grow the box by
+wrapping, exactly as before. Score and Depth share one row as two
+chip+value groups (`HorizontalLayout`, 8 px between the groups,
+6 px between a chip and its value): the 88 px chip width is
+unchanged, and at the 332 px usable header width (344 px column
+minus 12 px outer padding) the row is
+`88 + 6 + value + 8 + 88 + 6 + value`, leaving two 68 px value
+slots — ample for the short numeric values (signed centipawns,
+`M12`-style mates, one-digit depths) while the longest header chip
+labels (es *Profundidad*/*Puntuación*, fr *Profondeur*, it
+*Profondità*/*Punteggio*: fitted in the same 88 px chip since LOT 12)
+keep fitting with the lot-12 paddings. Header chips are 28 px tall
+instead of the standard 32 px control height (a `LabelChip`
+property, default 32 px everywhere else); the value texts stay
+14 px/600, right-aligned in their slot and wrapping rather than
+truncating, so a hypothetical long value grows the row instead of
+clipping. When the score is hidden (`show-score` off) the whole
+Score/Depth row is absent, as before. The 14 px scrollbar gutter
+stays reserved only inside the scrollable body, the 344 px column
+minimum and every scroll-section layout are untouched: the saved
+pinned height goes entirely to the scroll viewport.
+
+**Glossy-glass 3D pieces (owner request 2026-12-30, LOT 22)**:
+both the software rasterizer and the wgpu backend shade the pieces
+as glossy glass — sharp, brilliant speculars with a bright Fresnel
+rim at the silhouettes — without any real transparency or
+refraction (no transparent pass, no transmission: the look is
+purely the specular/Fresnel terms below). Piece materials become:
+white pieces `#f6ecd4` (246, 236, 212), metallic 0.18, roughness
+0.08; black pieces `#17171d` (23, 23, 29), metallic 0.15,
+roughness 0.06 — near-dielectric values (the F0 tint formula
+`0.04*(1-metallic) + albedo*metallic` is unchanged, so the base
+color is no longer mirrored into the specular like the old
+0.55/0.70 metallics did). The Blinn-Phong specular keeps its
+shininess derivation `2/r² − 2` clamped to [4, 128] (both piece
+roughnesses now hit the 128 cap, giving narrow highlights) and
+gains an explicit per-material specular scale: 1.30 for the pieces
+(the legacy 0.55 everywhere else) plus a Fresnel rim term
+`rim * (1 − N·V)³` with rim weight 0.35 for both piece colors
+(0 on tiles, base and arrows), added neutral-white and multiplied
+by the shadow factor like the other specular term, so piece edges
+glow against dark squares without flattening the base color and
+shadowed piece parts keep the LOT 19 ambient residual. Tiles, the
+board base and the flat arrow overlay keep their exact previous
+materials and shading; planar reflections on the board tops are
+unchanged (the reflected pieces use the same updated albedos
+through the existing Lambert-only reflection pass). The rim and
+specular-scale values travel as one extra per-vertex attribute on
+the GPU path, so the WGSL and software formulas and constants stay
+identical by construction.
+
 **Pinned header**: the controls above the scroll body keep their
 order; *Multi-core*, the *White*/*Black* combos and *Budget* form one
 "engine selection" group delimited by a single `TurquoiseDivider`

@@ -15,7 +15,11 @@
 //!   reflected result with `overlay_alpha`, after shadows/reflection,
 //!   exactly like `RasterFx::overlay` in the software pass.
 //! - Main pass: Lambert + Blinn-Phong (same constants, same F0 tint
-//!   and shininess derivation), shadow factor from a cached
+//!   and shininess derivation; LOT 22: the glass pieces add the
+//!   per-material specular scale and the Fresnel rim term
+//!   `rim * (1 - NdotV)^3` from the extra per-vertex `glass`
+//!   attribute, mirroring the software formulas exactly), shadow
+//!   factor from a cached
 //!   `Depth32Float` shadow-map texture sampled with a comparison
 //!   sampler (3x3 PCF in-shader, slope-scaled bias converted from mm
 //!   to NDC depth via the ortho range), planar reflection sampled
@@ -68,9 +72,12 @@ struct GpuVertex {
     /// metallic, roughness, overlay_alpha, reflectable (1 on the
     /// board base and tiles — the software reflection mask).
     params: [f32; 4],
+    /// LOT 22 glass: (Fresnel rim weight, specular scale) from the
+    /// material — identical constants to the software pass.
+    glass: [f32; 2],
 }
 
-const VERTEX_ATTRS: [wgpu::VertexAttribute; 5] = [
+const VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = [
     wgpu::VertexAttribute {
         offset: 0,
         shader_location: 0,
@@ -95,6 +102,11 @@ const VERTEX_ATTRS: [wgpu::VertexAttribute; 5] = [
         offset: 48,
         shader_location: 4,
         format: wgpu::VertexFormat::Float32x4,
+    },
+    wgpu::VertexAttribute {
+        offset: 64,
+        shader_location: 5,
+        format: wgpu::VertexFormat::Float32x2,
     },
 ];
 
@@ -168,6 +180,7 @@ struct VsIn {
   @location(2) color: vec3<f32>,
   @location(3) overlay_color: vec3<f32>,
   @location(4) params: vec4<f32>,
+  @location(5) glass: vec2<f32>,
 }
 struct VsOut {
   @builtin(position) clip: vec4<f32>,
@@ -176,6 +189,7 @@ struct VsOut {
   @location(2) color: vec3<f32>,
   @location(3) overlay_color: vec3<f32>,
   @location(4) params: vec4<f32>,
+  @location(5) glass: vec2<f32>,
 }
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
@@ -186,6 +200,7 @@ fn vs_main(in: VsIn) -> VsOut {
   out.color = in.color;
   out.overlay_color = in.overlay_color;
   out.params = in.params;
+  out.glass = in.glass;
   return out;
 }
 
@@ -231,8 +246,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let f0 = vec3<f32>(0.04) * (1.0 - metallic) + albedo * metallic;
   let shininess = clamp(2.0 / (roughness * roughness) - 2.0, 4.0, 128.0);
   let half_v = normalize(light_dir + view);
-  let sp = 0.55 * pow(max(dot(n, half_v), 0.0), shininess);
+  // LOT 22 glass: per-material specular scale (in.glass.y; 0.55
+  // legacy on tiles/base) and the neutral Fresnel rim
+  // rim*(1-NdotV)^3 (in.glass.x; 0 outside the pieces) — the same
+  // formulas and constants as the software rasterizer.
+  let sp = in.glass.y * pow(max(dot(n, half_v), 0.0), shininess);
   col = col + f0 * sp * shadow;
+  let rim = in.glass.x * pow(1.0 - max(dot(n, view), 0.0), 3.0) * shadow;
+  col = col + vec3<f32>(rim);
   if (u.params.y > 0.5 && reflectable > 0.5 && n_geom.z > 0.9) {
     let rc = u.refl_view_proj * vec4<f32>(in.world, 1.0);
     if (rc.w > 1.0) {
@@ -268,6 +289,7 @@ struct VsIn {
   @location(2) color: vec3<f32>,
   @location(3) overlay_color: vec3<f32>,
   @location(4) params: vec4<f32>,
+  @location(5) glass: vec2<f32>,
 }
 struct VsOut {
   @builtin(position) clip: vec4<f32>,
@@ -436,6 +458,7 @@ fn push_mesh(
             color: mat.color,
             overlay_color,
             params: [mat.metallic, mat.roughness, overlay_alpha, reflectable],
+            glass: [mat.rim, mat.spec_scale],
         });
     }
     for [a, b, c] in &mesh.tris {
@@ -491,6 +514,8 @@ fn assemble(r: &mut Renderer, params: &SceneParams<'_>) -> Assembled {
             color: BASE_WOOD,
             metallic: 0.0,
             roughness: 0.5,
+            rim: 0.0,
+            spec_scale: SPEC_SCALE,
         },
         None,
         1.0,
@@ -511,6 +536,8 @@ fn assemble(r: &mut Renderer, params: &SceneParams<'_>) -> Assembled {
                     color: tile_base_color(sq),
                     metallic: 0.0,
                     roughness: 0.5,
+                    rim: 0.0,
+                    spec_scale: SPEC_SCALE,
                 },
                 tile_overlay(sq, params),
                 1.0,

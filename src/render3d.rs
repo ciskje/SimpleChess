@@ -90,6 +90,23 @@
 //! (logged once per Renderer, then permanently software), and when
 //! `SIMPLECHESS_3D_SOFTWARE=1` is set. Camera/zoom/picking math is
 //! CPU-only and shared by both backends.
+//!
+//! LOT 22 — glossy-glass pieces (owner request 2026-12-30): the
+//! piece materials become near-dielectric glass (`WHITE_PIECE_MAT` /
+//! `BLACK_PIECE_MAT` below): low roughness (0.08 white / 0.06 black,
+//! so the unchanged shininess derivation clamps at 128 for narrow
+//! highlights), low metallic (0.18 / 0.15, so the F0 tint no longer
+//! mirrors the base color), an explicit per-material specular scale
+//! (1.30 vs the legacy 0.55) and a neutral-white Fresnel rim term
+//! `rim * (1 - NdotV)^3` (weight 0.35, shadow-multiplied like the
+//! specular) that lights up the silhouettes. This is purely a
+//! shading look: there is **no real transparency, refraction or
+//! transmission** (no transparent pass anywhere). Tiles, board base
+//! and the flat arrow overlay keep their previous materials;
+//! reflected pieces use the updated albedos through the existing
+//! Lambert-only reflection pass. The wgpu backend mirrors the same
+//! constants/formulas (rim + specular scale travel as an extra
+//! per-vertex attribute, see `render3d_gpu.rs`).
 
 #[path = "render3d_gpu.rs"]
 mod gpu;
@@ -153,9 +170,17 @@ fn light_dir() -> [f32; 3] {
 }
 
 /// Shading constants: Lambert ambient + diffuse, Blinn-Phong specular.
+/// LOT 22: `SPEC_SCALE` stays the legacy specular scale for the tiles,
+/// the board base and the arrows; the glass pieces carry their own
+/// stronger scale (`PIECE_SPEC_SCALE`) and Fresnel rim weight
+/// (`PIECE_RIM`) on the material itself — see `Material`.
 const AMBIENT: f32 = 0.30;
 const DIFFUSE: f32 = 0.72;
 const SPEC_SCALE: f32 = 0.55;
+/// LOT 22 glass-piece specular scale and Fresnel rim weight
+/// (`rim * (1 - NdotV)^3`, neutral white, shadow-multiplied).
+const PIECE_SPEC_SCALE: f32 = 1.30;
+const PIECE_RIM: f32 = 0.35;
 
 /// LOT 19 shadow-map texels per side. The fitted extent is ~720 mm
 /// across (see `build_shadow_map`), so one texel is ~0.7 mm — finer
@@ -443,6 +468,12 @@ struct Material {
     metallic: f32,
     /// Surface roughness; drives the Phong exponent (2/r^2 - 2).
     roughness: f32,
+    /// LOT 22 glass: Fresnel rim weight for the term
+    /// `rim * (1 - NdotV)^3` (0 outside the pieces).
+    rim: f32,
+    /// LOT 22 per-material Blinn-Phong specular scale (pieces 1.30,
+    /// legacy [`SPEC_SCALE`] elsewhere).
+    spec_scale: f32,
 }
 
 /// sRGB byte triple normalized to 0..1.
@@ -450,8 +481,12 @@ const fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
     [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
 }
 
-const WHITE_PIECE: [f32; 3] = rgb(240, 226, 196); // #f0e2c4
-const BLACK_PIECE: [f32; 3] = rgb(23, 23, 29);    // #17171d
+/// LOT 22: white pieces slightly brighter (#f0e2c4 -> #f6ecd4);
+/// black pieces keep their deep albedo (#17171d) — the sharp
+/// specular and the rim term define their shapes against dark
+/// squares instead of a raised albedo.
+const WHITE_PIECE: [f32; 3] = rgb(246, 236, 212); // #f6ecd4
+const BLACK_PIECE: [f32; 3] = rgb(23, 23, 29); // #17171d
 const LIGHT_SQ: [f32; 3] = rgb(233, 211, 163);    // #e9d3a3
 const DARK_SQ: [f32; 3] = rgb(124, 74, 36);       // #7c4a24
 const BASE_WOOD: [f32; 3] = rgb(61, 36, 19);      // #3d2413
@@ -463,25 +498,37 @@ const BASE_WOOD: [f32; 3] = rgb(61, 36, 19);      // #3d2413
 const ARROW_GREEN: [f32; 3] = rgb(40, 180, 80);    // #28b450, 2D hint arrow
 const ARROW_YELLOW: [f32; 3] = rgb(234, 179, 8);   // #eab308, 2D thinking arrow
 
+/// LOT 22 glass pieces: near-dielectric metallic, very low
+/// roughness (the shininess derivation clamps at 128), explicit
+/// specular scale and Fresnel rim — see the module doc. No real
+/// transparency/refraction is involved.
 const WHITE_PIECE_MAT: Material = Material {
     color: WHITE_PIECE,
-    metallic: 0.55,
-    roughness: 0.22,
+    metallic: 0.18,
+    roughness: 0.08,
+    rim: PIECE_RIM,
+    spec_scale: PIECE_SPEC_SCALE,
 };
 const BLACK_PIECE_MAT: Material = Material {
     color: BLACK_PIECE,
-    metallic: 0.70,
-    roughness: 0.16,
+    metallic: 0.15,
+    roughness: 0.06,
+    rim: PIECE_RIM,
+    spec_scale: PIECE_SPEC_SCALE,
 };
 const ARROW_GREEN_MAT: Material = Material {
     color: ARROW_GREEN,
     metallic: 0.0,
     roughness: 0.35,
+    rim: 0.0,
+    spec_scale: SPEC_SCALE,
 };
 const ARROW_YELLOW_MAT: Material = Material {
     color: ARROW_YELLOW,
     metallic: 0.0,
     roughness: 0.35,
+    rim: 0.0,
+    spec_scale: SPEC_SCALE,
 };
 
 /// Blend `over` into `base` with alpha `a` (UI `blend` equivalent).
@@ -1623,6 +1670,8 @@ impl Renderer {
                 color: BASE_WOOD,
                 metallic: 0.0,
                 roughness: 0.5,
+                rim: 0.0,
+                spec_scale: SPEC_SCALE,
             },
             [1.0, 1.0, 1.0],
             0.0,
@@ -1652,6 +1701,8 @@ impl Renderer {
                         color,
                         metallic: 0.0,
                         roughness: 0.5,
+                        rim: 0.0,
+                        spec_scale: SPEC_SCALE,
                     },
                     [1.0, 1.0, 1.0],
                     0.0,
@@ -1967,10 +2018,23 @@ impl Renderer {
                     ];
                     if !fx.flat_lambert {
                         let half_v = normalize(add(light, view));
-                        let sp = SPEC_SCALE * dot(n, half_v).max(0.0f32).powf(shininess);
+                        let sp = mat.spec_scale
+                            * dot(n, half_v).max(0.0f32).powf(shininess);
                         col[0] += f0[0] * sp * shadow;
                         col[1] += f0[1] * sp * shadow;
                         col[2] += f0[2] * sp * shadow;
+                        // LOT 22 glass Fresnel rim: neutral white,
+                        // strongest at the silhouettes (NdotV -> 0),
+                        // multiplied by the shadow factor like the
+                        // specular term. Zero on tiles/base/arrows.
+                        // (n was flipped toward the viewer above, so
+                        // NdotV is already in [0, 1].)
+                        let rim = mat.rim
+                            * (1.0 - dot(n, view).max(0.0f32)).powi(3)
+                            * shadow;
+                        col[0] += rim;
+                        col[1] += rim;
+                        col[2] += rim;
                     }
                     // LOT 20A arrow overlay: flat material color (the
                     // arrow draw call passes no shadow/reflection, so
@@ -3153,6 +3217,72 @@ mod tests {
         renderer.render_into(&with_arrow, &mut out);
         let (hits, n) = arrow_axis_hits(&out, size, sq("b1"), sq("c3"), false);
         assert!(hits >= 30, "GPU green arrow hits {hits}/{n} (want >= 30)");
+    }
+
+    #[test]
+    fn glass_pieces_have_sharp_highlight_and_rim() {
+        // LOT 22: the piece materials are glossy glass — near-
+        // dielectric metallic, very low roughness (shininess clamps
+        // at 128), explicit specular scale above the legacy 0.55 and
+        // a Fresnel rim weight — on BOTH piece colors (the rim/spec
+        // shading path is shared, so the white-pawn pixel count below
+        // proves the look; the black material constants are asserted
+        // directly because its albedo is too dark for a global pixel
+        // threshold against the bright tiles).
+        for (name, mat) in [
+            ("white", &WHITE_PIECE_MAT),
+            ("black", &BLACK_PIECE_MAT),
+        ] {
+            assert!(
+                mat.roughness < 0.10,
+                "{name} roughness {} must stay below 0.10",
+                mat.roughness
+            );
+            assert!(
+                mat.metallic < 0.30,
+                "{name} metallic {} must stay dielectric-low",
+                mat.metallic
+            );
+            assert!(
+                mat.rim >= 0.30,
+                "{name} rim {} must carry the Fresnel edge term",
+                mat.rim
+            );
+            assert!(
+                mat.spec_scale > SPEC_SCALE,
+                "{name} spec_scale {} must exceed the legacy {SPEC_SCALE}",
+                mat.spec_scale
+            );
+        }
+        // Pixel evidence: an isolated white pawn (plus the corner
+        // kings) at the default pose. The white diffuse maximum is
+        // albedo * (AMBIENT + DIFFUSE * l.z) ~= (219, 210, 189), and
+        // no tile/base fragment exceeds ~(214, 193, 150) diffuse +
+        // legacy specular, so pixels at/above (232, 224, 205) — above
+        // every diffuse-only fragment in the scene — can only come
+        // from the glass specular + rim terms. (Measured counts are
+        // printed; at the stricter (245, 240, 225) cut the same frame
+        // holds 5 near-white core pixels, i.e. the highlight is a
+        // tight core, as glass should be.)
+        let board =
+            Board::from_fen("7k/8/8/8/4P3/8/8/K7 w - - 0 1").expect("pawn FEN");
+        let img = render_with_effects(&board, Camera::default(), 256, RenderEffects::ALL);
+        let highlights = img
+            .chunks(4)
+            .filter(|p| p[3] > 0 && p[0] >= 232 && p[1] >= 224 && p[2] >= 205)
+            .count();
+        let core = img
+            .chunks(4)
+            .filter(|p| p[3] > 0 && p[0] >= 245 && p[1] >= 240 && p[2] >= 225)
+            .count();
+        println!(
+            "glass white-pawn highlight pixels (256px): {highlights} (core >=245/240/225: {core})"
+        );
+        assert!(
+            highlights >= 8,
+            "glass highlight pixels too few: {highlights}"
+        );
+        assert!(core >= 2, "glass highlight core missing: {core}");
     }
 
     #[test]

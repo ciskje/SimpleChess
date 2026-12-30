@@ -61,7 +61,10 @@ component TurquoiseDivider inherits Rectangle {
 // rows (owner report 2026-12-29: uniform control heights).
 component LabelChip inherits Rectangle {
     in property <string> text;
-    height: 32px;
+    // LOT 22: header chips use a 28px compact height; every other
+    // use keeps the standard 32px control height (default).
+    in property <length> chip-height: 32px;
+    height: root.chip-height;
     clip: true;
     border-radius: 4px;
     // Theme-following chip surface: clearly distinct from the panel
@@ -1334,7 +1337,10 @@ export component AppWindow inherits Window {
                 }
             }
             VerticalLayout {
-                spacing: 8px;
+                // LOT 22 (PLAN §6.3): pinned column spacing 8px -> 6px
+                // and the pinned header group below is compacted, so
+                // the scroll viewport gains height at equal window size.
+                spacing: 6px;
                 horizontal-stretch: 1;
                 padding-left: 6px;
                 padding-right: 6px;
@@ -1345,43 +1351,86 @@ export component AppWindow inherits Window {
                 // 88 label chip + 8 row spacing + 14 scrollbar
                 // gutter + 222 usable value width.
                 min-width: 344px;
-                // Pinned header: title, turn,
-                // score, analysis-engine selector, then charts.
-                Text {
-                    text: "SimpleChess";
-                    font-size: 20px;
-                    font-weight: 700;
-                    color: Palette.foreground;
-                }
-                Rectangle {
-                    background: Palette.alternate-background;
-                    border-width: 1px;
-                    border-color: Palette.border;
-                    border-radius: 4px;
-                    HorizontalLayout {
-                        padding: 6px;
-                        Text {
-                            text: root.status;
-                            color: Palette.foreground;
-                            font-size: 13px;
-                            horizontal-stretch: 1;
-                            wrap: word-wrap;
+                // LOT 22 compact pinned header group: title, status
+                // box and the Score+Depth row on ONE line each (the
+                // status sentence stays a full-width composed text
+                // that wraps only when long). Usable width at the
+                // 344px minimum is 332px = 88 + 6 + value + 8 + 88 +
+                // 6 + value, leaving two 68px value slots: the
+                // longest header labels (es Profundidad/Puntuación,
+                // fr Profondeur, it Profondità/Punteggio) still fit
+                // the unchanged 88px chips, and the short numeric
+                // values (signed centipawns, M12 mates, one-digit
+                // depths) fit their slots; values wrap instead of
+                // truncating. Header chips are 28px tall (LabelChip
+                // chip-height) against the standard 32px elsewhere.
+                VerticalLayout {
+                    spacing: 3px;
+                    Text {
+                        text: "SimpleChess";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Palette.foreground;
+                    }
+                    Rectangle {
+                        background: Palette.alternate-background;
+                        border-width: 1px;
+                        border-color: Palette.border;
+                        border-radius: 4px;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            Text {
+                                text: root.status;
+                                color: Palette.foreground;
+                                font-size: 13px;
+                                horizontal-stretch: 1;
+                                wrap: word-wrap;
+                            }
                         }
                     }
-                }
-                if root.show-score: VerticalLayout {
-                    spacing: 6px;
-                    InfoRow {
-                        horizontal-stretch: 1;
-                        chip-width: root.label-chip-width;
-                        label: root.score-label;
-                        value: root.score-value;
-                    }
-                    InfoRow {
-                        horizontal-stretch: 1;
-                        chip-width: root.label-chip-width;
-                        label: root.depth-label;
-                        value: root.depth-value;
+                    if root.show-score: HorizontalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            horizontal-stretch: 1;
+                            LabelChip {
+                                width: root.label-chip-width;
+                                chip-height: 28px;
+                                text: root.score-label;
+                            }
+                            Text {
+                                text: root.score-value;
+                                color: Palette.foreground;
+                                font-size: 14px;
+                                font-weight: 600;
+                                horizontal-alignment: right;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            horizontal-stretch: 1;
+                            LabelChip {
+                                width: root.label-chip-width;
+                                chip-height: 28px;
+                                text: root.depth-label;
+                            }
+                            Text {
+                                text: root.depth-value;
+                                color: Palette.foreground;
+                                font-size: 14px;
+                                font-weight: 600;
+                                horizontal-alignment: right;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
                     }
                 }
                 TurquoiseDivider {}

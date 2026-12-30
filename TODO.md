@@ -12,6 +12,70 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: compact pinned right-column header + glossy-glass 3D pieces
+      (LOT 22) — owner request 2026-12-30 ("ottimizzare verticalmente
+      label e dati della colonna di destra — es. Turn, Score e Depth
+      sulla stessa riga, per far apparire più dati possibile; pezzi più
+      lucidi come fosse vetro"): (1) pinned header (outside the scroll
+      body) vertically optimized — title 20px→18px, header spacing
+      8px→4px inside the header group and 8px→6px on the pinned column,
+      status box vertical padding 6px→3px (wraps and grows only for
+      long check/forfeit texts), Score and Depth on the SAME row as two
+      chip+value groups (88px chips unchanged, 28px header chip height),
+      target >=60px saved title→pre-Multi-core divider at equal window
+      with no truncation in any of the 5 languages at the 344px column
+      minimum (332px usable); scrollbar gutter, chip widths, column
+      minimum, show-score behavior and scroll sections untouched.
+      (2) 3D pieces glassy on both backends (software + wgpu parity):
+      white #f6ecd4 metallic 0.18 roughness 0.08, black #17171d
+      metallic 0.15 roughness 0.06, explicit specular scale 1.30 and a
+      Fresnel rim term `pow(1-NdotV, 3)` weight 0.35, shininess formula
+      unchanged (clamped 128); tiles/base/arrows unchanged; no real
+      transparency/refraction. Intent in PLAN.md §6.3 before code.
+      Evidence/repro: header px before/after at 1240 and 900 window
+      widths (EN + DE screenshots), visible scroll rows before/after,
+      glass close-up + highlight pixel counts, planar reflections and
+      toggles still working, click-to-move in 3D — done in 0.15.0:
+      Verified: header glyph-top→pre-Multi-core divider 143px→80px
+      in the 1256×859 debug shots at BOTH the 1240 and the 900 window
+      width (63 physical px = ~62 logical px saved, target ≥60 met;
+      divider→divider below it 85px→79px from the 6px pinned
+      spacing; 71 physical px total gained before the scroll
+      viewport, which at 1240 now shows the Material value (+0.0)
+      and the Moves title where before the Material title was cut
+      off). No truncation at the 900 minimum in EN (VsEngine +
+      Analysis: Score +0.40 / Depth 5), DE (Wertung/Tiefe) or ES
+      (Puntuación/Profundidad, the longest header labels) — the
+      two-row layout (status / Score+Depth) was kept over the
+      single-row Turn+Score+Depth variant because the composed
+      status sentence varies in length (check/mate/forfeit) and
+      must never be split. Glass GUI counts at equal pose/window
+      (board crop): pixels above the white diffuse maximum
+      (≥232/224/205) 182→673, near-white core (≥245/240/225)
+      70→61 (tighter highlight, brighter rim/spec area); black
+      pieces keep #17171d and stay shape-readable in the low-el
+      crop (rim crescents on pawn heads/crowns, shadows behind),
+      so no albedo raise was needed. cargo test --release 365
+      passed (364 + 1 new `glass_pieces_have_sharp_highlight_and_rim`:
+      material constants + 44 highlight px / 5 core px on an isolated
+      white pawn at 256px), 0 failed, 1 ignored, 0 warnings (forced
+      rebuild via `cargo clean -p simplechess`); NO existing test
+      needed adapting — the shadow/reflection pixel assertions are
+      relative ratios and stayed green unchanged under the new
+      materials (render3d suite 22 passed incl. GPU smoke).
+      --selfcheck PASS; check_release ALL CHECKS OK; git diff
+      --check clean. GUI check 2026-12-30 (C:/Temp/opencode/
+      lot22-shots, debug port 8766, APPDATA isolated, never ESC):
+      real orbital drag to low elevation (board diff 79191 px,
+      planar-reflection sheen visible on the foreground tiles,
+      drag back residual 308 px in the left crop beside the hover
+      tooltip); View-menu Shadows off diff 7658 px with restore
+      pixel-identical (0), Reflections off at low elevation diff
+      8877 px with the sheen restored on toggle-back (persisted
+      flags True/True after the session); click-to-move in 3D
+      (e2 selected, targets e2e3/e2e4, played e2e4, engine reply
+      b8c6); real settings md5 0ba88155… unchanged, engines
+      untouched (no src/engines diff)
 - [x] `ui`: persisted 3D view settings — View menu gains a 3D
       renderer submenu (Auto/GPU/CPU, setting `Board3DRenderer`,
       default `auto`) plus Shadows/Reflections checkable toggles
