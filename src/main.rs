@@ -13,6 +13,10 @@ mod feedback;
 mod l10n;
 mod log;
 mod pieces;
+// LOT 17A: pure software 3D renderer; no UI wiring yet, so the whole
+// module is intentionally unused until a later lot integrates it.
+#[allow(dead_code)]
+mod render3d;
 mod r#match;
 mod settings;
 mod slint_ui;
