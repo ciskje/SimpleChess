@@ -1264,6 +1264,30 @@ reflection pass is ~3-4 ms (see the lot's `Verified:` line in
 TODO.md); there are no new settings or toggles in this lot, and
 the 2D view is untouched.
 
+**GPU engine for the 3D view (owner request 2026-12-30, LOT 20B)**:
+the 3D renderer runs on **wgpu** — Vulkan on Windows/Linux, Metal
+on macOS, DX12 as the Windows fallback backend — rendering offscreen
+to a texture and reading it back as the same transparent RGBA buffer
+the software rasterizer produced (public `render3d::Renderer` /
+`SceneParams` / camera / picking API unchanged; camera, zoom and
+picking stay pure CPU math). The GPU path keeps visual parity with
+the software image: Lambert + Blinn-Phong shading, the same cached
+1024² orthographic shadow map (3x3 PCF, slope-scaled bias, ambient
+residual in shadow), planar reflections on horizontal tops only
+(half-resolution mirrored-camera pieces texture, Schlick Fresnel),
+square overlay tints blended over the shaded result, and the flat
+green_hint/yellow_thinking arrow overlay drawn without a scene
+depth test. The software rasterizer remains the fallback: used in
+tests, when no GPU adapter/device is available (logged once), and
+whenever `SIMPLECHESS_3D_SOFTWARE=1` is set; it also stays the
+default until the GPU image is verified at parity. Costs measured
+at 512 px release are recorded in the lot's `Verified:` line in
+TODO.md (software baseline: ~15.3 ms warm / ~31.0 ms cold, lot 19);
+there are no new settings or toggles, and the 2D view is untouched.
+macOS/Metal parity is not claimed by this lot (developed and
+verified on Windows; the wgpu API used is the portable surface, no
+backend-specific paths).
+
 ### 6.4 Command bar and settings
 
 Buttons: *New game* (color menu: White/Black/Random),

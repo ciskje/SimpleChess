@@ -12,6 +12,46 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: wgpu GPU backend for the 3D board view (LOT 20B) — owner
+      request 2026-12-30 ("prevedi wgpu come motore"): ported the 3D
+      renderer to wgpu (Vulkan Windows/Linux, Metal macOS, DX12
+      fallback Windows) offscreen with readback into the same RGBA
+      buffer; Lambert+Phong shading, cached 1024² ortho shadow map
+      (3x3 PCF + slope bias), planar reflections on horizontal tops
+      at half resolution, flat green/yellow arrow overlay — all
+      mirroring the software pass (same CPU mesh assembly, tile
+      overlay split as per-vertex attributes). Software rasterizer
+      stays the fallback (tests, no adapter logged once,
+      `SIMPLECHESS_3D_SOFTWARE=1`). Public `Renderer`/`SceneParams`/
+      camera/picking API unchanged; deliberate deviation for the new
+      deps (wgpu 31.0.1, pollster 1.0.3, bytemuck 1.25.2) recorded in
+      AGENTS.md, intent in PLAN.md §6.3. macOS/Metal NOT verified on
+      this Windows machine (portable wgpu API only, no claim) —
+      done in 0.15.0: Verified: cargo test --release 361 passed
+      (359 + 2 new: software-pref frame equals helper render
+      byte-for-byte, GPU smoke when an adapter is present — skips
+      cleanly without one), 0 failed, 1 ignored, 0 warnings (forced
+      rebuild); --selfcheck PASS; check_release ALL CHECKS OK;
+      git diff --check clean. Bench 512px release
+      (`bench_render_512_release`, extended with the wgpu path):
+      software unchanged cold 31.3 ms / warm 15.5 ms; wgpu first
+      frame incl. init 223 ms (one-time), warm 0.6 ms, orbit step
+      0.5 ms, FEN-change shadow regen 1.1 ms; frame-to-frame parity
+      98.01% of pixels within ±8 per channel (el20 reflection pose
+      99.05%; reflection ROI mean red GPU 116.1 vs software-on
+      116.3 / off 111.0). GUI check 2026-12-30
+      (C:/Temp/opencode/lot20b-shots, debug port 8766, APPDATA
+      isolated, never ESC): adapter Vulkan AMD Radeon RX 9060 XT;
+      3D-on Hint b1c3 green 41/41 segment hits (board green 436 px,
+      gold 0; software same pose 41/41, 439 px); GPU vs software
+      screenshots same pose 98.4% of board-rect pixels within ±8
+      per channel (mean abs diff 0.41); real orbital drag (diff
+      67550 px) + wheel zoom -3 (diff 63662 px) with history []
+      throughout; click e2 selected + e2e4 played after rotation
+      (engine reply b8c6); `SIMPLECHESS_3D_SOFTWARE=1` run renders
+      the software frame (41/41 green); toggle off returns the 2D
+      board pixel-identical (diff 0); real settings md5
+      cd638497…2964 untouched/restored, engines untouched
 - [x] `ui`: 3D arrows invisible/misplaced — owner report 2026-12-30
       ("le frecce verdi non compaiono, e comunque non sembrano essere
       corrette come posizione"): diagnosis split in three halves —

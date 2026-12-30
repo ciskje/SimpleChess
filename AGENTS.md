@@ -692,3 +692,17 @@ decisions live in `QUESTIONS.md`.
   properties). Never use title-prefix checkmark hacks or
   `checkable: false` for these items. Re-test native menu checkmarks
   after any Slint upgrade.
+- **wgpu is the 3D engine (owner request 2026-12-30, LOT 20B)**:
+  `wgpu` (native default features: Vulkan Windows/Linux, Metal
+  macOS, DX12 fallback Windows; no web feature), `pollster` (blocking
+  init/readback on the UI thread) and `bytemuck` (vertex buffers)
+  are added dependencies. Rationale: GPU triangles replace the
+  software rasterizer for the 3D board while keeping visual parity
+  (shadows, planar reflections, arrow overlay); the software
+  rasterizer remains the fallback in tests, when no adapter is
+  available, and under `SIMPLECHESS_3D_SOFTWARE=1`. Offscreen
+  rendering only — no wgpu surface is presented to the window
+  (the texture is read back into the same RGBA buffer Slint already
+  consumes), so the offline/no-window-for-headless-CLI rules hold.
+  This amends the plan's original crate list by owner request, like
+  the `image` and `arboard` deviations above.

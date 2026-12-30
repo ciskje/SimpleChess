@@ -12,6 +12,10 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 slint = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-18"] }
 # Clipboard for the Slint UI copy actions (Slint std has no clipboard API).
 arboard = "3"
+# LOT 20B: wgpu GPU engine for the 3D board view (offscreen; software fallback).
+wgpu = "31.0.1"
+pollster = "1.0.3"
+bytemuck = { version = "1.25.2", features = ["derive"] }
 
 [build-dependencies]
 slint-build = "1"

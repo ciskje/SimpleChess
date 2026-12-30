@@ -72,6 +72,27 @@
 //!   evaluation. Pieces never receive the reflection blend (the
 //!   mask is per draw call: base + tiles only), so a reflected piece
 //!   cannot appear on top of a real piece.
+//!
+//! LOT 20B — wgpu GPU backend (owner request 2026-12-30): the same
+//! scene assembly (cached piece meshes, tile overlays, arrow
+//! geometry) now has a second backend in the `gpu` submodule
+//! (`src/render3d_gpu.rs`, declared below with `#[path]` so it stays
+//! a child module that can reuse the private mesh/material helpers
+//! above without widening their visibility). The GPU path renders
+//! offscreen with wgpu (Vulkan Windows/Linux, Metal macOS, DX12
+//! fallback Windows — portable API only, no backend-specific paths;
+//! this Windows machine cannot verify Metal, and no macOS claim is
+//! made) and reads the texture back into the identical RGBA buffer.
+//! Shading, the cached shadow map, planar reflections and the flat
+//! arrow overlay mirror the software pass documented above. The
+//! software rasterizer in this file remains the fallback: in tests
+//! (deterministic CPU pixels), when no adapter/device is available
+//! (logged once per Renderer, then permanently software), and when
+//! `SIMPLECHESS_3D_SOFTWARE=1` is set. Camera/zoom/picking math is
+//! CPU-only and shared by both backends.
+
+#[path = "render3d_gpu.rs"]
+mod gpu;
 
 use crate::board::{Board, Color, PieceKind, Square};
 
@@ -1181,6 +1202,20 @@ pub fn render(params: &SceneParams<'_>) -> Vec<u8> {
 // Renderer (reusable z-buffer + mesh cache)
 // ---------------------------------------------------------------------------
 
+/// LOT 20B backend preference for a [`Renderer`]. `Auto` uses wgpu
+/// outside tests and the software rasterizer in tests (pixel tests
+/// must be deterministic on any CI machine, GPU or not) and whenever
+/// `SIMPLECHESS_3D_SOFTWARE=1`; `Software` forces the CPU path;
+/// `Gpu` forces the wgpu attempt (still honoring the env override),
+/// used by the GPU smoke/bench tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Gpu is constructed only by the GPU smoke/bench tests
+enum BackendPref {
+    Auto,
+    Software,
+    Gpu,
+}
+
 pub struct Renderer {
     width: usize,
     zbuf: Vec<f32>,
@@ -1208,6 +1243,15 @@ pub struct Renderer {
     refl_zbuf: Vec<f32>,
     refl_img: Vec<u8>,
     refl_width: usize,
+    /// LOT 20B wgpu state: lazily initialized on the first GPU
+    /// render; `gpu_failed` latches permanently (per Renderer) after
+    /// the first init/readback failure, with `gpu_reason` kept as
+    /// the diagnostic. The software path below is untouched.
+    gpu_pref: BackendPref,
+    gpu: Option<gpu::GpuContext>,
+    gpu_key: Option<String>,
+    gpu_failed: bool,
+    gpu_reason: String,
 }
 
 impl Renderer {
@@ -1230,6 +1274,11 @@ impl Renderer {
             refl_zbuf: Vec::new(),
             refl_img: Vec::new(),
             refl_width: 0,
+            gpu_pref: BackendPref::Auto,
+            gpu: None,
+            gpu_key: None,
+            gpu_failed: false,
+            gpu_reason: String::new(),
         }
     }
 
@@ -1251,6 +1300,30 @@ impl Renderer {
     #[allow(dead_code)]
     pub fn reflection_passes(&self) -> u32 {
         self.reflection_generations
+    }
+
+    /// LOT 20B diagnostic: `"wgpu <backend> <adapter>"` once the GPU
+    /// backend is live, else `"software"`. Used by the GUI log line,
+    /// the bench print and the GPU smoke test's skip check.
+    #[allow(dead_code)]
+    pub fn backend_name(&self) -> String {
+        match &self.gpu {
+            Some(g) => format!("wgpu {}", g.info),
+            None => "software".to_string(),
+        }
+    }
+
+    /// LOT 20B diagnostic: whether the wgpu backend is live.
+    #[allow(dead_code)]
+    pub fn using_gpu(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// LOT 20B diagnostic: why the wgpu backend is off (adapter
+    /// missing, readback failure, ...), empty while usable.
+    #[allow(dead_code)]
+    pub fn gpu_diagnostic(&self) -> &str {
+        &self.gpu_reason
     }
 
     /// Ensure the piece mesh cache holds `kind`/`white`; returns its
@@ -1398,7 +1471,35 @@ impl Renderer {
     /// path (LOT 19: no UI toggle in this lot); `render_inner` is the
     /// internal entry point tests use to switch effects off.
     pub fn render_into(&mut self, params: &SceneParams<'_>, out: &mut [u8]) {
+        // LOT 20B: wgpu first (unless tests/software-forced, see
+        // `gpu_wanted`); any GPU failure falls through to the
+        // software rasterizer below, which fully rewrites `out`, so
+        // a failed GPU frame can never leak partial pixels.
+        if self.gpu_wanted() && gpu::try_render(self, params, out) {
+            return;
+        }
         self.render_inner(params, out, RenderEffects::ALL);
+    }
+
+    /// LOT 20B backend decision (evaluated per frame; the env var is
+    /// read here so a Renderer created before it was set still
+    /// honors it at first use): `SIMPLECHESS_3D_SOFTWARE=1` always
+    /// wins; under `cfg(test)` only an explicit `Gpu` preference
+    /// attempts wgpu (the pixel suite stays on the CPU path and
+    /// never depends on a local adapter); `Auto` attempts wgpu in
+    /// production builds.
+    fn gpu_wanted(&self) -> bool {
+        if self.gpu_failed || self.gpu_pref == BackendPref::Software {
+            return false;
+        }
+        if std::env::var("SIMPLECHESS_3D_SOFTWARE").ok().as_deref() == Some("1") {
+            return false;
+        }
+        match self.gpu_pref {
+            BackendPref::Gpu => true,
+            BackendPref::Auto => !cfg!(test),
+            BackendPref::Software => false,
+        }
     }
 
     fn render_inner(
@@ -2805,6 +2906,72 @@ mod tests {
         assert_eq!(ghits, 0, "thinking arrow must not paint green");
     }
 
+    // LOT 20B: the software preference must reproduce the one-shot
+    // software render byte for byte (the pixel suite's safety net:
+    // forcing software can never change the CPU image).
+    #[test]
+    fn software_pref_matches_render_helper() {
+        let board = Board::startpos();
+        let size = 128u32;
+        let params = params_for(&board, Camera::default(), size);
+        let mut renderer = Renderer::new(size);
+        renderer.gpu_pref = BackendPref::Software;
+        let mut out = vec![0u8; (size as usize) * (size as usize) * 4];
+        renderer.render_into(&params, &mut out);
+        assert!(!renderer.using_gpu(), "software pref must stay on CPU");
+        assert_eq!(out, render(&params), "software pref != helper render");
+    }
+
+    // LOT 20B GPU smoke: without a usable adapter this passes by
+    // falling back (prints the reason); with one it must produce a
+    // real board frame (coverage, counters like the software path,
+    // green hint arrow anchored on its squares). Never fails the
+    // suite on adapter-less CI machines.
+    #[test]
+    fn gpu_smoke_when_adapter_present() {
+        let board = Board::startpos();
+        let size = 256u32;
+        let params = params_for(&board, Camera::default(), size);
+        let mut renderer = Renderer::new(size);
+        renderer.gpu_pref = BackendPref::Gpu;
+        let mut out = vec![0u8; (size as usize) * (size as usize) * 4];
+        renderer.render_into(&params, &mut out);
+        if !renderer.using_gpu() {
+            println!(
+                "gpu smoke skipped (software fallback): {}",
+                renderer.gpu_diagnostic()
+            );
+            return;
+        }
+        println!("gpu backend: {}", renderer.backend_name());
+        let opaque = out.chunks(4).filter(|p| p[3] > 0).count();
+        assert!(
+            opaque > (size as usize * size as usize) / 5,
+            "GPU frame suspiciously empty: {opaque} opaque px"
+        );
+        assert_eq!(renderer.shadow_map_generations(), 1);
+        assert_eq!(renderer.reflection_passes(), 1);
+        renderer.render_into(&params, &mut out);
+        assert_eq!(
+            renderer.shadow_map_generations(),
+            1,
+            "same-FEN GPU frame regenerated the shadow map"
+        );
+        assert_eq!(renderer.reflection_passes(), 2);
+        // Hint arrow b1c3 in exact flat green, anchored as in 2D.
+        let with_arrow = SceneParams {
+            arrows: &[Arrow {
+                from: sq("b1"),
+                to: sq("c3"),
+                kind: ArrowKind::Hint,
+            }],
+            ..params_for(&board, Camera::default(), size)
+        };
+        renderer.render_into(&with_arrow, &mut out);
+        let (hits, n) = arrow_axis_hits(&out, size, sq("b1"), sq("c3"), false);
+        assert!(hits >= 30, "GPU green arrow hits {hits}/{n} (want >= 30)");
+    }
+
     #[test]
     #[ignore]
     fn bench_render_512_release() {
@@ -2909,5 +3076,134 @@ mod tests {
             "render 512px (release, cold one-shot): {:.1} ms",
             t4.elapsed().as_secs_f64() * 1000.0
         );
+        // LOT 20B wgpu path, same warm/cold shape as above (prints
+        // only — no timing asserts; the comparison against the
+        // software numbers is part of the lot report, and on an
+        // adapter-less machine this prints the fallback reason).
+        let mut gr = Renderer::new(512);
+        gr.gpu_pref = BackendPref::Gpu;
+        let tg0 = Instant::now();
+        gr.render_into(&params, &mut out);
+        println!(
+            "render 512px (release, wgpu first frame incl. init): {:.1} ms (backend={}, shadow_generations={})",
+            tg0.elapsed().as_secs_f64() * 1000.0,
+            gr.backend_name(),
+            gr.shadow_map_generations()
+        );
+        if gr.using_gpu() {
+            let tg1 = Instant::now();
+            gr.render_into(&params, &mut out);
+            println!(
+                "render 512px (release, wgpu warm: shadow hit+reflection): {:.1} ms (shadow_generations={}, reflection_passes={})",
+                tg1.elapsed().as_secs_f64() * 1000.0,
+                gr.shadow_map_generations(),
+                gr.reflection_passes()
+            );
+            let tg2 = Instant::now();
+            gr.render_into(&moved, &mut out);
+            println!(
+                "render 512px (release, wgpu orbit step: shadow hit+new reflection): {:.1} ms",
+                tg2.elapsed().as_secs_f64() * 1000.0
+            );
+            let tg3 = Instant::now();
+            gr.render_into(&moved_fen, &mut out);
+            println!(
+                "render 512px (release, wgpu fen change: shadow regen): {:.1} ms (shadow_generations={})",
+                tg3.elapsed().as_secs_f64() * 1000.0,
+                gr.shadow_map_generations()
+            );
+        } else {
+            println!(
+                "render 512px (release, wgpu unavailable): {}",
+                gr.gpu_diagnostic()
+            );
+        }
+        // LOT 20B parity measurement (prints only): same frame on
+        // both backends, share of pixels equal within ±8 per channel
+        // (CPU/GPU rounding and rasterization edges are expected to
+        // keep this below 100%).
+        if gr.using_gpu() {
+            let mut sw = Renderer::new(512);
+            sw.gpu_pref = BackendPref::Software;
+            let mut sw_out = vec![0u8; 512 * 512 * 4];
+            sw.render_into(&params, &mut sw_out);
+            let mut gpu_out = vec![0u8; 512 * 512 * 4];
+            gr.render_into(&params, &mut gpu_out);
+            let (mut ok, mut total, mut maxdiff) = (0usize, 0usize, 0i32);
+            for (a, b) in gpu_out.chunks(4).zip(sw_out.chunks(4)) {
+                total += 1;
+                let mut all = true;
+                for c in 0..4 {
+                    let d = (a[c] as i32 - b[c] as i32).abs();
+                    maxdiff = maxdiff.max(d);
+                    if d > 8 {
+                        all = false;
+                    }
+                }
+                ok += usize::from(all);
+            }
+            println!(
+                "parity 512px startpos: {:.2}% of pixels within +/-8 per channel (max diff {maxdiff})",
+                ok as f64 * 100.0 / total as f64
+            );
+            // Same comparison at el20 with a lone pawn: the pose
+            // where the planar reflection is strongest (isolated
+            // software test: `planar_reflection_brightens_...`).
+            let pawn = Board::from_fen("7k/8/8/8/4P3/8/8/K7 w - - 0 1").expect("pawn FEN");
+            let low = SceneParams {
+                board: &pawn,
+                camera: Camera {
+                    azimuth_deg: 0.0,
+                    elevation_deg: 20.0,
+                    zoom: 1.0,
+                },
+                ..params
+            };
+            sw.render_into(&low, &mut sw_out);
+            gr.render_into(&low, &mut gpu_out);
+            let (mut ok2, mut total2) = (0usize, 0usize);
+            for (a, b) in gpu_out.chunks(4).zip(sw_out.chunks(4)) {
+                total2 += 1;
+                ok2 += usize::from((0..4).all(|c| (a[c] as i32 - b[c] as i32).abs() <= 8));
+            }
+            println!(
+                "parity 512px el20 pawn (reflection pose): {:.2}% of pixels within +/-8 per channel",
+                ok2 as f64 * 100.0 / total2 as f64
+            );
+            // Isolated reflection presence on the GPU path: mean red
+            // over the el20 e3 ROI (same points as the software
+            // reflection test), GPU vs software reflections-on/off.
+            let cam20 = low.camera;
+            let mut roi: Vec<[f32; 3]> = Vec::new();
+            for &dx in &[-12.0f32, -6.0, 0.0, 6.0, 12.0] {
+                for &dy in &[6.0f32, 12.0, 18.0] {
+                    roi.push([25.0 + dx, -75.0 + dy, BOARD_TOP]);
+                }
+            }
+            let (gpu_red, _, _) = mean_at_points(&gpu_out, cam20, 512, &roi);
+            let sw_on = render_with_effects(
+                &pawn,
+                cam20,
+                512,
+                RenderEffects {
+                    shadows: true,
+                    reflections: true,
+                },
+            );
+            let sw_off = render_with_effects(
+                &pawn,
+                cam20,
+                512,
+                RenderEffects {
+                    shadows: true,
+                    reflections: false,
+                },
+            );
+            let (on_red, _, _) = mean_at_points(&sw_on, cam20, 512, &roi);
+            let (off_red, _, _) = mean_at_points(&sw_off, cam20, 512, &roi);
+            println!(
+                "reflection ROI red (el20, 512px): gpu={gpu_red:.1} software-on={on_red:.1} software-off={off_red:.1}"
+            );
+        }
     }
 }
