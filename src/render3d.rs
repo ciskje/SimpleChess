@@ -33,6 +33,36 @@
 //!   a=80/255, yellow (250, 200, 20) a=165/255, red (230, 40, 40) a=1.0;
 //! - analysis arrows (at most 2): gold, drawn as a shaft box + triangular
 //!   head prism floating just above the tiles.
+//!
+//! LOT 19 — dynamic shadows + planar reflections (owner request
+//! 2026-12-30):
+//! - Shadows: one fixed world directional light (see `light_dir`), one
+//!   orthographic shadow map in the light's space at
+//!   [`SHADOW_MAP_SIZE`], cached in [`Renderer`] keyed by the board
+//!   FEN (regenerated only when the position changes; orbiting at a
+//!   fixed position reuses it). Casters are the board base, the tiles
+//!   and the pieces (arrows hover ~0.5 mm over the tiles and do not
+//!   cast). Receivers compare their light-space depth against a 3x3
+//!   PCF neighborhood with a slope-scaled bias; the shadow factor
+//!   multiplies diffuse + specular while the ambient term remains
+//!   (a fully shadowed top face keeps AMBIENT/(AMBIENT+DIFFUSE*l.z)
+//!   ≈ 0.34 of its lit brightness). Square overlay tints are blended
+//!   over the shaded color (see `tile_overlay`), so destination /
+//!   selection / check colors stay legible on shadowed squares.
+//! - Reflections: planar, on the horizontal top faces of the tiles
+//!   and the base slab only. Each frame the pieces alone are rendered
+//!   from a camera mirrored across the z = 24 plane (eye z' = 48 - z,
+//!   same target) into a half-resolution buffer; top fragments
+//!   project into that mirrored camera and sample it (bilinear,
+//!   border-clamped, premultiplied alpha), blended with a Schlick
+//!   Fresnel weight (F0 = [`REFLECTION_F0`], capped at
+//!   [`REFLECTION_MAX`], attenuated by material roughness). The
+//!   reflection pass shades Lambert-only with normals oriented
+//!   toward the real camera, so reflected pieces keep roughly their
+//!   main-pass colors without paying for a second specular/shadow
+//!   evaluation. Pieces never receive the reflection blend (the
+//!   mask is per draw call: base + tiles only), so a reflected piece
+//!   cannot appear on top of a real piece.
 
 use crate::board::{Board, Color, PieceKind, Square};
 
@@ -84,6 +114,10 @@ const NEAR: f32 = 1.0;
 
 /// Fixed directional light (unit vector toward the light), south-west-up
 /// so the White side (screen bottom at the default camera) is well lit.
+/// LOT 19: the same constant vector now also defines the shadow
+/// direction — the light sits south-west above the board, so shadows
+/// fall toward the north-east (+x, +y), i.e. behind the pieces from
+/// the default camera and never hidden behind them.
 fn light_dir() -> [f32; 3] {
     normalize([-0.35, -0.45, 0.82])
 }
@@ -92,6 +126,218 @@ fn light_dir() -> [f32; 3] {
 const AMBIENT: f32 = 0.30;
 const DIFFUSE: f32 = 0.72;
 const SPEC_SCALE: f32 = 0.55;
+
+/// LOT 19 shadow-map texels per side. The fitted extent is ~720 mm
+/// across (see `build_shadow_map`), so one texel is ~0.7 mm — finer
+/// than a piece base radius by an order of magnitude; 512 would
+/// still work (1.4 mm texels) but 1024 costs only one cached pass
+/// per position change, and the PCF filter hides the texel grid.
+const SHADOW_MAP_SIZE: usize = 1024;
+/// Depth bias in light-space millimetres: a constant term plus a
+/// slope term scaled by (1 - n·l), so grazing receivers (piece
+/// flanks) get more bias than flat top faces (which use ~2.2 mm:
+/// 1.5 + 4.0 * (1 - 0.82)).
+const SHADOW_BIAS_BASE: f32 = 1.5;
+const SHADOW_BIAS_SLOPE: f32 = 4.0;
+/// Center of the shadow frustum in world mm: the board field
+/// x/y ∈ [-240, 240] (base slab) and z ∈ [0, 118] (king cross top on
+/// the square-top plane), centered for the light-space fit.
+const LIGHT_CENTER: [f32; 3] = [0.0, 0.0, 59.0];
+
+/// LOT 19 Schlick Fresnel for the planar board reflections: F0 of a
+/// polished dielectric, a documented cap so grazing views never
+/// mirror the pieces at full strength, and a roughness attenuation
+/// `1 - REFLECTION_ROUGHNESS_K * roughness` (0.70 for the tile/base
+/// materials at roughness 0.5).
+const REFLECTION_F0: f32 = 0.04;
+const REFLECTION_MAX: f32 = 0.35;
+const REFLECTION_ROUGHNESS_K: f32 = 0.6;
+
+// ---------------------------------------------------------------------------
+// LOT 19 — shadow map and planar reflection helpers
+// ---------------------------------------------------------------------------
+
+/// Orthonormal light-space basis (right, up, forward) where forward
+/// points away from the light (the direction light travels), so
+/// light-space depth grows behind casters.
+fn light_basis() -> ([f32; 3], [f32; 3], [f32; 3]) {
+    let fwd = scale(light_dir(), -1.0);
+    let right = normalize(cross(fwd, [0.0, 0.0, 1.0]));
+    let up = cross(right, fwd);
+    (right, up, fwd)
+}
+
+/// World point -> light space (right, up, depth) around
+/// [`LIGHT_CENTER`].
+fn light_space(
+    p: [f32; 3],
+    right: [f32; 3],
+    up: [f32; 3],
+    fwd: [f32; 3],
+) -> [f32; 3] {
+    let d = sub(p, LIGHT_CENTER);
+    [dot(d, right), dot(d, up), dot(d, fwd)]
+}
+
+/// Orthographic depth map from the light's point of view, cached in
+/// the [`Renderer`] per board FEN.
+#[derive(Clone)]
+struct ShadowMap {
+    /// Nearest caster depth per texel (light-space mm); `f32::MAX`
+    /// where no caster covers the texel.
+    depth: Vec<f32>,
+    size: usize,
+    /// Half extent (mm) of the square ortho frustum in light space.
+    half_extent: f32,
+    right: [f32; 3],
+    up: [f32; 3],
+    fwd: [f32; 3],
+}
+
+impl Default for ShadowMap {
+    fn default() -> Self {
+        ShadowMap {
+            depth: Vec::new(),
+            size: 0,
+            half_extent: 1.0,
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            fwd: [0.0, 0.0, -1.0],
+        }
+    }
+}
+
+impl ShadowMap {
+    /// Lit factor 0..1 for a receiver at world `p` with shading
+    /// normal `n`: 3x3 PCF over the texel neighborhood, comparing
+    /// the receiver depth against the stored caster depth minus a
+    /// slope-scaled bias. Points outside the frustum are fully lit.
+    fn sample(&self, p: [f32; 3], n: [f32; 3]) -> f32 {
+        if self.size == 0 || self.depth.is_empty() {
+            return 1.0;
+        }
+        let ls = light_space(p, self.right, self.up, self.fwd);
+        let size = self.size as f32;
+        let sx = (ls[0] / self.half_extent * 0.5 + 0.5) * size;
+        let sy = (ls[1] / self.half_extent * 0.5 + 0.5) * size;
+        if sx < 0.0 || sy < 0.0 || sx >= size || sy >= size {
+            return 1.0;
+        }
+        let ndotl = dot(n, light_dir()).clamp(0.0, 1.0);
+        let bias = SHADOW_BIAS_BASE + SHADOW_BIAS_SLOPE * (1.0 - ndotl);
+        let recv = ls[2] - bias;
+        let cx = sx.floor() as i64;
+        let cy = sy.floor() as i64;
+        let max_i = self.size as i64 - 1;
+        let mut lit = 0u32;
+        for oy in -1i64..=1 {
+            for ox in -1i64..=1 {
+                let tx = (cx + ox).clamp(0, max_i) as usize;
+                let ty = (cy + oy).clamp(0, max_i) as usize;
+                let stored = self.depth[ty * self.size + tx];
+                if recv <= stored {
+                    lit += 1;
+                }
+            }
+        }
+        lit as f32 / 9.0
+    }
+}
+
+/// Half-resolution RGBA buffer with the pieces rendered from the
+/// mirrored camera (see module docs). Sampling is bilinear on
+/// premultiplied RGBA so transparent texels fade the reflection out
+/// instead of darkening it toward black.
+#[derive(Clone, Copy)]
+struct ReflectionTex<'a> {
+    img: &'a [u8],
+    size: usize,
+}
+
+impl ReflectionTex<'_> {
+    /// Sample at continuous projected coordinates (pixel centers at
+    /// integer + 0.5, as returned by `project`): returns the
+    /// premultiplied-average color and the bilinear coverage
+    /// (0..1), or `None` where coverage is negligible. Coordinates
+    /// clamp to the border texels.
+    fn sample(&self, px: f32, py: f32) -> Option<([f32; 3], f32)> {
+        if self.size == 0 || self.img.is_empty() {
+            return None;
+        }
+        let max_c = self.size as f32 - 1.0;
+        let tx = (px - 0.5).clamp(0.0, max_c);
+        let ty = (py - 0.5).clamp(0.0, max_c);
+        let x0 = tx.floor() as usize;
+        let y0 = ty.floor() as usize;
+        let x1 = (x0 + 1).min(self.size - 1);
+        let y1 = (y0 + 1).min(self.size - 1);
+        let fx = tx - x0 as f32;
+        let fy = ty - y0 as f32;
+        let mut rgb = [0.0f32; 3];
+        let mut cov = 0.0f32;
+        for (x, y, wgt) in [
+            (x0, y0, (1.0 - fx) * (1.0 - fy)),
+            (x1, y0, fx * (1.0 - fy)),
+            (x0, y1, (1.0 - fx) * fy),
+            (x1, y1, fx * fy),
+        ] {
+            let o = (y * self.size + x) * 4;
+            let a = self.img[o + 3] as f32 / 255.0;
+            let w = wgt * a;
+            cov += w;
+            for c in 0..3 {
+                rgb[c] += w * (self.img[o + c] as f32 / 255.0);
+            }
+        }
+        if cov < 0.05 {
+            return None;
+        }
+        Some((scale(rgb, 1.0 / cov), cov))
+    }
+}
+
+/// Internal effect switches for `Renderer::render_inner`. The public
+/// UI path (`render_into`) always enables both; the off-switches
+/// exist so tests can isolate one effect against an otherwise
+/// identical render (reflection presence, geometry regressions).
+#[derive(Clone, Copy)]
+struct RenderEffects {
+    shadows: bool,
+    reflections: bool,
+}
+
+impl RenderEffects {
+    const ALL: RenderEffects = RenderEffects {
+        shadows: true,
+        reflections: true,
+    };
+}
+
+/// Per-draw-call rasterizer options (LOT 19). `shading_view_pos`
+/// overrides the eye used to orient normals and build the specular
+/// view vector (the reflection pass passes the real camera there);
+/// `flat_lambert` skips the Phong specular term (reflection pass).
+struct RasterFx<'a> {
+    shadow: Option<&'a ShadowMap>,
+    reflection: Option<(&'a ReflectionTex<'a>, &'a Viewport)>,
+    /// Square overlay tint (color, alpha) blended over the shaded
+    /// result; tiles only.
+    overlay: Option<([f32; 3], f32)>,
+    shading_view_pos: Option<[f32; 3]>,
+    flat_lambert: bool,
+}
+
+impl<'a> RasterFx<'a> {
+    fn none() -> RasterFx<'a> {
+        RasterFx {
+            shadow: None,
+            reflection: None,
+            overlay: None,
+            shading_view_pos: None,
+            flat_lambert: false,
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Camera
@@ -660,6 +906,7 @@ fn piece_mesh(kind: PieceKind, white: bool) -> Mesh {
 // Viewport / projection / picking
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
 struct Viewport {
     pos: [f32; 3],
     right: [f32; 3],
@@ -703,6 +950,33 @@ fn viewport(camera: Camera, size_px: u32) -> Viewport {
         up,
         fwd,
         f,
+        w: size,
+        h: size,
+    }
+}
+
+/// LOT 19 mirrored camera for the planar reflection pass: the real
+/// eye reflected across the z = [`BOARD_TOP`] plane (z' = 48 - z),
+/// looking at the same target (which lies on the plane, so it is
+/// invariant). Rendering the *original* pieces from this eye and
+/// projecting a board-top fragment into it are the classic unfolding
+/// pair: the reflected ray from the fragment to a piece is the
+/// straight line from fragment to piece as seen by the mirrored
+/// eye, so both project to the same texel of the reflection buffer.
+/// The focal length follows the reflection buffer size with the
+/// same worst-case fit constant as the main viewport.
+fn mirrored_viewport(real: &Viewport, refl_size_px: u32, zoom: f32) -> Viewport {
+    let pos = [real.pos[0], real.pos[1], 2.0 * BOARD_TOP - real.pos[2]];
+    let fwd = normalize(sub(TARGET, pos));
+    let right = normalize(cross(fwd, [0.0, 0.0, 1.0]));
+    let up = cross(right, fwd);
+    let size = refl_size_px as f32;
+    Viewport {
+        pos,
+        right,
+        up,
+        fwd,
+        f: (size / 2.0) * CAM_DIST / FIT_HALF_WORST * zoom,
         w: size,
         h: size,
     }
@@ -820,6 +1094,21 @@ pub struct Renderer {
     arrow_head: Mesh,
     /// Piece mesh cache, indexed by `kind_index(kind) * 2 + white`.
     pieces: [Option<Mesh>; 12],
+    /// LOT 19 cached shadow map and the board FEN it was built for;
+    /// regenerated only when the FEN changes (orbiting reuses it).
+    shadow_map: Option<ShadowMap>,
+    shadow_key: Option<String>,
+    /// Diagnostic counters (LOT 19): shadow-map generations (cache
+    /// misses) and reflection passes rendered. Exposed through
+    /// `shadow_map_generations` / `reflection_passes` so tests (and
+    /// callers) can verify the cache behavior without timing.
+    shadow_generations: u32,
+    reflection_generations: u32,
+    /// Reusable half-resolution reflection buffers (pieces only),
+    /// resized on demand in `generate_reflection`.
+    refl_zbuf: Vec<f32>,
+    refl_img: Vec<u8>,
+    refl_width: usize,
 }
 
 impl Renderer {
@@ -835,12 +1124,190 @@ impl Renderer {
             pieces: [
                 None, None, None, None, None, None, None, None, None, None, None, None,
             ],
+            shadow_map: None,
+            shadow_key: None,
+            shadow_generations: 0,
+            reflection_generations: 0,
+            refl_zbuf: Vec::new(),
+            refl_img: Vec::new(),
+            refl_width: 0,
         }
+    }
+
+    /// LOT 19 diagnostic: how many shadow maps this Renderer has
+    /// generated (one per distinct board FEN rendered at `self`).
+    /// A cache hit (same FEN, any camera) does not increment it.
+    // In the binary build only the tests (and external tooling)
+    // read the counters; same dead-code situation as
+    // project_square_center.
+    #[allow(dead_code)]
+    pub fn shadow_map_generations(&self) -> u32 {
+        self.shadow_generations
+    }
+
+    /// LOT 19 diagnostic: how many reflection passes this Renderer
+    /// has rendered (one per `render_into` with reflections on —
+    /// the pass is deliberately not cached across frames, since it
+    /// depends on the camera).
+    #[allow(dead_code)]
+    pub fn reflection_passes(&self) -> u32 {
+        self.reflection_generations
+    }
+
+    /// Ensure the piece mesh cache holds `kind`/`white`; returns its
+    /// cache index.
+    fn ensure_piece(&mut self, kind: PieceKind, white: bool) -> usize {
+        let idx = kind_index(kind) * 2 + usize::from(white);
+        if self.pieces[idx].is_none() {
+            self.pieces[idx] = Some(piece_mesh(kind, white));
+        }
+        idx
+    }
+
+    /// LOT 19 build the orthographic shadow map for `board`: fit the
+    /// frustum to the bounding box of the base slab plus piece
+    /// heights (x/y ±260 mm with margin, z -20..140 mm), then
+    /// depth-rasterize base, tiles and pieces as casters. Arrows are
+    /// not casters (they hover ~0.5 mm above the tiles).
+    fn build_shadow_map(&mut self, board: &Board) -> ShadowMap {
+        let (right, up, fwd) = light_basis();
+        let mut half_extent = 1.0f32;
+        for sx in [-260.0, 260.0] {
+            for sy in [-260.0, 260.0] {
+                for sz in [-20.0, 140.0] {
+                    let ls = light_space([sx, sy, sz], right, up, fwd);
+                    half_extent = half_extent.max(ls[0].abs()).max(ls[1].abs());
+                }
+            }
+        }
+        half_extent *= 1.02;
+        let size = SHADOW_MAP_SIZE;
+        let mut map = ShadowMap {
+            depth: vec![f32::MAX; size * size],
+            size,
+            half_extent,
+            right,
+            up,
+            fwd,
+        };
+        Self::rasterize_depth(
+            &mut map.depth,
+            size,
+            &self.board_mesh,
+            [1.0, 1.0, 1.0],
+            0.0,
+            [0.0, 0.0, 0.0],
+            right,
+            up,
+            fwd,
+            half_extent,
+        );
+        for rank in 0..8u8 {
+            for file in 0..8u8 {
+                let sq = Square::from_coords(file, rank);
+                let (cx, cy) = square_center_mm(sq);
+                Self::rasterize_depth(
+                    &mut map.depth,
+                    size,
+                    &self.tile_mesh,
+                    [1.0, 1.0, 1.0],
+                    0.0,
+                    [cx, cy, BASE_H + TILE_H / 2.0],
+                    right,
+                    up,
+                    fwd,
+                    half_extent,
+                );
+            }
+        }
+        let pieces: Vec<(Square, Color, PieceKind)> = board.pieces_iter().collect();
+        for (sq, color, kind) in pieces {
+            let white = color == Color::White;
+            let idx = self.ensure_piece(kind, white);
+            let mesh = self.pieces[idx].as_ref().expect("piece mesh cached");
+            let (cx, cy) = square_center_mm(sq);
+            Self::rasterize_depth(
+                &mut map.depth,
+                size,
+                mesh,
+                [1.0, 1.0, 1.0],
+                0.0,
+                [cx, cy, BOARD_TOP],
+                right,
+                up,
+                fwd,
+                half_extent,
+            );
+        }
+        map
+    }
+
+    /// LOT 19 render the pieces alone from the mirrored camera into
+    /// the reusable reflection buffers at half the main resolution
+    /// (size/4 would be the documented fallback if the measured
+    /// frame cost ever forced it; half res measured acceptable).
+    /// Shading is Lambert-only with normals oriented toward the
+    /// real eye, so reflected pieces keep their main-pass colors.
+    fn generate_reflection(&mut self, board: &Board, real_vp: &Viewport, camera: Camera) {
+        let main_w = real_vp.w as usize;
+        let refl_w = (main_w / 2).max(1);
+        if self.refl_width != refl_w || self.refl_zbuf.len() != refl_w * refl_w {
+            self.refl_width = refl_w;
+            self.refl_zbuf = vec![f32::MAX; refl_w * refl_w];
+            self.refl_img = vec![0u8; refl_w * refl_w * 4];
+        } else {
+            for z in self.refl_zbuf.iter_mut() {
+                *z = f32::MAX;
+            }
+            for px in self.refl_img.iter_mut() {
+                *px = 0;
+            }
+        }
+        let zoom = camera.normalized().zoom;
+        let vp = mirrored_viewport(real_vp, refl_w as u32, zoom);
+        let fx = RasterFx {
+            shading_view_pos: Some(real_vp.pos),
+            flat_lambert: true,
+            ..RasterFx::none()
+        };
+        let pieces: Vec<(Square, Color, PieceKind)> = board.pieces_iter().collect();
+        for (sq, color, kind) in pieces {
+            let white = color == Color::White;
+            let idx = self.ensure_piece(kind, white);
+            let mesh = self.pieces[idx].as_ref().expect("piece mesh cached");
+            let mat = if white { WHITE_PIECE_MAT } else { BLACK_PIECE_MAT };
+            let (cx, cy) = square_center_mm(sq);
+            Self::rasterize(
+                &mut self.refl_zbuf,
+                refl_w,
+                mesh,
+                &mat,
+                [1.0, 1.0, 1.0],
+                0.0,
+                [cx, cy, BOARD_TOP],
+                &vp,
+                &fx,
+                &mut self.refl_img,
+            );
+        }
+        self.reflection_generations += 1;
     }
 
     /// Render into `out` (must hold `size_px^2 * 4` RGBA bytes). Reuses
     /// the z-buffer and cached meshes across calls of the same size.
+    /// Shadows and planar reflections are always on in this public
+    /// path (LOT 19: no UI toggle in this lot); `render_inner` is the
+    /// internal entry point tests use to switch effects off.
     pub fn render_into(&mut self, params: &SceneParams<'_>, out: &mut [u8]) {
+        self.render_inner(params, out, RenderEffects::ALL);
+    }
+
+    fn render_inner(
+        &mut self,
+        params: &SceneParams<'_>,
+        out: &mut [u8],
+        effects: RenderEffects,
+    ) {
         let w = params.size_px as usize;
         if w == 0 {
             return;
@@ -857,6 +1324,54 @@ impl Renderer {
             *px = 0;
         }
         let vp = viewport(params.camera, params.size_px);
+        // Keep the stride in sync with the requested size (the UI
+        // keys Renderers by size, but a plain `render_into` at a new
+        // size must not stride by the construction size).
+        self.width = w;
+
+        // LOT 19 shadow map: regenerate only when the displayed
+        // position (FEN) changes; camera moves reuse the cache.
+        if effects.shadows {
+            let fen = params.board.to_fen();
+            if self.shadow_key.as_ref() != Some(&fen) || self.shadow_map.is_none() {
+                self.shadow_map = Some(self.build_shadow_map(params.board));
+                self.shadow_key = Some(fen);
+                self.shadow_generations += 1;
+            }
+        }
+        // LOT 19 reflection pass: pieces from the mirrored camera,
+        // regenerated every frame (it depends on the camera).
+        let refl_vp = if effects.reflections {
+            self.generate_reflection(params.board, &vp, params.camera);
+            mirrored_viewport(&vp, (w / 2).max(1) as u32, params.camera.normalized().zoom)
+        } else {
+            vp
+        };
+        // Take the shadow map out so draw calls can borrow it (with
+        // the mesh cache and the z-buffer) by disjoint fields; it is
+        // put back before returning.
+        let shadow_owned: Option<ShadowMap> = if effects.shadows {
+            self.shadow_map.take()
+        } else {
+            None
+        };
+        let refl_tex = ReflectionTex {
+            img: &self.refl_img,
+            size: self.refl_width,
+        };
+        let board_fx = RasterFx {
+            shadow: shadow_owned.as_ref(),
+            reflection: if effects.reflections {
+                Some((&refl_tex, &refl_vp))
+            } else {
+                None
+            },
+            ..RasterFx::none()
+        };
+        let piece_fx = RasterFx {
+            shadow: shadow_owned.as_ref(),
+            ..RasterFx::none()
+        };
 
         // Board base slab.
         Self::rasterize(
@@ -872,6 +1387,7 @@ impl Renderer {
             0.0,
             [0.0, 0.0, 0.0],
             &vp,
+            &board_fx,
             out,
         );
 
@@ -880,7 +1396,13 @@ impl Renderer {
             for file in 0..8u8 {
                 let sq = Square::from_coords(file, rank);
                 let (cx, cy) = square_center_mm(sq);
-                let color = tile_color(sq, params);
+                let color = tile_base_color(sq);
+                let tile_fx = RasterFx {
+                    shadow: board_fx.shadow,
+                    reflection: board_fx.reflection,
+                    overlay: tile_overlay(sq, params),
+                    ..RasterFx::none()
+                };
                 Self::rasterize(
                     &mut self.zbuf,
                     self.width,
@@ -894,18 +1416,17 @@ impl Renderer {
                     0.0,
                     [cx, cy, BASE_H + TILE_H / 2.0],
                     &vp,
+                    &tile_fx,
                     out,
                 );
             }
         }
 
-        // Pieces.
+        // Pieces (receivers of shadows, never of reflections: the
+        // reflection mask is the board/base draw calls only).
         for (sq, color, kind) in params.board.pieces_iter() {
             let white = color == Color::White;
-            let idx = kind_index(kind) * 2 + usize::from(white);
-            if self.pieces[idx].is_none() {
-                self.pieces[idx] = Some(piece_mesh(kind, white));
-            }
+            let idx = self.ensure_piece(kind, white);
             // The cache entry was ensured above; borrowing it here is
             // fine because rasterize only mutates the z-buffer field.
             let mesh = self.pieces[idx].as_ref().expect("piece mesh cached");
@@ -920,6 +1441,7 @@ impl Renderer {
                 0.0,
                 [cx, cy, BOARD_TOP],
                 &vp,
+                &piece_fx,
                 out,
             );
         }
@@ -952,6 +1474,7 @@ impl Renderer {
                     rot,
                     [cos * shaft_c, sin * shaft_c, 26.5],
                     &vp,
+                    &piece_fx,
                     out,
                 );
             }
@@ -966,8 +1489,87 @@ impl Renderer {
                 rot,
                 [cos * (len - 16.0), sin * (len - 16.0), 26.5],
                 &vp,
+                &piece_fx,
                 out,
             );
+        }
+
+        if effects.shadows {
+            self.shadow_map = shadow_owned;
+        }
+    }
+
+    /// Depth-only rasterization into the shadow map: same transform
+    /// and full barycentric test as `rasterize`, but orthographic in
+    /// light space and linear depth interpolation (exact under an
+    /// orthographic projection). No shading, no normals.
+    fn rasterize_depth(
+        depth: &mut [f32],
+        size: usize,
+        mesh: &Mesh,
+        scale: [f32; 3],
+        rot: f32,
+        t: [f32; 3],
+        right: [f32; 3],
+        up: [f32; 3],
+        fwd: [f32; 3],
+        half_extent: f32,
+    ) {
+        let (cos_r, sin_r) = (rot.cos(), rot.sin());
+        let xform = |p: [f32; 3]| -> [f32; 3] {
+            let s = [p[0] * scale[0], p[1] * scale[1], p[2] * scale[2]];
+            [
+                s[0] * cos_r - s[1] * sin_r + t[0],
+                s[0] * sin_r + s[1] * cos_r + t[1],
+                s[2] + t[2],
+            ]
+        };
+        let proj = |p: [f32; 3]| -> (f32, f32, f32) {
+            let ls = light_space(p, right, up, fwd);
+            let s = size as f32;
+            (
+                (ls[0] / half_extent * 0.5 + 0.5) * s,
+                (ls[1] / half_extent * 0.5 + 0.5) * s,
+                ls[2],
+            )
+        };
+        for [i0, i1, i2] in &mesh.tris {
+            let mut sc = [(0.0f32, 0.0f32, 0.0f32); 3];
+            for (k, &idx) in [*i0, *i1, *i2].iter().enumerate() {
+                sc[k] = proj(xform(mesh.verts[idx as usize]));
+            }
+            let area = edge(sc[0].0, sc[0].1, sc[1].0, sc[1].1, sc[2].0, sc[2].1);
+            if area.abs() < 1e-8 {
+                continue;
+            }
+            let min_x = (sc.iter().map(|s| s.0).fold(f32::MAX, f32::min).floor() as i64).max(0);
+            let max_x = (sc.iter().map(|s| s.0).fold(f32::MIN, f32::max).ceil() as i64)
+                .min(size as i64 - 1);
+            let min_y = (sc.iter().map(|s| s.1).fold(f32::MAX, f32::min).floor() as i64).max(0);
+            let max_y = (sc.iter().map(|s| s.1).fold(f32::MIN, f32::max).ceil() as i64)
+                .min(size as i64 - 1);
+            if min_x > max_x || min_y > max_y {
+                continue;
+            }
+            for py in min_y..=max_y {
+                for px in min_x..=max_x {
+                    let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let w0 = edge(sc[1].0, sc[1].1, sc[2].0, sc[2].1, cx, cy) / area;
+                    let w1 = edge(sc[2].0, sc[2].1, sc[0].0, sc[0].1, cx, cy) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    const EPS: f32 = 0.003;
+                    if w0 < -EPS || w0 > 1.0 + EPS || w1 < -EPS || w1 > 1.0 + EPS
+                        || w2 < -EPS || w2 > 1.0 + EPS
+                    {
+                        continue;
+                    }
+                    let d = w0 * sc[0].2 + w1 * sc[1].2 + w2 * sc[2].2;
+                    let zi = (py as usize) * size + px as usize;
+                    if d < depth[zi] {
+                        depth[zi] = d;
+                    }
+                }
+            }
         }
     }
 
@@ -986,6 +1588,7 @@ impl Renderer {
         rot: f32,
         t: [f32; 3],
         vp: &Viewport,
+        fx: &RasterFx<'_>,
         out: &mut [u8],
     ) {
         let (cos_r, sin_r) = (rot.cos(), rot.sin());
@@ -1091,21 +1694,60 @@ impl Renderer {
                         w0 * wn[0][2] + w1 * wn[1][2] + w2 * wn[2][2],
                     ];
                     n = normalize(n);
-                    let view = normalize(sub(vp.pos, p));
+                    let n_geom = n;
+                    // The shading eye is the projection eye in the
+                    // main pass; the reflection pass overrides it
+                    // with the real camera (see generate_reflection).
+                    let shading_eye = fx.shading_view_pos.unwrap_or(vp.pos);
+                    let view = normalize(sub(shading_eye, p));
                     if dot(n, view) < 0.0 {
                         n = [-n[0], -n[1], -n[2]]; // two-sided shading
                     }
                     let diff = dot(n, light).max(0.0);
+                    // LOT 19 shadow factor: multiplies diffuse and
+                    // specular; the ambient term below is what stays
+                    // visible in shadow (≈0.34 of a lit top face).
+                    let shadow = fx
+                        .shadow
+                        .map(|sm| sm.sample(p, n))
+                        .unwrap_or(1.0);
                     let mut col = [
-                        mat.color[0] * (AMBIENT + DIFFUSE * diff),
-                        mat.color[1] * (AMBIENT + DIFFUSE * diff),
-                        mat.color[2] * (AMBIENT + DIFFUSE * diff),
+                        mat.color[0] * (AMBIENT + DIFFUSE * diff * shadow),
+                        mat.color[1] * (AMBIENT + DIFFUSE * diff * shadow),
+                        mat.color[2] * (AMBIENT + DIFFUSE * diff * shadow),
                     ];
-                    let half_v = normalize(add(light, view));
-                    let sp = SPEC_SCALE * dot(n, half_v).max(0.0f32).powf(shininess);
-                    col[0] += f0[0] * sp;
-                    col[1] += f0[1] * sp;
-                    col[2] += f0[2] * sp;
+                    if !fx.flat_lambert {
+                        let half_v = normalize(add(light, view));
+                        let sp = SPEC_SCALE * dot(n, half_v).max(0.0f32).powf(shininess);
+                        col[0] += f0[0] * sp * shadow;
+                        col[1] += f0[1] * sp * shadow;
+                        col[2] += f0[2] * sp * shadow;
+                    }
+                    // LOT 19 planar reflection: horizontal top faces
+                    // only (geometric up normal; the caller decides
+                    // per draw call whether reflections apply at
+                    // all, so pieces never receive this blend).
+                    if let Some((refl_tex, refl_vp)) = fx.reflection {
+                        if n_geom[2] > 0.9 {
+                            if let Some((px, py)) = project(refl_vp, p) {
+                                if let Some((refl_rgb, coverage)) = refl_tex.sample(px, py) {
+                                    let cos_theta = dot(n, view).max(0.0);
+                                    let fres = REFLECTION_F0
+                                        + (1.0 - REFLECTION_F0)
+                                            * (1.0 - cos_theta).powi(5);
+                                    let weight = fres.min(REFLECTION_MAX)
+                                        * (1.0 - REFLECTION_ROUGHNESS_K * mat.roughness)
+                                        * coverage;
+                                    col = blend(col, refl_rgb, weight);
+                                }
+                            }
+                        }
+                    }
+                    // Square overlay tints go over shading and
+                    // reflections so they stay legible (LOT 19).
+                    if let Some((tint, alpha)) = fx.overlay {
+                        col = blend(col, tint, alpha);
+                    }
                     let o = zi * 4;
                     out[o] = (col[0].clamp(0.0, 1.0) * 255.0).round() as u8;
                     out[o + 1] = (col[1].clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -1122,34 +1764,62 @@ fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
 }
 
-/// Tile base color plus overlays, following the 2D UI conventions
+/// Tile base color, following the 2D UI conventions
 /// (`slint_ui::square_bg`): a1 (file0 + rank0 even) is a dark square.
-fn tile_color(sq: Square, params: &SceneParams<'_>) -> [f32; 3] {
+fn tile_base_color(sq: Square) -> [f32; 3] {
     let dark = (sq.file() + sq.rank()) % 2 == 0;
-    let mut c = if dark { DARK_SQ } else { LIGHT_SQ };
+    if dark { DARK_SQ } else { LIGHT_SQ }
+}
+
+/// Tile overlay tint as a single (color, alpha) equivalent of the
+/// successive 2D blends (last move, selection, check, destination
+/// colors, in that order). LOT 19: the rasterizer blends this over
+/// the shaded/reflected tile color instead of baking it into the
+/// albedo, so a destination tint on a shadowed square keeps its
+/// full-strength hue. The accumulation is the exact composite of
+/// the sequential `blend` calls: result = (1-A)*under + A*T.
+fn tile_overlay(sq: Square, params: &SceneParams<'_>) -> Option<([f32; 3], f32)> {
+    let mut tint = [0.0f32; 3];
+    let mut alpha = 0.0f32;
+    let mut layer = |over: [f32; 3], a: f32| {
+        if a <= 0.0 {
+            return;
+        }
+        let new_alpha = 1.0 - (1.0 - alpha) * (1.0 - a);
+        if new_alpha > 0.0 {
+            for c in 0..3 {
+                tint[c] = (tint[c] * alpha * (1.0 - a) + over[c] * a) / new_alpha;
+            }
+        }
+        alpha = new_alpha;
+    };
     if let Some((from, to)) = params.last_move {
         if sq == from || sq == to {
-            c = blend(c, rgb(255, 220, 80), 80.0 / 255.0);
+            layer(rgb(255, 220, 80), 80.0 / 255.0);
         }
     }
     if params.selected == Some(sq) {
-        c = blend(c, [1.0, 1.0, 1.0], 0.22);
+        layer([1.0, 1.0, 1.0], 0.22);
     }
     if params.check_square == Some(sq) {
-        c = blend(c, rgb(230, 40, 40), 0.55);
+        layer(rgb(230, 40, 40), 0.55);
     }
     for &(tsq, code) in params.dest_tints {
         if tsq != sq {
             continue;
         }
-        c = match code {
-            0 => blend(c, rgb(40, 170, 80), 80.0 / 255.0),   // safe
-            1 => blend(c, rgb(250, 200, 20), 165.0 / 255.0), // capturable
-            2 => blend(c, rgb(230, 40, 40), 1.0),             // illegal
-            _ => c,                                           // unknown: ignore
-        };
+        match code {
+            0 => layer(rgb(40, 170, 80), 80.0 / 255.0),   // safe
+            1 => layer(rgb(250, 200, 20), 165.0 / 255.0), // capturable
+            2 => layer(rgb(230, 40, 40), 1.0),             // illegal
+            _ => {}                                        // unknown: ignore
+        }
     }
-    c
+    if alpha > 0.0 {
+        Some((tint, alpha))
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1248,12 +1918,18 @@ mod tests {
     #[test]
     fn a1_is_dark_square() {
         // Convention check required by the lot: file0 + rank0 = dark.
+        // LOT 19 split the old tile_color into tile_base_color plus
+        // tile_overlay (tints now blend over the shading); the base
+        // convention itself is unchanged, and a bare board has no
+        // overlay on a1/b1.
         let board = Board::startpos();
         let p = default_params(&board);
-        let c = tile_color(sq("a1"), &p);
+        let c = tile_base_color(sq("a1"));
         assert_eq!(c, DARK_SQ, "a1 must be the dark square color");
-        let c = tile_color(sq("b1"), &p);
+        let c = tile_base_color(sq("b1"));
         assert_eq!(c, LIGHT_SQ, "b1 must be the light square color");
+        assert_eq!(tile_overlay(sq("a1"), &p), None);
+        assert_eq!(tile_overlay(sq("b1"), &p), None);
     }
 
     #[test]
@@ -1604,6 +2280,227 @@ mod tests {
         }
     }
 
+    // ---- LOT 19 helpers: render with explicit effects and sample
+    // world points on the square-top plane from the image.
+
+    fn params_for<'a>(
+        board: &'a Board,
+        camera: Camera,
+        size_px: u32,
+    ) -> SceneParams<'a> {
+        SceneParams {
+            board,
+            size_px,
+            camera,
+            selected: None,
+            last_move: None,
+            dest_tints: &[],
+            check_square: None,
+            arrows: &[],
+        }
+    }
+
+    fn render_with_effects(
+        board: &Board,
+        camera: Camera,
+        size_px: u32,
+        effects: RenderEffects,
+    ) -> Vec<u8> {
+        let params = params_for(board, camera, size_px);
+        let mut renderer = Renderer::new(size_px);
+        let mut out = vec![0u8; (size_px as usize) * (size_px as usize) * 4];
+        renderer.render_inner(&params, &mut out, effects);
+        out
+    }
+
+    /// Mean (red, luminance) over the pixels projecting from world
+    /// `points` (all on z = BOARD_TOP in these tests); returns the
+    /// means and the number of opaque samples used.
+    fn mean_at_points(
+        img: &[u8],
+        camera: Camera,
+        size_px: u32,
+        points: &[[f32; 3]],
+    ) -> (f64, f64, usize) {
+        let vp = viewport(camera, size_px);
+        let s = size_px as usize;
+        let (mut red, mut lum, mut n) = (0.0f64, 0.0f64, 0usize);
+        for &p in points {
+            let Some((px, py)) = project(&vp, p) else {
+                continue;
+            };
+            let (xi, yi) = (px.floor() as i64, py.floor() as i64);
+            if xi < 0 || yi < 0 || xi >= size_px as i64 || yi >= size_px as i64 {
+                continue;
+            }
+            let o = ((yi as usize) * s + xi as usize) * 4;
+            if img[o + 3] == 0 {
+                continue;
+            }
+            red += img[o] as f64;
+            lum += (img[o] as f64 + img[o + 1] as f64 + img[o + 2] as f64) / 3.0;
+            n += 1;
+        }
+        if n == 0 {
+            (0.0, 0.0, 0)
+        } else {
+            (red / n as f64, lum / n as f64, n)
+        }
+    }
+
+    #[test]
+    fn pawn_casts_shadow_on_tiles_behind_it_along_light_dir() {
+        // LOT 19 shadow presence: a lone white pawn on e4 (kings in
+        // the far corners). The world light comes from the
+        // south-west, so the pawn's shadow falls north-east of it —
+        // samples on the tiles immediately behind the pawn along
+        // the light direction (east of the pawn silhouette, so the
+        // pawn itself does not occlude them from the default
+        // camera) must be clearly darker with the pawn than without
+        // it, while a far control square stays ~unchanged (same
+        // reflections/shading in both renders, only the caster
+        // differs). Pawn e4 center is (25, -25) mm.
+        let with_pawn =
+            Board::from_fen("7k/8/8/8/4P3/8/8/K7 w - - 0 1").expect("pawn FEN");
+        let without =
+            Board::from_fen("7k/8/8/8/8/8/8/K7 w - - 0 1").expect("empty FEN");
+        let cam = Camera::default();
+        let size = 256u32;
+        let img_with = render_with_effects(&with_pawn, cam, size, RenderEffects::ALL);
+        let img_without = render_with_effects(&without, cam, size, RenderEffects::ALL);
+        let mut shadow_pts: Vec<[f32; 3]> = Vec::new();
+        for &dx in &[18.0f32, 24.0, 30.0, 36.0] {
+            for &dy in &[12.0f32, 18.0, 24.0, 30.0, 36.0] {
+                shadow_pts.push([25.0 + dx, -25.0 + dy, BOARD_TOP]);
+            }
+        }
+        let mut control_pts: Vec<[f32; 3]> = Vec::new();
+        for &dx in &[-12.0f32, 0.0, 12.0] {
+            for &dy in &[-12.0f32, 0.0, 12.0] {
+                // c2 center (-75, -125), far from every caster's shadow.
+                control_pts.push([-75.0 + dx, -125.0 + dy, BOARD_TOP]);
+            }
+        }
+        let (_, lum_with, n_with) = mean_at_points(&img_with, cam, size, &shadow_pts);
+        let (_, lum_without, n_without) =
+            mean_at_points(&img_without, cam, size, &shadow_pts);
+        assert!(n_with >= 15 && n_without >= 15, "too few shadow samples");
+        let ratio = lum_with / lum_without;
+        println!("shadow ROI luminance with={lum_with:.1} without={lum_without:.1} ratio={ratio:.3} n={n_with}");
+        // Fully shadowed top faces keep ~0.34 of lit brightness;
+        // the ROI mixes fully/partially shadowed points, so 0.80 is
+        // a conservative presence threshold.
+        assert!(ratio < 0.80, "pawn shadow too weak: ratio {ratio:.3}");
+        let (_, ctrl_with, nc_with) = mean_at_points(&img_with, cam, size, &control_pts);
+        let (_, ctrl_without, nc_without) =
+            mean_at_points(&img_without, cam, size, &control_pts);
+        assert!(nc_with >= 7 && nc_without >= 7, "too few control samples");
+        let ctrl_ratio = ctrl_with / ctrl_without;
+        println!("control ROI luminance with={ctrl_with:.1} without={ctrl_without:.1} ratio={ctrl_ratio:.3}");
+        assert!(
+            (0.85..=1.15).contains(&ctrl_ratio),
+            "control square changed unexpectedly: ratio {ctrl_ratio:.3}"
+        );
+        // The empty scene must have no shadow at all in the ROI:
+        // it is the lit baseline the ratio above is measured
+        // against (a lit light-square top is ~190 luminance).
+        assert!(lum_without > 120.0, "baseline ROI unexpectedly dark: {lum_without:.1}");
+    }
+
+    #[test]
+    fn planar_reflection_brightens_tile_in_front_of_white_pawn() {
+        // LOT 19 reflection presence at low elevation (20 deg): the
+        // dark e3 tile between the camera and a white pawn on e4
+        // catches the pawn's planar reflection in its north half.
+        // Shadows are identical in both renders (same board, same
+        // shadow map); only the reflection pass differs, so any
+        // brightening of the dark tile is the reflected pawn.
+        let board = Board::from_fen("7k/8/8/8/4P3/8/8/K7 w - - 0 1").expect("pawn FEN");
+        let cam = Camera {
+            azimuth_deg: 0.0,
+            elevation_deg: 20.0,
+            zoom: 1.0,
+        };
+        let size = 256u32;
+        let on = render_with_effects(
+            &board,
+            cam,
+            size,
+            RenderEffects {
+                shadows: true,
+                reflections: true,
+            },
+        );
+        let off = render_with_effects(
+            &board,
+            cam,
+            size,
+            RenderEffects {
+                shadows: true,
+                reflections: false,
+            },
+        );
+        let mut pts: Vec<[f32; 3]> = Vec::new();
+        for &dx in &[-12.0f32, -6.0, 0.0, 6.0, 12.0] {
+            for &dy in &[6.0f32, 12.0, 18.0] {
+                // e3 center (25, -75); north half faces the pawn.
+                pts.push([25.0 + dx, -75.0 + dy, BOARD_TOP]);
+            }
+        }
+        let (red_on, lum_on, n_on) = mean_at_points(&on, cam, size, &pts);
+        let (red_off, lum_off, n_off) = mean_at_points(&off, cam, size, &pts);
+        assert!(n_on >= 12 && n_off >= 12, "too few reflection samples");
+        println!(
+            "reflection ROI red on={red_on:.1} off={red_off:.1} lum on={lum_on:.1} off={lum_off:.1} n={n_on}"
+        );
+        // Fresnel at el20 over a dark tile blends ~10% of the bright
+        // pawn color in: a few red units on the mean. The piece
+        // color component must measurably increase.
+        assert!(
+            red_on > red_off + 2.0,
+            "no reflection brightening on e3: red {red_off:.1} -> {red_on:.1}"
+        );
+        assert!(lum_on > lum_off + 1.0, "reflection luminance not up");
+    }
+
+    #[test]
+    fn shadow_map_cache_regenerates_only_on_fen_change() {
+        // LOT 19 cache contract: same FEN at a different camera
+        // reuses the shadow map (no regeneration); a different FEN
+        // regenerates. The reflection pass, by contrast, runs on
+        // every frame (it depends on the camera).
+        let pawn_e4 =
+            Board::from_fen("7k/8/8/8/4P3/8/8/K7 w - - 0 1").expect("pawn e4 FEN");
+        let pawn_e5 =
+            Board::from_fen("7k/8/8/4P3/8/8/8/K7 w - - 0 1").expect("pawn e5 FEN");
+        let size = 128u32;
+        let mut renderer = Renderer::new(size);
+        let mut out = vec![0u8; (size as usize) * (size as usize) * 4];
+        let cam_default = Camera::default();
+        let cam_moved = Camera {
+            azimuth_deg: 90.0,
+            elevation_deg: 30.0,
+            zoom: 1.0,
+        };
+        renderer.render_into(&params_for(&pawn_e4, cam_default, size), &mut out);
+        assert_eq!(renderer.shadow_map_generations(), 1);
+        assert_eq!(renderer.reflection_passes(), 1);
+        renderer.render_into(&params_for(&pawn_e4, cam_moved, size), &mut out);
+        assert_eq!(
+            renderer.shadow_map_generations(),
+            1,
+            "camera move regenerated the shadow map"
+        );
+        assert_eq!(renderer.reflection_passes(), 2);
+        renderer.render_into(&params_for(&pawn_e5, cam_moved, size), &mut out);
+        assert_eq!(
+            renderer.shadow_map_generations(),
+            2,
+            "FEN change did not regenerate the shadow map"
+        );
+        assert_eq!(renderer.reflection_passes(), 3);
+    }
+
     #[test]
     #[ignore]
     fn bench_render_512_release() {
@@ -1623,18 +2520,90 @@ mod tests {
         let _ = render(&params); // warm-up (mesh cache build)
         let mut renderer = Renderer::new(512);
         let mut out = vec![0u8; 512 * 512 * 4];
+        // Cold: mesh cache empty, shadow map miss (LOT 19).
         let t0 = Instant::now();
         renderer.render_into(&params, &mut out);
-        let dt = t0.elapsed();
         println!(
-            "render 512px (release, warm cache): {:.1} ms",
-            dt.as_secs_f64() * 1000.0
+            "render 512px (release, cold: meshes+shadow miss+reflection): {:.1} ms (shadow_generations={})",
+            t0.elapsed().as_secs_f64() * 1000.0,
+            renderer.shadow_map_generations()
         );
+        // Warm: same FEN/camera — shadow cache hit, reflection pass
+        // still regenerated (it depends on the camera).
         let t1 = Instant::now();
-        let _ = render(&params);
+        renderer.render_into(&params, &mut out);
         println!(
-            "render 512px (release, cold cache): {:.1} ms",
-            t1.elapsed().as_secs_f64() * 1000.0
+            "render 512px (release, warm: shadow hit+reflection): {:.1} ms (shadow_generations={}, reflection_passes={})",
+            t1.elapsed().as_secs_f64() * 1000.0,
+            renderer.shadow_map_generations(),
+            renderer.reflection_passes()
+        );
+        // Orbit step: new camera, same FEN — shadow hit, new
+        // reflection pose (the steady-state drag cost).
+        let moved = SceneParams {
+            camera: Camera {
+                azimuth_deg: 37.0,
+                elevation_deg: 29.0,
+                zoom: 1.0,
+            },
+            ..params
+        };
+        let t2 = Instant::now();
+        renderer.render_into(&moved, &mut out);
+        println!(
+            "render 512px (release, orbit step: shadow hit+new reflection): {:.1} ms (shadow_generations={})",
+            t2.elapsed().as_secs_f64() * 1000.0,
+            renderer.shadow_map_generations()
+        );
+        // Effect isolation at the warm pose (internal flags, test
+        // only): reflections-off isolates the reflection pass cost.
+        let t2b = Instant::now();
+        renderer.render_inner(
+            &params,
+            &mut out,
+            RenderEffects {
+                shadows: true,
+                reflections: false,
+            },
+        );
+        println!(
+            "render 512px (release, warm pose, shadows only): {:.1} ms",
+            t2b.elapsed().as_secs_f64() * 1000.0
+        );
+        let t2c = Instant::now();
+        renderer.render_inner(
+            &params,
+            &mut out,
+            RenderEffects {
+                shadows: false,
+                reflections: false,
+            },
+        );
+        println!(
+            "render 512px (release, warm pose, no effects): {:.1} ms",
+            t2c.elapsed().as_secs_f64() * 1000.0
+        );
+        // FEN change: shadow miss again.
+        let board2 = Board::from_fen(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        )
+        .expect("e4 FEN");
+        let moved_fen = SceneParams {
+            board: &board2,
+            ..moved
+        };
+        let t3 = Instant::now();
+        renderer.render_into(&moved_fen, &mut out);
+        println!(
+            "render 512px (release, fen change: shadow miss): {:.1} ms (shadow_generations={})",
+            t3.elapsed().as_secs_f64() * 1000.0,
+            renderer.shadow_map_generations()
+        );
+        let t4 = Instant::now();
+        let _ = render(&moved_fen);
+        println!(
+            "render 512px (release, cold one-shot): {:.1} ms",
+            t4.elapsed().as_secs_f64() * 1000.0
         );
     }
 }

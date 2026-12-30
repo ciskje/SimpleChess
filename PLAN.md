@@ -1227,6 +1227,43 @@ no file/rank coordinate labels and no hanging-piece dots (declared v1
 limitation); the promotion picker, turn labels and history browsing
 work unchanged.
 
+**Dynamic shadows and planar reflections in 3D** (owner request
+2026-12-30): the 3D view gains a fixed world-space directional light
+(unit vector toward the light (-0.35, -0.45, 0.82) — the light sits
+south-west above the board, so piece shadows fall toward the
+north-east and stay visible behind the pieces from the default
+camera; shadows are anchored to the world light, never to the
+camera, so orbiting does not rotate them). Shadows use one
+orthographic shadow map (1024x1024 depth, fitted to the board field
+plus piece heights) generated from the light's point of view with
+the board and pieces as casters; the map is cached in the software
+`Renderer` keyed by the displayed position's FEN and regenerated
+only when the position changes — orbiting/zooming at a fixed
+position reuses it. Per fragment the receiver depth is compared
+against a 3x3 PCF neighborhood with a slope-scaled depth bias; the
+resulting factor multiplies the diffuse and specular terms while
+the ambient term remains, so a fully shadowed fragment keeps about
+a third of its lit brightness (readable, never black). Shadows
+apply to tile tops, the base and the pieces themselves
+(self-shadowing). Square overlay tints (last move, selection,
+check, destination colors) are blended over the shaded (and
+reflected) color, so they stay legible on shadowed squares.
+Reflections are planar, on the horizontal top faces of the tiles
+and of the base slab only (never drawn over pieces): each frame
+renders the pieces alone from a camera mirrored across the z = 24
+square-top plane into a half-resolution buffer, and top-face
+fragments sample it projectively (clamped at the borders) blended
+with a Schlick Fresnel weight (F0 = 0.04, capped at 0.35,
+attenuated by the material roughness). Declared costs: the shadow
+pass is paid once per position change (cache hit while orbiting),
+while the reflection pass and the main pass are paid per rendered
+frame — measured at 512 px in release for this lot: ~15 ms warm
+frame (shadow hit, reflection regenerated), ~31 ms cold frame
+including the ~15 ms shadow-map generation, of which the
+reflection pass is ~3-4 ms (see the lot's `Verified:` line in
+TODO.md); there are no new settings or toggles in this lot, and
+the 2D view is untouched.
+
 ### 6.4 Command bar and settings
 
 Buttons: *New game* (color menu: White/Black/Random),
