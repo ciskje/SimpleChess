@@ -12,6 +12,51 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: persisted 3D view settings — View menu gains a 3D
+      renderer submenu (Auto/GPU/CPU, setting `Board3DRenderer`,
+      default `auto`) plus Shadows/Reflections checkable toggles
+      (settings `Board3DShadows`/`Board3DReflections`, default on);
+      renderer honours the backend preference and both effect
+      flags on the software and wgpu paths (no shadow-map
+      generation or reflection pass when off) — owner request
+      2026-12-30 ("aggiungi un setup per gestire se usare la CPU
+      o la GPU e i vari toggle per ombre e riflessi") — done in
+      0.15.0: Verified: cargo test --release 364 passed
+      (361 + 3 new: public SceneParams flags match `render_inner`
+      byte-for-byte per flag and skip the passes/counters on the
+      software path, GPU twin of the counter contract with an
+      adapter present, renderer index/pref mapping; settings
+      defaults/round-trip/unknown-value tests extended), 0 failed,
+      1 ignored, 0 warnings (forced rebuild); --selfcheck PASS;
+      check_release ALL CHECKS OK (version=0.15.0.364);
+      git diff --check clean. GUI check 2026-12-30
+      (C:/Temp/opencode/lot21-shots, debug port 8766, APPDATA
+      isolated, never ESC; board-rect pixel diffs over
+      120400 px): (a) View menu shows Shadows/Reflections with
+      checkmarks and the 3D renderer submenu Auto✓/GPU/CPU;
+      re-clicking the selected Auto item twice and the GPU item
+      once keeps the checkmark correct (screenshots 07/08/15b) —
+      the handler must not refresh() synchronously, or the
+      countdown tick burns before Muda sees its toggle and the
+      checkmark is lost (fixed to the theme-handler pattern);
+      (b) shadows off at the default pose: 5550 px differ vs
+      shadows on, shadow patches gone, restore is pixel-identical
+      (diff 0); (c) real orbit drag to el~18, reflections off:
+      4539 px differ, sheen gone with shadows still present,
+      restore diff 0; (d) CPU from the menu renders the software
+      frame (98.41% of pixels within ±8 per channel vs the GPU
+      frame, mean abs diff 0.391; log: Vulkan AMD Radeon RX
+      9060 XT on Auto, "3D renderer -> software (Software)"),
+      Auto again restores the GPU frame pixel-identical (diff 0
+      vs the pre-CPU GPU shot); (e) non-defaults persisted
+      (Board3DRenderer "gpu", Board3DShadows/Reflections false,
+      keys always written): after relaunch on the same isolated
+      profile the menu shows Shadows/Reflections unchecked and
+      GPU checked (screenshot 17); (f) click-to-move in 3D
+      (e2 selected with targets e2e3/e2e4, click e4 played e2e4,
+      engine reply b8c6) and 3D off/on/off returns the 2D board
+      pixel-identical (diff 0); real settings md5
+      fa6f5490…33575 untouched/restored, engines untouched
 - [x] `build`: run.bat must pick the MSVC toolchain — owner report
       2026-12-30: run.bat falls back to GNU while shell builds use the
       rustup-default MSVC (double full rebuilds across two target

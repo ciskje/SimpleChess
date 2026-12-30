@@ -36,18 +36,18 @@ slint::include_modules!();
 
 mod refresh;
 use refresh::{
-    apply_labels, cached_engines, engine_name_at, mode_from_index, refresh,
-    refresh_opp_budget_values,
+    apply_labels, board3d_backend_pref, cached_engines, engine_name_at,
+    mode_from_index, refresh, refresh_opp_budget_values,
 };
 mod wiring;
 // Imported by name so `run()` keeps its original call sites unchanged.
 use wiring::{poll, wire_dialog_callbacks, wire_main_window_callbacks};
 #[cfg(test)]
 use refresh::{
-    arrows_signature_of, charts_signature_of, engine_index,
-    history_text_signature_of, labels_signature_of, match_texts_signature_of,
-    material_signature_of, menu_models_sig, mode_index, opening_signature_of,
-    speed_signature_of,
+    arrows_signature_of, board3d_renderer_index,
+    charts_signature_of, engine_index, history_text_signature_of,
+    labels_signature_of, match_texts_signature_of, material_signature_of,
+    menu_models_sig, mode_index, opening_signature_of, speed_signature_of,
 };
 
 #[derive(Debug, Clone)]
@@ -808,6 +808,28 @@ impl UiState {
             }
             _ => {}
         }
+    }
+
+    /// LOT 21: persist the View → 3D renderer choice, publish it
+    /// to the live 3D Renderer (if one exists for the current
+    /// frame size) and invalidate the 3D frame signature so the
+    /// next refresh re-renders immediately.
+    fn set_board3d_renderer(&mut self, idx: i32) {
+        self.settings.board3d_renderer = match idx {
+            1 => "gpu".into(),
+            2 => "software".into(),
+            _ => "auto".into(),
+        };
+        self.save_settings();
+        let pref = board3d_backend_pref(&self.settings.board3d_renderer);
+        if let Some((_, renderer)) = self.renderer3d.borrow_mut().as_mut() {
+            renderer.set_backend_pref(pref);
+        }
+        self.board3d_sig.replace(String::new());
+        log::add(&format!(
+            "3D renderer -> {} ({pref:?})",
+            self.settings.board3d_renderer
+        ));
     }
 
     fn set_language(&mut self, setting: &str) {

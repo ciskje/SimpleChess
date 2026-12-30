@@ -116,8 +116,10 @@ struct MainUniforms {
     refl_view_proj: [f32; 16],
     camera_pos: [f32; 4],
     light_dir: [f32; 4],
-    /// x: shadows on, y: reflections on (both always on in the
-    /// public path; kept explicit for parity with `RenderEffects`).
+    /// x: shadows on, y: reflections on (LOT 21: from
+    /// `SceneParams::{shadows, reflections}`, parity with
+    /// `RenderEffects`; the shader samples neither texture when
+    /// its flag is off, and the passes below are skipped too).
     params: [f32; 4],
     /// x: bias base (mm), y: bias slope (mm), z: 1/ortho_z_range,
     /// w: shadow texel size in uv (1/SHADOW_MAP_SIZE).
@@ -1279,7 +1281,11 @@ fn render_frame(
     // Keep the stride in sync, exactly like the software path.
     r.width = size as usize;
     let fen = params.board.to_fen();
-    let need_shadow = r.gpu_key.as_ref() != Some(&fen);
+    // LOT 21: shadows off skips the shadow pass entirely — no
+    // regeneration and `gpu_key` stays at the last generated FEN,
+    // so turning shadows back on regenerates when needed. The
+    // shader also guards sampling on the same flag.
+    let need_shadow = params.shadows && r.gpu_key.as_ref() != Some(&fen);
 
     let assembled = assemble(r, params);
     let vp = viewport(params.camera, size);
@@ -1364,7 +1370,9 @@ fn render_frame(
     );
 
     // --- Reflection pass: pieces only, mirrored camera, Lambert.
-    {
+    // LOT 21: skipped entirely when reflections are off (no pass,
+    // no counter advance; the shader blend is guarded likewise).
+    if params.reflections {
         let u = SimpleUniforms {
             view_proj: mat_mul(
                 &perspective_matrix(&refl_vp),
@@ -1438,7 +1446,12 @@ fn render_frame(
             ),
             camera_pos: [vp.pos[0], vp.pos[1], vp.pos[2], 0.0],
             light_dir: [light[0], light[1], light[2], 0.0],
-            params: [1.0, 1.0, 0.0, 0.0],
+            params: [
+                f32::from(params.shadows),
+                f32::from(params.reflections),
+                0.0,
+                0.0,
+            ],
             shadow_params: [
                 SHADOW_BIAS_BASE,
                 SHADOW_BIAS_SLOPE,

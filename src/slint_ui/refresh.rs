@@ -216,7 +216,7 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
         let cam_el = (camera.elevation_deg * 2.0).round() / 2.0;
         let cam_zoom = (camera.zoom * 100.0).round() / 100.0;
         let sig = format!(
-            "{}|{cam_az}|{cam_el}|{cam_zoom}|{}|{}|{}|{}|{}|{}",
+            "{}|{cam_az}|{cam_el}|{cam_zoom}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             disp_board.to_fen(),
             selected.map(|s| s.to_uci()).unwrap_or_default(),
             last
@@ -234,6 +234,10 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
                 .collect::<Vec<_>>()
                 .join(","),
             size_px,
+            // LOT 21: backend + effect flags force a re-render.
+            state.settings.board3d_renderer,
+            state.settings.board3d_shadows,
+            state.settings.board3d_reflections,
         );
         let mut cached = state.board3d_sig.borrow_mut();
         if *cached != sig {
@@ -246,6 +250,12 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
                 *rc = Some((size_px, render3d::Renderer::new(size_px)));
             }
             let (_, renderer) = rc.as_mut().expect("renderer set above");
+            // LOT 21: publish the persisted backend preference on
+            // every frame (a size change creates a fresh Renderer
+            // with the Auto default, so this also covers that path).
+            renderer.set_backend_pref(board3d_backend_pref(
+                &state.settings.board3d_renderer,
+            ));
             let params = render3d::SceneParams {
                 board: disp_board,
                 size_px,
@@ -255,6 +265,8 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
                 dest_tints: &tints,
                 check_square,
                 arrows: &arrows,
+                shadows: state.settings.board3d_shadows,
+                reflections: state.settings.board3d_reflections,
             };
             let mut buf = vec![0u8; (size_px as usize) * (size_px as usize) * 4];
             renderer.render_into(&params, &mut buf);
@@ -348,6 +360,11 @@ fn refresh_mode_and_indices(ui: &AppWindow, state: &UiState) {
     ui.set_show_hints(state.settings.show_hints);
     ui.set_move_colors(state.settings.move_colors);
     ui.set_board_3d(state.settings.board3d);
+    ui.set_board_3d_shadows(state.settings.board3d_shadows);
+    ui.set_board_3d_reflections(state.settings.board3d_reflections);
+    ui.set_board_3d_renderer_index(board3d_renderer_index(
+        &state.settings.board3d_renderer,
+    ));
     let menu_sig = menu_models_sig(state);
     let menu_models_stale = {
         let cached = state.menu_models_sig.borrow();
@@ -1145,6 +1162,27 @@ fn language_index(setting: &str) -> i32 {
     }
 }
 
+/// LOT 21: persisted `Board3DRenderer` value -> submenu index
+/// (0 Auto / 1 GPU / 2 CPU-software); unknown values are Auto.
+pub(super) fn board3d_renderer_index(setting: &str) -> i32 {
+    match setting {
+        "gpu" => 1,
+        "software" => 2,
+        _ => 0,
+    }
+}
+
+/// LOT 21: persisted `Board3DRenderer` value -> renderer backend
+/// preference. `SIMPLECHESS_3D_SOFTWARE=1` still wins inside
+/// `Renderer::gpu_wanted`, whatever this returns.
+pub(super) fn board3d_backend_pref(setting: &str) -> render3d::BackendPref {
+    match setting {
+        "gpu" => render3d::BackendPref::Gpu,
+        "software" => render3d::BackendPref::Software,
+        _ => render3d::BackendPref::Auto,
+    }
+}
+
 fn theme_index(setting: &str) -> i32 {
     match setting {
         "light" => 1,
@@ -1171,6 +1209,7 @@ pub(super) fn menu_models_sig(state: &UiState) -> String {
         engine_index(analysis_id, multicore).to_string(),
         language_index(&state.settings.language).to_string(),
         theme_index(&state.settings.theme).to_string(),
+        board3d_renderer_index(&state.settings.board3d_renderer).to_string(),
         state.lang.clone(),
     ]
     .join("|")
@@ -1213,6 +1252,15 @@ fn set_menu_models(ui: &AppWindow, state: &UiState) {
         slint::SharedString::from(state.tr("app.theme_system", &[])),
         slint::SharedString::from(state.tr("app.theme_light", &[])),
         slint::SharedString::from(state.tr("app.theme_dark", &[])),
+    ])));
+    // LOT 21: fresh Rc identity like every other radio group, so
+    // the Muda checkmark quirk rebuild applies to this submenu too.
+    // Auto reuses the existing `app.auto` key; GPU/CPU are acronyms
+    // kept identical in every language (`renderer.gpu`/`renderer.cpu`).
+    ui.set_board_3d_renderer_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+        slint::SharedString::from(state.tr("app.auto", &[])),
+        slint::SharedString::from(state.tr("renderer.gpu", &[])),
+        slint::SharedString::from(state.tr("renderer.cpu", &[])),
     ])));
     *state.menu_models_sig.borrow_mut() = menu_models_sig(state);
     state.menu_models_refresh_ticks.set(0);
@@ -1266,6 +1314,11 @@ pub(super) fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_view_hints_label(state.tr("view.visual_hints", &[]).into());
     ui.set_view_move_colors_label(state.tr("view.move_colors", &[]).into());
     ui.set_view_board_3d_label(state.tr("view.board_3d", &[]).into());
+    ui.set_view_board_3d_shadows_label(state.tr("view.board_3d_shadows", &[]).into());
+    ui.set_view_board_3d_reflections_label(
+        state.tr("view.board_3d_reflections", &[]).into(),
+    );
+    ui.set_view_board_3d_renderer_label(state.tr("view.board_3d_renderer", &[]).into());
     ui.set_help_about_label(state.tr("help.about", &[]).into());
     ui.set_help_log_label(state.tr("help.show_log", &[]).into());
     ui.set_promotion_cancel_label(state.tr("dialog.close", &[]).into());
@@ -1297,6 +1350,9 @@ pub(super) fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_tip_opening_end(state.tr("tip.opening_end", &[]).into());
     ui.set_tip_random_opening(state.tr("tip.random_opening", &[]).into());
     ui.set_tip_board_3d(state.tr("tip.board_3d", &[]).into());
+    ui.set_tip_board_3d_shadows(state.tr("tip.board_3d_shadows", &[]).into());
+    ui.set_tip_board_3d_reflections(state.tr("tip.board_3d_reflections", &[]).into());
+    ui.set_tip_board_3d_renderer(state.tr("tip.board_3d_renderer", &[]).into());
 }
 
 pub(super) fn refresh_opp_budget_values(ui: &AppWindow, state: &UiState) {

@@ -163,8 +163,11 @@ Game:       Hint (H)
                                                                White/Black selectors; radio)
             Analysis engine ▸ ✓Auto / ✓<each registered engine> (every mode; radio)
 View:       ✓ Automatic analysis | ✓ Coach | ✓ Visual hints |
-            ✓ Destination colors | ✓ 3D board                   (checkable, persisted)
-            — | Language ▸ ✓System default, English, Français, Italiano,
+            ✓ Destination colors | ✓ 3D board | ✓ Shadows | ✓ Reflections
+                                                               (checkable, persisted)
+            — | 3D renderer ▸ ✓Auto / GPU / CPU                 (radio, persisted;
+                            `SIMPLECHESS_3D_SOFTWARE=1` overrides it)
+            Language ▸ ✓System default, English, Français, Italiano,
                             Deutsch, Español                   (see §Languages)
             Theme ▸ ✓System / Light / Dark                     (radio, persisted;
                             command-bar button cycles the same setting)
@@ -391,6 +394,8 @@ appears in the file):
   (`"system"|"light"|"dark"`, default `"dark"` → Slint
   `ColorScheme`), `Mode` (`"engine"|"match"|"tournament"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
   `ShowHints` (true), `MoveColors` (true), `Board3D` (false),
+  `Board3DRenderer` (`"auto"`|`"gpu"`|`"software"`, default
+  `"auto"`), `Board3DShadows` (true), `Board3DReflections` (true),
   `Flipped` (false),
   `Multicore` (false: engine
   selectors list single-core engines; true: multi-core engines),
@@ -679,15 +684,15 @@ decisions live in `QUESTIONS.md`.
   item also leaves it unchecked. Mandated pattern for native checkable
   menu groups: all radio-style groups (mode radios, engine lists,
   Analysis engine list including Auto via the dedicated menu-only
-  `analysis-choices` model, Language, Theme) are one-way repeater items
-  rebuilt with fresh model Rc identities when the selection may have
+  `analysis-choices` model, Language, Theme, 3D renderer) are one-way
+  repeater items rebuilt with fresh model Rc identities when the selection may have
   changed; menu-selection callbacks start a non-bypassable two-refresh-
   tick countdown (always wait both ticks, even if the selection signature
   changed) so Muda first observes the activation toggle and then applies
   the fresh model's checked state, while non-menu signature changes
-  rebuild immediately when the countdown is zero. Only the five direct
+  rebuild immediately when the countdown is zero. Only the seven direct
   View toggles (Automatic analysis, Coach, Visual hints, Destination
-  colors, 3D board) use a two-way `checked <=> root.<flag>` binding with the root
+  colors, 3D board, Shadows, Reflections) use a two-way `checked <=> root.<flag>` binding with the root
   bool flag declared `in-out` (Slint rejects two-way links to `in`
   properties). Never use title-prefix checkmark hacks or
   `checkable: false` for these items. Re-test native menu checkmarks

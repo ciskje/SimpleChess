@@ -71,6 +71,28 @@
         st.settings.theme = "dark".into();
         st.lang = "it".into();
         assert_ne!(menu_models_sig(&st), base, "resolved lang");
+        st.lang = "en".into();
+        st.settings.board3d_renderer = "gpu".into();
+        assert_ne!(menu_models_sig(&st), base, "3D renderer index");
+        st.settings.board3d_renderer = "software".into();
+        assert_ne!(menu_models_sig(&st), base, "3D renderer software index");
+        st.settings.board3d_renderer = "auto".into();
+        assert_eq!(menu_models_sig(&st), base, "3D renderer restored");
+    }
+
+    #[test]
+    fn board3d_renderer_index_and_pref_mapping() {
+        assert_eq!(board3d_renderer_index("auto"), 0);
+        assert_eq!(board3d_renderer_index("gpu"), 1);
+        assert_eq!(board3d_renderer_index("software"), 2);
+        assert_eq!(board3d_renderer_index("bogus"), 0, "unknown is Auto");
+        assert_eq!(board3d_backend_pref("auto"), render3d::BackendPref::Auto);
+        assert_eq!(board3d_backend_pref("gpu"), render3d::BackendPref::Gpu);
+        assert_eq!(
+            board3d_backend_pref("software"),
+            render3d::BackendPref::Software
+        );
+        assert_eq!(board3d_backend_pref("bogus"), render3d::BackendPref::Auto);
     }
 
     #[test]

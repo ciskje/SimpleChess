@@ -327,9 +327,11 @@ impl ReflectionTex<'_> {
 }
 
 /// Internal effect switches for `Renderer::render_inner`. The public
-/// UI path (`render_into`) always enables both; the off-switches
-/// exist so tests can isolate one effect against an otherwise
-/// identical render (reflection presence, geometry regressions).
+/// UI path (`render_into`, LOT 21) derives them from
+/// `SceneParams::{shadows, reflections}`; `render_inner` stays the
+/// entry point tests use to isolate one effect against an otherwise
+/// identical render (reflection presence, geometry regressions) and
+/// to prove the public off-switches match it byte for byte.
 #[derive(Clone, Copy)]
 struct RenderEffects {
     shadows: bool,
@@ -337,6 +339,9 @@ struct RenderEffects {
 }
 
 impl RenderEffects {
+    // Tests only since LOT 21 (the public path derives the effects
+    // from SceneParams); kept as the named all-on baseline.
+    #[allow(dead_code)]
     const ALL: RenderEffects = RenderEffects {
         shadows: true,
         reflections: true,
@@ -1182,6 +1187,14 @@ pub struct SceneParams<'a> {
     pub check_square: Option<Square>,
     /// Analysis arrows (from, to, kind); at most the first 2 are drawn.
     pub arrows: &'a [Arrow],
+    /// LOT 21: dynamic shadows on (default true at every existing
+    /// call site). Off means no shadow sampling and no shadow-map
+    /// generation on either backend.
+    pub shadows: bool,
+    /// LOT 21: planar reflections on (default true at every
+    /// existing call site). Off means no reflection pass and a
+    /// zero reflection blend on either backend.
+    pub reflections: bool,
 }
 
 /// One-shot convenience render: allocates the image and returns RGBA
@@ -1202,15 +1215,18 @@ pub fn render(params: &SceneParams<'_>) -> Vec<u8> {
 // Renderer (reusable z-buffer + mesh cache)
 // ---------------------------------------------------------------------------
 
-/// LOT 20B backend preference for a [`Renderer`]. `Auto` uses wgpu
-/// outside tests and the software rasterizer in tests (pixel tests
-/// must be deterministic on any CI machine, GPU or not) and whenever
-/// `SIMPLECHESS_3D_SOFTWARE=1`; `Software` forces the CPU path;
-/// `Gpu` forces the wgpu attempt (still honoring the env override),
-/// used by the GPU smoke/bench tests.
+/// LOT 20B backend preference for a [`Renderer`], settable by the
+/// caller since LOT 21 (`Renderer::set_backend_pref`, driven by the
+/// persisted `Board3DRenderer` setting). `Auto` uses wgpu outside
+/// tests and the software rasterizer in tests (pixel tests must be
+/// deterministic on any CI machine, GPU or not); `Software` forces
+/// the CPU path and never attempts wgpu; `Gpu` forces the wgpu
+/// attempt. `Auto` and `Gpu` share the latch: after the first GPU
+/// init/frame failure the Renderer permanently falls back to
+/// software (see `Renderer::gpu_failed`). `SIMPLECHESS_3D_SOFTWARE=1`
+/// wins over every preference (checked per frame in `gpu_wanted`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Gpu is constructed only by the GPU smoke/bench tests
-enum BackendPref {
+pub enum BackendPref {
     Auto,
     Software,
     Gpu,
@@ -1317,6 +1333,21 @@ impl Renderer {
     #[allow(dead_code)]
     pub fn using_gpu(&self) -> bool {
         self.gpu.is_some()
+    }
+
+    /// LOT 21: publish the caller's backend preference (the View →
+    /// 3D renderer submenu, persisted as `Board3DRenderer`). Takes
+    /// effect on the next frame; a Renderer whose GPU attempt has
+    /// already failed stays latched to software (see `gpu_failed`)
+    /// until it is recreated — the documented LOT 20B latch.
+    pub fn set_backend_pref(&mut self, pref: BackendPref) {
+        self.gpu_pref = pref;
+    }
+
+    /// LOT 21: the current backend preference.
+    #[allow(dead_code)] // read by tests; production only sets it
+    pub fn backend_pref(&self) -> BackendPref {
+        self.gpu_pref
     }
 
     /// LOT 20B diagnostic: why the wgpu backend is off (adapter
@@ -1467,9 +1498,12 @@ impl Renderer {
 
     /// Render into `out` (must hold `size_px^2 * 4` RGBA bytes). Reuses
     /// the z-buffer and cached meshes across calls of the same size.
-    /// Shadows and planar reflections are always on in this public
-    /// path (LOT 19: no UI toggle in this lot); `render_inner` is the
-    /// internal entry point tests use to switch effects off.
+    /// Since LOT 21 the effect switches come from `params` (the
+    /// persisted View → Shadows / Reflections toggles): shadows off
+    /// skips shadow sampling and shadow-map generation, reflections
+    /// off skips the reflection pass and its blend, on both the
+    /// software and wgpu paths. `render_inner` remains the internal
+    /// entry point tests use to isolate effects.
     pub fn render_into(&mut self, params: &SceneParams<'_>, out: &mut [u8]) {
         // LOT 20B: wgpu first (unless tests/software-forced, see
         // `gpu_wanted`); any GPU failure falls through to the
@@ -1478,7 +1512,14 @@ impl Renderer {
         if self.gpu_wanted() && gpu::try_render(self, params, out) {
             return;
         }
-        self.render_inner(params, out, RenderEffects::ALL);
+        self.render_inner(
+            params,
+            out,
+            RenderEffects {
+                shadows: params.shadows,
+                reflections: params.reflections,
+            },
+        );
     }
 
     /// LOT 20B backend decision (evaluated per frame; the env var is
@@ -2059,6 +2100,8 @@ mod tests {
             dest_tints: &[],
             check_square: None,
             arrows: &[],
+            shadows: true,
+            reflections: true,
         }
     }
 
@@ -2304,6 +2347,8 @@ mod tests {
                 dest_tints: &[],
                 check_square: None,
                 arrows: &[],
+                shadows: true,
+                reflections: true,
             });
             let s = size as usize;
             for y in 0..s {
@@ -2331,6 +2376,8 @@ mod tests {
                 dest_tints: &[],
                 check_square: None,
                 arrows: &[],
+                shadows: true,
+                reflections: true,
             });
             let vp = viewport(cam, size);
             let (mut ok, mut total) = (0u32, 0u32);
@@ -2511,6 +2558,8 @@ mod tests {
             dest_tints: &[],
             check_square: None,
             arrows: &[],
+            shadows: true,
+            reflections: true,
         }
     }
 
@@ -2713,6 +2762,140 @@ mod tests {
             "FEN change did not regenerate the shadow map"
         );
         assert_eq!(renderer.reflection_passes(), 3);
+    }
+
+    // LOT 21: the public SceneParams effect flags must reproduce
+    // the internal RenderEffects paths byte for byte (software
+    // backend), and a frame with shadows off must not generate a
+    // shadow map (counter frozen) even at a new position, while a
+    // frame with reflections off must not run a reflection pass.
+    #[test]
+    fn public_effect_flags_match_render_inner_and_skip_passes() {
+        let pawn_e4 =
+            Board::from_fen("7k/8/8/8/4P3/8/8/K7 w - - 0 1").expect("pawn e4 FEN");
+        let pawn_e5 =
+            Board::from_fen("7k/8/8/4P3/8/8/8/K7 w - - 0 1").expect("pawn e5 FEN");
+        let cam = Camera::default();
+        let size = 128u32;
+        let render_public = |board: &Board, shadows: bool, reflections: bool| -> Vec<u8> {
+            let params = SceneParams {
+                shadows,
+                reflections,
+                ..params_for(board, cam, size)
+            };
+            let mut renderer = Renderer::new(size);
+            renderer.set_backend_pref(BackendPref::Software);
+            assert_eq!(renderer.backend_pref(), BackendPref::Software);
+            let mut out = vec![0u8; (size as usize) * (size as usize) * 4];
+            renderer.render_into(&params, &mut out);
+            out
+        };
+        for (shadows, reflections) in [(false, true), (true, false), (false, false), (true, true)]
+        {
+            let public = render_public(&pawn_e4, shadows, reflections);
+            let inner = render_with_effects(
+                &pawn_e4,
+                cam,
+                size,
+                RenderEffects {
+                    shadows,
+                    reflections,
+                },
+            );
+            assert_eq!(
+                public, inner,
+                "public flags shadows={shadows} reflections={reflections} != render_inner"
+            );
+        }
+        // Counter semantics on one reused Renderer (software path).
+        let mut renderer = Renderer::new(size);
+        renderer.set_backend_pref(BackendPref::Software);
+        let mut out = vec![0u8; (size as usize) * (size as usize) * 4];
+        renderer.render_into(&params_for(&pawn_e4, cam, size), &mut out);
+        assert_eq!(renderer.shadow_map_generations(), 1);
+        assert_eq!(renderer.reflection_passes(), 1);
+        // Shadows off at a NEW position: no generation; the
+        // reflection pass (still on) runs.
+        renderer.render_into(
+            &SceneParams {
+                shadows: false,
+                ..params_for(&pawn_e5, cam, size)
+            },
+            &mut out,
+        );
+        assert_eq!(
+            renderer.shadow_map_generations(),
+            1,
+            "shadows-off frame generated a shadow map"
+        );
+        assert_eq!(renderer.reflection_passes(), 2);
+        // Reflections off, shadows on, at that new position: the
+        // pending shadow generation happens now, no reflection pass.
+        renderer.render_into(
+            &SceneParams {
+                reflections: false,
+                ..params_for(&pawn_e5, cam, size)
+            },
+            &mut out,
+        );
+        assert_eq!(renderer.shadow_map_generations(), 2);
+        assert_eq!(
+            renderer.reflection_passes(),
+            2,
+            "reflections-off frame ran a reflection pass"
+        );
+    }
+
+    // LOT 21 (GPU twin of the counter contract above): with an
+    // adapter present, shadows off must not regenerate the GPU
+    // shadow map and reflections off must not run a reflection
+    // pass. Skips cleanly without an adapter, like the smoke test.
+    #[test]
+    fn gpu_effect_flags_skip_passes_when_adapter_present() {
+        let pawn_e4 =
+            Board::from_fen("7k/8/8/8/4P3/8/8/K7 w - - 0 1").expect("pawn e4 FEN");
+        let pawn_e5 =
+            Board::from_fen("7k/8/8/4P3/8/8/8/K7 w - - 0 1").expect("pawn e5 FEN");
+        let size = 256u32;
+        let mut renderer = Renderer::new(size);
+        renderer.set_backend_pref(BackendPref::Gpu);
+        let mut out = vec![0u8; (size as usize) * (size as usize) * 4];
+        renderer.render_into(&params_for(&pawn_e4, Camera::default(), size), &mut out);
+        if !renderer.using_gpu() {
+            println!(
+                "gpu effect-flags test skipped (software fallback): {}",
+                renderer.gpu_diagnostic()
+            );
+            return;
+        }
+        assert_eq!(renderer.shadow_map_generations(), 1);
+        assert_eq!(renderer.reflection_passes(), 1);
+        renderer.render_into(
+            &SceneParams {
+                shadows: false,
+                ..params_for(&pawn_e5, Camera::default(), size)
+            },
+            &mut out,
+        );
+        assert_eq!(
+            renderer.shadow_map_generations(),
+            1,
+            "GPU shadows-off frame regenerated the shadow map"
+        );
+        assert_eq!(renderer.reflection_passes(), 2);
+        renderer.render_into(
+            &SceneParams {
+                reflections: false,
+                ..params_for(&pawn_e5, Camera::default(), size)
+            },
+            &mut out,
+        );
+        assert_eq!(renderer.shadow_map_generations(), 2);
+        assert_eq!(
+            renderer.reflection_passes(),
+            2,
+            "GPU reflections-off frame ran a reflection pass"
+        );
     }
 
     // LOT 20A: arrow geometry is anchored at the square centers (the
@@ -2987,6 +3170,8 @@ mod tests {
             dest_tints: &[],
             check_square: None,
             arrows: &[],
+            shadows: true,
+            reflections: true,
         };
         let _ = render(&params); // warm-up (mesh cache build)
         let mut renderer = Renderer::new(512);

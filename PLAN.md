@@ -1288,6 +1288,28 @@ macOS/Metal parity is not claimed by this lot (developed and
 verified on Windows; the wgpu API used is the portable surface, no
 backend-specific paths).
 
+**Persisted 3D display settings** (owner request 2026-12-30,
+LOT 21): the View menu gains, next to the *3D board* toggle, two
+checkable toggles — *Shadows* (setting `Board3DShadows`, default
+on) and *Reflections* (setting `Board3DReflections`, default on)
+— and a *3D renderer* radio submenu (*Auto* / *GPU* / *CPU*,
+setting `Board3DRenderer` = `"auto"`|`"gpu"`|`"software"`,
+default `"auto"`; unknown stored values fall back to `"auto"`,
+and the key is always written on save). The toggles and the
+submenu apply immediately (the 3D frame re-renders with the new
+signature) and persist across restarts. Backend semantics:
+*Auto* uses the GPU when an adapter is available and latches to
+the software rasterizer after the first GPU failure; *GPU*
+attempts wgpu and falls back to software only when GPU init or
+a frame fails (the same per-Renderer latch); *CPU* (software)
+never uses the GPU. `SIMPLECHESS_3D_SOFTWARE=1` wins over every
+setting. Shadows off means no shadow sampling on either backend
+and no shadow-map generation (software and GPU counters stay
+put, even across a position change); reflections off means no
+reflection pass on either backend and a zero reflection blend
+on the board tops. The settings are inert while the 2D board is
+shown.
+
 ### 6.4 Command bar and settings
 
 Buttons: *New game* (color menu: White/Black/Random),

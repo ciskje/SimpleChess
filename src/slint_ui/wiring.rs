@@ -315,6 +315,39 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
             refresh(&ui, &st.borrow());
         }
     });
+    // LOT 21 — 3D shadows/reflections toggles: same pattern as
+    // toggle-board-3d (flip + save), plus the frame-signature
+    // invalidation so the frame re-renders at once with the
+    // setting taken from `settings` in refresh_board.
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_toggle_board_3d_shadows(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.board3d_shadows = !s.settings.board3d_shadows;
+            s.save_settings();
+            log::add(&format!("3D shadows -> {}", s.settings.board3d_shadows));
+            s.board3d_sig.replace(String::new());
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_toggle_board_3d_reflections(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.board3d_reflections = !s.settings.board3d_reflections;
+            s.save_settings();
+            log::add(&format!(
+                "3D reflections -> {}",
+                s.settings.board3d_reflections
+            ));
+            s.board3d_sig.replace(String::new());
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
     let ui_weak = ui.as_weak();
     let st = state.clone();
     ui.on_new_game(move || {
@@ -429,6 +462,22 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
             _ => "system".into(),
         };
         s.save_settings();
+        s.menu_models_refresh_ticks.set(2);
+    });
+    // LOT 21 — 3D renderer radio submenu: same one-way repeater +
+    // two-tick countdown pattern as Language/Theme (the Muda
+    // checkmark quirk), plus the immediate backend publish and
+    // frame-signature invalidation inside `set_board3d_renderer`.
+    // Like the theme handler, this must NOT call refresh()
+    // synchronously: burning a countdown tick inside the menu
+    // activation (before Muda observes its checked toggle) makes
+    // the rebuild land too early and the re-clicked item loses
+    // its checkmark (GUI-verified LOT 21). The 10 ms poll drives
+    // both ticks and the frame re-render.
+    let st = state.clone();
+    ui.on_board_3d_renderer_changed(move |idx| {
+        let mut s = st.borrow_mut();
+        s.set_board3d_renderer(idx);
         s.menu_models_refresh_ticks.set(2);
     });
     let st = state.clone();

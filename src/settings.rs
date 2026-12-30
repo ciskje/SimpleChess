@@ -18,6 +18,14 @@ pub struct Settings {
     pub move_colors: bool,
     /// Optional software-rendered 3D board view (View → 3D board).
     pub board3d: bool,
+    /// 3D backend preference (View → 3D renderer submenu):
+    /// `"auto"` | `"gpu"` | `"software"`, same whitelist pattern
+    /// as `theme`/`mode` (unknown values fall back to `"auto"`).
+    pub board3d_renderer: String,
+    /// 3D dynamic shadows (View → Shadows).
+    pub board3d_shadows: bool,
+    /// 3D planar reflections (View → Reflections).
+    pub board3d_reflections: bool,
     pub flipped: bool,
     /// Engine-selector filter: true shows multi-core engines in the
     /// engine dropdowns/lists, false shows single-core engines.
@@ -49,6 +57,9 @@ impl Default for Settings {
             show_hints: true,
             move_colors: true,
             board3d: false,
+            board3d_renderer: "auto".into(),
+            board3d_shadows: true,
+            board3d_reflections: true,
             flipped: false,
             multicore: false,
             player_color: "white".into(),
@@ -85,7 +96,7 @@ impl Settings {
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Board3D\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
+            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Board3D\": {},\n  \"Board3DRenderer\": \"{}\",\n  \"Board3DShadows\": {},\n  \"Board3DReflections\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
             self.language,
             self.theme,
             self.mode,
@@ -94,6 +105,9 @@ impl Settings {
             self.show_hints,
             self.move_colors,
             self.board3d,
+            self.board3d_renderer,
+            self.board3d_shadows,
+            self.board3d_reflections,
             self.flipped,
             self.multicore,
             self.player_color,
@@ -143,6 +157,17 @@ impl Settings {
         }
         if let Some(v) = get_bool(text, "Board3D") {
             s.board3d = v;
+        }
+        if let Some(v) = get_str(text, "Board3DRenderer") {
+            if ["auto", "gpu", "software"].contains(&v.as_str()) {
+                s.board3d_renderer = v;
+            }
+        }
+        if let Some(v) = get_bool(text, "Board3DShadows") {
+            s.board3d_shadows = v;
+        }
+        if let Some(v) = get_bool(text, "Board3DReflections") {
+            s.board3d_reflections = v;
         }
         if let Some(v) = get_bool(text, "Flipped") {
             s.flipped = v;
@@ -358,10 +383,23 @@ mod tests {
         s.opp_time_ms = 4000;
         s.move_colors = false;
         s.board3d = true;
+        s.board3d_renderer = "gpu".into();
+        s.board3d_shadows = false;
+        s.board3d_reflections = false;
         let back = Settings::from_json(&s.to_json());
         assert!(back.flipped);
         assert!(!back.move_colors, "MoveColors false round-trips");
         assert!(back.board3d, "Board3D true round-trips");
+        assert_eq!(back.board3d_renderer, "gpu", "Board3DRenderer round-trips");
+        assert!(!back.board3d_shadows, "Board3DShadows false round-trips");
+        assert!(
+            !back.board3d_reflections,
+            "Board3DReflections false round-trips"
+        );
+        assert!(
+            s.to_json().contains("\"Board3DRenderer\""),
+            "renderer key is always written on save"
+        );
         assert_eq!(back.language, "it");
         assert_eq!(back.theme, "dark");
         assert_eq!(back.opponent_engine, "random");
@@ -377,6 +415,9 @@ mod tests {
         assert_eq!(fallback.theme, "dark");
         assert!(fallback.move_colors, "destination colors on by default");
         assert!(!fallback.board3d, "3D board off by default");
+        assert_eq!(fallback.board3d_renderer, "auto", "3D renderer auto by default");
+        assert!(fallback.board3d_shadows, "3D shadows on by default");
+        assert!(fallback.board3d_reflections, "3D reflections on by default");
         assert!(!fallback.multicore);
         assert_eq!(fallback.opponent_engine, "qwen4sc");
         let mut mismatched = Settings::default();
@@ -415,6 +456,17 @@ mod tests {
         assert!(!back.board3d, "missing Board3D keeps the false default");
         let on3d = Settings::from_json("{\"Board3D\": true}");
         assert!(on3d.board3d, "explicit Board3D true is honored");
+        assert_eq!(back.board3d_renderer, "auto", "missing Board3DRenderer keeps auto");
+        assert!(back.board3d_shadows, "missing Board3DShadows keeps true");
+        assert!(back.board3d_reflections, "missing Board3DReflections keeps true");
+        let bogus_renderer = Settings::from_json("{\"Board3DRenderer\": \"bogus\"}");
+        assert_eq!(bogus_renderer.board3d_renderer, "auto", "unknown renderer falls back to auto");
+        let software = Settings::from_json("{\"Board3DRenderer\": \"software\"}");
+        assert_eq!(software.board3d_renderer, "software", "software renderer persists");
+        let effects_off =
+            Settings::from_json("{\"Board3DShadows\": false, \"Board3DReflections\": false}");
+        assert!(!effects_off.board3d_shadows, "explicit shadows false is honored");
+        assert!(!effects_off.board3d_reflections, "explicit reflections false is honored");
         let bogus_theme = Settings::from_json("{\"Theme\": \"bogus\"}");
         assert_eq!(bogus_theme.theme, "dark");
         let clamped = Settings::from_json("{\"Mode\": \"bogus\"}");
