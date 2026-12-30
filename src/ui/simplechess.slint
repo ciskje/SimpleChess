@@ -259,6 +259,11 @@ export component AppWindow inherits Window {
     property <length> label-chip-width: 88px;
     in property <[SquareData]> squares;
     in property <string> status;
+    // LOT 23: Turn chip+value row (always shown in the pinned
+    // header); `status` above is only the conditional message row
+    // (empty in ordinary play).
+    in property <string> turn-label;
+    in property <string> turn-value;
     in property <string> score-label;
     in property <string> score-value;
     in property <string> depth-label;
@@ -393,7 +398,6 @@ export component AppWindow inherits Window {
     in property <string> view-board-3d-shadows-label;
     in property <string> view-board-3d-reflections-label;
     in property <string> view-board-3d-renderer-label;
-    in property <string> tip-board-3d;
     in property <string> tip-board-3d-shadows;
     in property <string> tip-board-3d-reflections;
     in property <string> tip-board-3d-renderer;
@@ -1264,9 +1268,9 @@ export component AppWindow inherits Window {
                                 reject
                             }
                         }
-                        Tooltip {
-                            text: @markdown("\{root.tip-board-3d}");
-                        }
+                    // LOT 23: no Tooltip on the board surface (2D or
+                    // 3D) — the mouse dwells on the board permanently
+                    // (owner report 2026-12-30).
                     }
                 }
                 }
@@ -1364,6 +1368,10 @@ export component AppWindow inherits Window {
                 // depths) fit their slots; values wrap instead of
                 // truncating. Header chips are 28px tall (LabelChip
                 // chip-height) against the standard 32px elsewhere.
+                // LOT 23: the Turn row joins this group above the
+                // conditional message row (see below); the Turn value
+                // gets the full 332-88-6=238px slot, so colour names
+                // plus the check suffix never truncate.
                 VerticalLayout {
                     spacing: 3px;
                     Text {
@@ -1372,7 +1380,31 @@ export component AppWindow inherits Window {
                         font-weight: 700;
                         color: Palette.foreground;
                     }
-                    Rectangle {
+                    // LOT 23: Turn is an always-present chip+value
+                    // row like Score/Depth below (28px header chip);
+                    // the old always-on status box is now the
+                    // conditional message row under it, shown only
+                    // for forfeit / game over / history browsing /
+                    // engine errors (root.status empty otherwise).
+                    HorizontalLayout {
+                        spacing: 6px;
+                        LabelChip {
+                            width: root.label-chip-width;
+                            chip-height: 28px;
+                            text: root.turn-label;
+                        }
+                        Text {
+                            text: root.turn-value;
+                            color: Palette.foreground;
+                            font-size: 14px;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.status != "": Rectangle {
                         background: Palette.alternate-background;
                         border-width: 1px;
                         border-color: Palette.border;
@@ -1440,6 +1472,32 @@ export component AppWindow inherits Window {
                     checked: root.multicore;
                     clicked => {
                         root.multicore-changed(!root.multicore);
+                    }
+                }
+                // LOT 23: VsEngine opponent selector in the panel
+                // (owner report 2026-12-30), mirroring the Game menu
+                // Opponent engine submenu through the same callback.
+                // Mode 0 only; modes 1/4 keep White/Black below. The
+                // chip shows the short existing `app.engine` label:
+                // the full `app.opponent_engine` menu title clips at
+                // the fixed 88px chip width (measured GUI 2026-12-30:
+                // EN renders "Opponent engi", IT/FR worse), while the
+                // menu title itself stays whole.
+                if root.mode == 0: HorizontalLayout {
+                    spacing: 8px;
+                    LabelChip {
+                        width: root.label-chip-width;
+                        text: root.engine-label;
+                    }
+                    ComboBox {
+                        height: 32px;
+                        horizontal-stretch: 1;
+                        min-width: 70px;
+                        model: root.engines;
+                        current-index <=> root.opponent-index;
+                        selected => {
+                            root.opponent-changed(self.current-index);
+                        }
                     }
                 }
                 if (root.mode == 1 || root.mode == 4) && root.board-flipped: HorizontalLayout {
@@ -1640,17 +1698,54 @@ export component AppWindow inherits Window {
                                 label: root.engine-label;
                                 value: root.thinking-engine;
                             }
-                            InfoRow {
-                                horizontal-stretch: 1;
-                                chip-width: root.label-chip-width;
-                                label: root.depth-label;
-                                value: root.thinking-depth;
-                            }
-                            InfoRow {
-                                horizontal-stretch: 1;
-                                chip-width: root.label-chip-width;
-                                label: root.nodes-label;
-                                value: root.thinking-nodes;
+                            // LOT 23: Depth+Nodes share one row as
+                            // two chip+value groups (audit in PLAN
+                            // §6.3): both values are bounded and short
+                            // (depth "12/16"-style; nodes "999"/"12.3k"/
+                            // "2.5M"), and both 88px chips fit —
+                            // including es Profundidad — at the 318px
+                            // scroll width (344-12 padding-14 gutter:
+                            // 88+6+value+8+88+6+value leaves ~122px for
+                            // the two values). Engine, Elapsed, Best
+                            // and PV keep their own rows.
+                            HorizontalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+                                    LabelChip {
+                                        width: root.label-chip-width;
+                                        text: root.depth-label;
+                                    }
+                                    Text {
+                                        text: root.thinking-depth;
+                                        color: Palette.foreground;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        horizontal-alignment: right;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+                                    LabelChip {
+                                        width: root.label-chip-width;
+                                        text: root.nodes-label;
+                                    }
+                                    Text {
+                                        text: root.thinking-nodes;
+                                        color: Palette.foreground;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        horizontal-alignment: right;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
                             }
                             InfoRow {
                                 horizontal-stretch: 1;

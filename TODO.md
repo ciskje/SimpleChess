@@ -12,6 +12,79 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: LOT 23 board tooltips removed, Turn as InfoRow, opponent
+      selector in VsEngine — owner reports 2026-12-30: (a) "togli il
+      tooltip sulla scacchiera che è fastidioso dato che il mouse è
+      sempre lì sopra": no Tooltip on the 2D squares or the 3D board
+      TouchArea (every other control keeps its tooltip); (b) "perché
+      Turn: White non segue label e valore come tutti gli altri dati":
+      Turn becomes an always-present chip+value InfoRow in the pinned
+      header (chip `app.turn`, value = side-to-move colour + localized
+      `app.check` suffix when in check), the old status box becomes a
+      conditional full-width message row shown only for forfeit /
+      checkmate / stalemate / draw / history-browsing / engine-error
+      states, and short Thinking values are audited for pairing on one
+      row (measure at the 318px scroll width, EN/DE/ES) with at least
+      one safe pair implemented; (c) "se sono against engine, non ho
+      modo di selezionare sull'interfaccia l'engine": the pinned header
+      gains an Opponent combo row in VsEngine (mode 0) wired to the
+      same `opponent-changed` callback as the Game menu (Analysis
+      engine stays menu-only). Intent in PLAN.md §6.3 before code.
+      Evidence/repro: GUI screenshots at 900/1240 EN+DE (Turn aligned
+      with Score/Depth, no truncation; Thinking pair; Opponent combo
+      visible in mode 0 and absent in mode 1), hover >2s on 2D and 3D
+      board with no popup while the Hint button tooltip still shows,
+      special-state message row (mate FEN + history browsing),
+      opponent change via the panel combo confirmed in log/state,
+      3D toggle/drag/Hint regressions — done in 0.15.0: Verified:
+      cargo test --release 365 passed, 0 failed, 1 ignored, 0
+      warnings (forced rebuild via `cargo clean -p simplechess`);
+      no existing test needed adapting (`status_text()` unchanged
+      for the snapshot; the conditional message logic lives in
+      `refresh_status_and_labels`); --selfcheck PASS; check_release
+      ALL CHECKS OK (version=0.15.0.373); git diff --check clean.
+      GUI check 2026-12-30 (C:/Temp/opencode/lot23-shots, debug port
+      8766, APPDATA isolated, never ESC): (a) the only board Tooltip
+      in the tree was the 3D TouchArea one (`tip-board-3d`; the 2D
+      squares never had one and no square hover sets status text —
+      removed together with its l10n key `tip.board_3d`, used only
+      there; the pre-existing unused `tip.board_3d_shadows`/
+      `reflections`/`renderer` properties are untouched and noted).
+      Hover >2s on the board centre in 2D and in 3D: board-rect
+      pixel diff vs the no-hover shot = 0 in both, no popup, while
+      the Hint button tooltip ("Suggest the best move", EN) still
+      appears on hover. (b) Turn now an always-present
+      chip (`app.turn`, 28px header chip) + value row aligned with
+      Score/Depth at 900 and 1240 in EN/DE/ES, no truncation; the
+      message row sits directly below Turn and appears only for
+      special states — mate FEN via console shows "White — Check!"
+      as the Turn value plus "Checkmate — Black wins" in the
+      message row; history browsing (◀ after 1.e4 Nc6) shows
+      "Moves: 1/2" in the message row and Turn = Black, the
+      displayed position's side to move (same board the turn
+      highlight follows). Audit of Thinking pairs at the 318px
+      scroll width: Depth+Nodes implemented (both values bounded —
+      depth "5/64", nodes "967.7k" observed live in Analysis; es
+      *Profundidad* fits the 88px chip; EN+DE+ES screenshots at 900
+      with zero truncation); Engine+anything rejected (long engine
+      names), Best/PV rejected (variable SAN+score / long PV line),
+      Nodes+Elapsed and Elapsed+Best rejected as second pairs
+      (elapsed unbounded, best variable-length and borderline in
+      the ~122px two-value budget). (c) VsEngine pinned header
+      shows the opponent combo (Engine chip + ComboBox over
+      `root.engines`, same `opponent-changed` callback as the menu):
+      real dropdown click changed the opponent Qwen4 →
+      Qwen4 Basalt (`OpponentEngine=qwen4basaltsc` in settings,
+      side label updated); in Engine vs engine the combo is absent
+      and White/Black rows are present as before. Measured
+      deviation: the panel chip carries the short existing
+      `app.engine` label because the full `app.opponent_engine`
+      title clips at the fixed 88px chip (EN rendered "Opponent
+      engi"); the menu title stays whole. Regressions: 3D on/off
+      via the View menu (settings Board3D true→false), orbital
+      drag (board-rect diff 73874 px), Hint green arrow in 3D,
+      e2e4 click-to-move with engine reply. Real settings md5
+      5ab7a9ed… unchanged, engines untouched (no src/engines diff)
 - [x] `build`: run.bat must reuse the lot builds' target cache — owner request 2026-12-30: default CARGO_TARGET_DIR aligned so run.bat launches the same compiled version instead of rebuilding in a separate dir — done 2026-12-30: Verified: run.bat default now `%TEMP%\opencode\simplechess-target` (existing `if not defined` kept, env still wins; MSVC/GNU selection untouched, run.bat CRLF preserved). With CARGO_TARGET_DIR unset in the environment and CI=1: run1 `run.bat --selfcheck` 23s (cargo Finished 21.46s), only `Compiling simplechess` and no dependency rebuilds, `Running C:\temp\opencode\simplechess-target\release\simplechess.exe --selfcheck`, exit 0, SelfCheck passed; run2 consecutive 1s (Finished 0.60s), zero Compiling lines, exit 0, SelfCheck passed. GUI smoke via run.bat (isolated APPDATA, feedback port 8765: ping→pong, state startpos/mode engine, quit→bye, run.bat exit 0, no residual process, real settings md5 f8bdf99a… unchanged); check_release ALL CHECKS OK (version=0.15.0.369); git diff --check clean; engines untouched
 - [x] `ui`: compact pinned right-column header + glossy-glass 3D pieces
       (LOT 22) — owner request 2026-12-30 ("ottimizzare verticalmente

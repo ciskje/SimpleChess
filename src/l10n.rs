@@ -349,13 +349,6 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
         "tip.history_forward" => ["Next move", "Coup suivant", "Mossa successiva", "Nächster Zug", "Jugada siguiente"],
         "tip.opening_end" => ["Jump to the end of the opening", "Aller à la fin de l'ouverture", "Vai alla fine dell'apertura", "Zum Ende der Eröffnung springen", "Ir al final de la apertura"],
         "tip.random_opening" => ["Play a random opening line", "Jouer une ouverture aléatoire", "Gioca un'apertura casuale", "Zufällige Eröffnung spielen", "Jugar una apertura aleatoria"],
-        "tip.board_3d" => [
-            "Show the board in 3D: drag to orbit the camera, mouse wheel to zoom, click a square to select or move",
-            "Afficher l'échiquier en 3D : faites glisser pour orbiter autour de la caméra, molette pour zoomer, cliquez sur une case pour sélectionner ou déplacer",
-            "Mostra la scacchiera in 3D: trascina per orbitare attorno alla fotocamera, rotella del mouse per lo zoom, clicca una casa per selezionare o muovere",
-            "Das Brett in 3D anzeigen: Ziehen dreht die Kamera, Mausrad zoomt, Klick auf ein Feld wählt aus oder zieht",
-            "Mostrar el tablero en 3D: arrastra para orbitar la cámara, rueda del ratón para acercar, haz clic en una casilla para seleccionar o mover",
-        ],
         "tip.board_3d_shadows" => [
             "Show dynamic shadows cast by the pieces on the 3D board",
             "Afficher les ombres dynamiques projetées par les pièces sur l'échiquier 3D",
@@ -886,7 +879,6 @@ pub const KEYS: &[&str] = &[
     "tip.history_forward",
     "tip.opening_end",
     "tip.random_opening",
-    "tip.board_3d",
     "tip.board_3d_shadows",
     "tip.board_3d_reflections",
     "tip.board_3d_renderer",

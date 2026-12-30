@@ -1149,8 +1149,10 @@ row use one standard control height so no control looks taller than
 its row neighbours. Score/Depth, Material (plain
 right-aligned value + captures as small body text) and Engine thinking
 (engine, depth, nodes, elapsed, best, PV) are structured label/value
-rows exposed by Rust; status stays a composed localized sentence in a
-soft header panel (never split at runtime), while opening, standings
+rows exposed by Rust; Turn follows the same chip+value grid (LOT 23
+below) and only special states (forfeit, mate, stalemate, draw,
+history browsing, engine errors) keep a composed localized sentence
+in a soft full-width message panel, while opening, standings
 (Tournament only), coach and match progress/colors stay wrapped
 paragraphs under their section titles.
 
@@ -1212,6 +1214,49 @@ stays reserved only inside the scrollable body, the 344 px column
 minimum and every scroll-section layout are untouched: the saved
 pinned height goes entirely to the scroll viewport.
 
+**Turn InfoRow, conditional message row, no board tooltip and the
+VsEngine opponent selector (owner request 2026-12-30, LOT 23)**:
+(1) *Turn* is an always-present header chip+value row like Score and
+Depth (88 px chip at the compact 28 px header height, `app.turn`
+label; value = the displayed board's side-to-move colour name plus
+the localized `app.check` suffix when that side is in check), so the
+turn datum lines up with every other label/value datum instead of
+living only inside the composed status sentence. The displayed board
+(history browsing included) drives the value, exactly like the
+yellow turn highlight around the side labels. The old always-on
+status box becomes a conditional full-width message row directly
+BELOW the Turn row (above Score+Depth), shown only when the text is
+not the plain turn datum: forfeit, checkmate, stalemate, draw,
+history browsing ("History: n/N") and engine-error texts; in ordinary
+play it is absent (`root.status` empty) and the header is title /
+Turn / Score+Depth. The composed `status_text()` sentence is kept
+unchanged for the snapshot/state surface. (2) The board surfaces
+carry NO tooltip — neither the 2D squares nor the 3D TouchArea —
+because the mouse dwells on the board permanently (owner report);
+every other control (toolbar buttons, toggles, history buttons)
+keeps its localized tooltip, and squares have no hover status text
+either (hover changes nothing on the board). (3) In Engine thinking,
+Depth and Nodes share one row as two chip+value groups (their values
+are bounded and short: depth "12/16"-style, nodes in the compact
+"999"/"12.3k"/"2.5M" format), fitting the 318 px scroll width
+(344-12-14 gutter) with both 88 px chips — including es
+*Profundidad* — and no truncation in EN/DE/ES; Engine (long engine
+names), Elapsed, Best (variable SAN+score) and PV (long line) stay
+on their own rows. (4) In VsEngine (mode 0) the pinned engine
+selection group gains an *Opponent* row (88 px chip + 32 px ComboBox
+over `root.engines`, wired to the same `opponent-changed` callback
+as the Game menu Opponent engine submenu, which it mirrors) right
+after Multi-core and before Budget; modes 1/4 keep the White/Black
+rows, modes 2/3 have no engine row, and flipping the board does not
+duplicate the single opponent combo. The chip carries the short
+existing `app.engine` label rather than the full `app.opponent_engine`
+menu title: at the fixed 88 px chip width the full title clips
+(measured on the GUI 2026-12-30 — EN shows "Opponent engi", FR/IT
+worse), while the Game-menu title keeps the whole wording. The
+Analysis engine remains
+selectable from the Game menu only (no panel combo, standing
+decision).
+
 **Glossy-glass 3D pieces (owner request 2026-12-30, LOT 22)**:
 both the software rasterizer and the wgpu backend shade the pieces
 as glossy glass — sharp, brilliant speculars with a bright Fresnel
@@ -1242,11 +1287,14 @@ the GPU path, so the WGSL and software formulas and constants stay
 identical by construction.
 
 **Pinned header**: the controls above the scroll body keep their
-order; *Multi-core*, the *White*/*Black* combos and *Budget* form one
-"engine selection" group delimited by a single `TurquoiseDivider`
-before and one after it, with no new textual title.
+order; *Multi-core*, the engine combos (*Opponent* in VsEngine, LOT
+23; *White*/*Black* in Engine vs engine and Tournament) and *Budget*
+form one "engine selection" group delimited by a single
+`TurquoiseDivider` before and one after it, with no new textual title.
 
-- **Status** (pinned header): turn, check, game over.
+- **Status** (pinned header): Turn chip+value always; the conditional
+  message row below it only for forfeit, game over, history browsing
+  and engine errors (LOT 23).
 - **Standings** (Tournament only): points per engine and finished
   games' results (§6.4).
 - **Match** (Engine vs engine, Tournament): `Game x/N` progress,

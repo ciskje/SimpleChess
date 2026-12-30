@@ -157,7 +157,9 @@ Game:       Hint (H)
             ○ Against engine / ○ Engine vs engine / ○ Analysis /
             ○ Two players / ○ Tournament                       (round radios in the mode
                                                                row and Game menu; persisted)
-            Opponent engine ▸ ✓<each registered engine>        (VsEngine only; radio, persisted)
+            Opponent engine ▸ ✓<each registered engine>        (VsEngine only; radio, persisted;
+                                                               mirrored by the pinned-header
+                                                               Opponent combo, LOT 23)
             White engine ▸ / Black engine ▸ ✓<each engine>     (Engine vs engine and
                                                                Tournament; mirrors the panel
                                                                White/Black selectors; radio)
@@ -193,9 +195,13 @@ Normative details:
   right = static gray hint, localized (`tip.hints`, e.g. "Click:
   select/move | Cmd+Z: undo | F1: About").
 - **Tooltips**: every interactive control (toolbar buttons, difficulty,
-  toggles, FEN buttons, hint button, board squares on hover via status)
-  carries a localized tooltip (`tip.*` keys). Exceptions, MandelF-style:
-  top-level menu names, the Language submenu and its children.
+  toggles, FEN buttons, hint button, history buttons) carries a
+  localized tooltip (`tip.*` keys). The board is the standing
+  exception (owner decision 2026-12-30): neither the 2D squares nor
+  the 3D board surface carries a tooltip — the mouse dwells on the
+  board permanently — and hovering a square sets no status text
+  either. Exceptions, MandelF-style: top-level menu names, the
+  Language submenu and its children.
 - **Export dialog**: egui has no native file dialog without a new crate;
   PGN/FEN export is a dialog window with read-only monospace text +
   Copy + Close buttons (recorded deviation, §below). No new dependency

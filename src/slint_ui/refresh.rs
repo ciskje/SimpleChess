@@ -279,6 +279,35 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
 }
 
 fn refresh_status_and_labels(ui: &AppWindow, state: &UiState) {
+    // LOT 23: Turn is its own chip+value row, driven by the
+    // displayed board (history browsing included — the same board
+    // the yellow turn highlight follows); the plain turn sentence
+    // no longer lives in `status`. `status_text()` is unchanged
+    // (snapshot/state surface) and now feeds `status` only for the
+    // special states below.
+    {
+        let display = state.display_board();
+        let mut turn_value = state.color_name(display.turn());
+        if display.is_check() {
+            turn_value.push_str(&format!(" — {}", state.tr("app.check", &[])));
+        }
+        ui.set_turn_label(state.tr("app.turn", &[]).into());
+        ui.set_turn_value(turn_value.into());
+    }
+    // Conditional message row (empty in ordinary play): history
+    // browsing first (preserved precedence), then the special
+    // status_text states (forfeit / mate / stalemate / draw, with
+    // the engine-error parenthetical kept as before), then a lone
+    // engine-error text.
+    let special = if state.forfeited.is_some()
+        || state.board.is_checkmate()
+        || state.board.is_stalemate()
+        || state.board.is_draw()
+    {
+        Some(state.status_text())
+    } else {
+        None
+    };
     let status = if let Some(n) = state.view_ply {
         format!(
             "{}: {}/{}",
@@ -286,10 +315,16 @@ fn refresh_status_and_labels(ui: &AppWindow, state: &UiState) {
             n,
             state.history.len()
         )
-    } else if !state.engine_status.is_empty() && state.forfeited.is_none() {
-        format!("{}  ({})", state.status_text(), state.engine_status)
+    } else if let Some(s) = special {
+        if state.forfeited.is_none() && !state.engine_status.is_empty() {
+            format!("{}  ({})", s, state.engine_status)
+        } else {
+            s
+        }
+    } else if !state.engine_status.is_empty() {
+        state.engine_status.clone()
     } else {
-        state.status_text()
+        String::new()
     };
     {
         let mut published = state.status_published.borrow_mut();
@@ -1349,7 +1384,6 @@ pub(super) fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_tip_history_forward(state.tr("tip.history_forward", &[]).into());
     ui.set_tip_opening_end(state.tr("tip.opening_end", &[]).into());
     ui.set_tip_random_opening(state.tr("tip.random_opening", &[]).into());
-    ui.set_tip_board_3d(state.tr("tip.board_3d", &[]).into());
     ui.set_tip_board_3d_shadows(state.tr("tip.board_3d_shadows", &[]).into());
     ui.set_tip_board_3d_reflections(state.tr("tip.board_3d_reflections", &[]).into());
     ui.set_tip_board_3d_renderer(state.tr("tip.board_3d_renderer", &[]).into());
