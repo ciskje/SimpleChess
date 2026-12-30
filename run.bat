@@ -14,7 +14,11 @@ setlocal
 cd /d "%~dp0"
 if defined USERPROFILE set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 if defined HOME set "PATH=%HOME%\.cargo\bin;%PATH%"
-if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%TEMP%\simplechess-target"
+rem Default target dir: the shared cache used by the lot builds on this
+rem machine (%TEMP%\opencode\simplechess-target), so run.bat launches
+rem the same compiled version instead of rebuilding in a separate dir.
+rem An already-set CARGO_TARGET_DIR in the environment always wins.
+if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%TEMP%\opencode\simplechess-target"
 where cargo >nul 2>&1
 if errorlevel 1 (
     echo error: cargo not found. Install Rust: https://rustup.rs 1>&2

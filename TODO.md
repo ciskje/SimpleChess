@@ -12,6 +12,7 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `build`: run.bat must reuse the lot builds' target cache — owner request 2026-12-30: default CARGO_TARGET_DIR aligned so run.bat launches the same compiled version instead of rebuilding in a separate dir — done 2026-12-30: Verified: run.bat default now `%TEMP%\opencode\simplechess-target` (existing `if not defined` kept, env still wins; MSVC/GNU selection untouched, run.bat CRLF preserved). With CARGO_TARGET_DIR unset in the environment and CI=1: run1 `run.bat --selfcheck` 23s (cargo Finished 21.46s), only `Compiling simplechess` and no dependency rebuilds, `Running C:\temp\opencode\simplechess-target\release\simplechess.exe --selfcheck`, exit 0, SelfCheck passed; run2 consecutive 1s (Finished 0.60s), zero Compiling lines, exit 0, SelfCheck passed. GUI smoke via run.bat (isolated APPDATA, feedback port 8765: ping→pong, state startpos/mode engine, quit→bye, run.bat exit 0, no residual process, real settings md5 f8bdf99a… unchanged); check_release ALL CHECKS OK (version=0.15.0.369); git diff --check clean; engines untouched
 - [x] `ui`: compact pinned right-column header + glossy-glass 3D pieces
       (LOT 22) — owner request 2026-12-30 ("ottimizzare verticalmente
       label e dati della colonna di destra — es. Turn, Score e Depth
