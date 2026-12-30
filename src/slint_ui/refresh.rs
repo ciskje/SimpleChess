@@ -1,4 +1,5 @@
 use super::*;
+use slint::Model as _;
 
 /// Refresh every UI property from the current state. Pure sequence of
 /// block refreshes, kept in the original execution order (lot 2a:
@@ -286,13 +287,16 @@ fn refresh_status_and_labels(ui: &AppWindow, state: &UiState) {
     // (snapshot/state surface) and now feeds `status` only for the
     // special states below.
     {
+        // LOT 25: the single header row's Turn value is the colour
+        // only; a check paints the Turn chip red (`turn-check`)
+        // instead of appending the localized suffix (which made
+        // the row overflow at every language in LOT 24's measure).
+        // `status_text()` keeps its sentence for the snapshot and
+        // the special-state message row below.
         let display = state.display_board();
-        let mut turn_value = state.color_name(display.turn());
-        if display.is_check() {
-            turn_value.push_str(&format!(" — {}", state.tr("app.check", &[])));
-        }
         ui.set_turn_label(state.tr("app.turn", &[]).into());
-        ui.set_turn_value(turn_value.into());
+        ui.set_turn_value(state.color_name(display.turn()).into());
+        ui.set_turn_check(display.is_check());
     }
     // Conditional message row (empty in ordinary play): history
     // browsing first (preserved precedence), then the special
@@ -357,10 +361,19 @@ fn refresh_status_and_labels(ui: &AppWindow, state: &UiState) {
     ui.set_spinner_step(state.spinner_step());
 
     // Segment heights are color shares of the (scalable) board
-    // height; the .slint layout swaps their order when flipped so
-    // white stays on White's side.
+    // height; the .slint layout anchors the white segment to
+    // White's side (swapping with Flip), and the LOT 25 graduated
+    // ticks use the same fractions from the same pure map.
     let share = state.eval_white_share().clamp(0.01, 0.99) as f32;
     ui.set_eval_white_share(share);
+    // The tick list is a compile-time constant: publish it once
+    // (the row-count guard keeps the repeater from rebuilding on
+    // every refresh poll).
+    if ui.get_eval_ticks().row_count() == 0 {
+        ui.set_eval_ticks(slint::ModelRc::new(slint::VecModel::from(
+            eval_ticks(),
+        )));
+    }
 }
 
 fn refresh_mode_and_indices(ui: &AppWindow, state: &UiState) {

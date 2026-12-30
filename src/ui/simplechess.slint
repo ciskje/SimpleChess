@@ -25,6 +25,14 @@ export struct EvalXTick {
     frac: float,
 }
 
+// LOT 25: one graduated tick of the evaluation strip: pawn-unit
+// label ("0", "+2" ... "-8", pure numeric symbols) and the white
+// share fraction from the same cp->share map that sizes the fill.
+export struct EvalTick {
+    text: string,
+    frac: float,
+}
+
 // Thinking-CPU indicator: a yellow ring with a dot stepping
 // through 8 positions around it. Discrete positions on purpose:
 // the software renderer ignores item rotation (its rotate() is
@@ -64,24 +72,31 @@ component LabelChip inherits Rectangle {
     // LOT 22: header chips use a 28px compact height; every other
     // use keeps the standard 32px control height (default).
     in property <length> chip-height: 32px;
+    // LOT 25: the single-line header row's per-label chips use
+    // compact 2px side padding (default 6px everywhere else) so
+    // their narrower widths still fit the longest label text.
+    in property <length> chip-pad-x: 6px;
+    // LOT 25: alarm surface (red bg, white text) for the Turn chip
+    // while the side to move is in check.
+    in property <bool> chip-alert: false;
     height: root.chip-height;
     clip: true;
     border-radius: 4px;
     // Theme-following chip surface: clearly distinct from the panel
     // background in both schemes (dark gray on the dark theme, light
     // gray on the light theme), keeping Palette.foreground readable.
-    background: Palette.color-scheme == ColorScheme.dark
+    background: root.chip-alert ? #dc2626 : Palette.color-scheme == ColorScheme.dark
         ? #333a42
         : Palette.color-scheme == ColorScheme.light ? #d3dae2 : Palette.alternate-background;
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: root.chip-alert ? #dc2626 : Palette.border;
     HorizontalLayout {
-        padding-left: 6px;
-        padding-right: 6px;
+        padding-left: root.chip-pad-x;
+        padding-right: root.chip-pad-x;
         alignment: center;
         Text {
             text: root.text;
-            color: Palette.foreground;
+            color: root.chip-alert ? #ffffff : Palette.foreground;
             font-size: 12px;
             font-weight: 600;
             horizontal-alignment: center;
@@ -264,6 +279,10 @@ export component AppWindow inherits Window {
     // (empty in ordinary play).
     in property <string> turn-label;
     in property <string> turn-value;
+    // LOT 25: true while the displayed side to move is in check;
+    // paints the Turn chip of the single header row as the alarm
+    // indicator (the turn value itself stays the colour only).
+    in property <bool> turn-check: false;
     in property <string> score-label;
     in property <string> score-value;
     in property <string> depth-label;
@@ -329,6 +348,9 @@ export component AppWindow inherits Window {
     in property <int> spinner-step;
     // White share of the evaluation strip height (0..1).
     in property <float> eval-white-share: 0.5;
+    // LOT 25: graduated ticks of the evaluation strip (pawn-unit
+    // labels + white-share fractions, from the fill's own map).
+    in property <[EvalTick]> eval-ticks;
     // Owner request 2026-12-16: the bottom charts bar keeps a fixed
     // height and the board row is the resizable band; the board
     // scales square to fit it. The size is computed from the window
@@ -1058,8 +1080,12 @@ export component AppWindow inherits Window {
                 alignment: center;
                 HorizontalLayout {
                     spacing: 0px;
+                    // LOT 25: spacer widened 34→55px so the side
+                    // label stays centred on the board (the board
+                    // now starts after 18px tick labels + 3px gap
+                    // + 22px eval strip + 12px spacing below).
                     Rectangle {
-                        width: 34px;
+                        width: 55px;
                         height: 0px;
                     }
                     Rectangle {
@@ -1090,34 +1116,57 @@ export component AppWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    // Evaluation strip: the white share of the board
-                    // height; the other segment takes the remainder
-                    // (vertical-stretch), so it follows the scaled
-                    // board (owner request 2026-12-16).
-                    if root.board-flipped: VerticalLayout {
-                        spacing: 0px;
+                    // Evaluation strip (owner request 2026-12-16)
+                    // with graduated ticks (LOT 25, owner request
+                    // 2026-12-30): pawn-unit labels in an 18px
+                    // column left of the 22px strip, tick lines
+                    // across the strip at the same white-share
+                    // fractions that size the fill (single Rust
+                    // source, eval_ticks/eval_white_share_from_cp),
+                    // so the tick for the current score lies on
+                    // the white/black boundary. The white segment
+                    // anchors to White's side: bottom unflipped,
+                    // top flipped — ticks use the identical
+                    // convention (distance from the white edge =
+                    // frac * board height). One element outside
+                    // the board area: identical in 2D and 3D.
+                    HorizontalLayout {
+                        spacing: 3px;
                         Rectangle {
-                            width: 22px;
-                            height: root.board-size * root.eval-white-share;
-                            background: white;
+                            width: 18px;
+                            height: root.board-size;
+                            for t in root.eval-ticks: Text {
+                                text: t.text;
+                                width: 18px;
+                                height: 12px;
+                                y: (root.board-flipped ? t.frac * root.board-size : (1.0 - t.frac) * root.board-size) - 6px;
+                                color: Palette.foreground;
+                                font-size: 9px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
                         }
                         Rectangle {
                             width: 22px;
-                            vertical-stretch: 1;
-                            background: #191919;
-                        }
-                    }
-                    if !root.board-flipped: VerticalLayout {
-                        spacing: 0px;
-                        Rectangle {
-                            width: 22px;
-                            vertical-stretch: 1;
-                            background: #191919;
-                        }
-                        Rectangle {
-                            width: 22px;
-                            height: root.board-size * root.eval-white-share;
-                            background: white;
+                            height: root.board-size;
+                            Rectangle {
+                                width: 22px;
+                                height: root.board-size * root.eval-white-share;
+                                y: root.board-flipped ? 0px : root.board-size - root.board-size * root.eval-white-share;
+                                background: white;
+                            }
+                            Rectangle {
+                                width: 22px;
+                                height: root.board-size - root.board-size * root.eval-white-share;
+                                y: root.board-flipped ? root.board-size * root.eval-white-share : 0px;
+                                background: #191919;
+                            }
+                            for t in root.eval-ticks: Rectangle {
+                                width: 22px;
+                                height: t.text == "0" ? 2px : 1px;
+                                y: root.board-flipped ? t.frac * root.board-size : (1.0 - t.frac) * root.board-size;
+                                background: #2ec6b6;
+                            }
                         }
                     }
                 // Board: scales square with the resizable board row
@@ -1280,8 +1329,10 @@ export component AppWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 0px;
+                    // LOT 25: 34→55px like the top row (centred on
+                    // the shifted board, see the eval strip).
                     Rectangle {
-                        width: 34px;
+                        width: 55px;
                         height: 0px;
                     }
                     Rectangle {
@@ -1353,29 +1404,30 @@ export component AppWindow inherits Window {
                 padding-left: 6px;
                 padding-right: 6px;
                 // Minimum reserved width in the board-size formula
-                // (root.width - 440px): 344 panel + 12 gap + 24
-                // padding + 60 label-row overhang. Panel minimum
-                // (owner report 2026-12-30): 12 column padding +
-                // 88 label chip + 8 row spacing + 14 scrollbar
-                // gutter + 222 usable value width.
-                min-width: 344px;
-                // LOT 22 compact pinned header group: title, status
-                // box and the Score+Depth row on ONE line each (the
-                // status sentence stays a full-width composed text
-                // that wraps only when long). Usable width at the
-                // 344px minimum is 332px = 88 + 6 + value + 8 + 88 +
-                // 6 + value, leaving two 68px value slots: the
-                // longest header labels (es Profundidad/Puntuación,
-                // fr Profondeur, it Profondità/Punteggio) still fit
-                // the unchanged 88px chips, and the short numeric
-                // values (signed centipawns, M12 mates, one-digit
-                // depths) fit their slots; values wrap instead of
-                // truncating. Header chips are 28px tall (LabelChip
-                // chip-height) against the standard 32px elsewhere.
-                // LOT 23: the Turn row joins this group above the
-                // conditional message row (see below); the Turn value
-                // gets the full 332-88-6=238px slot, so colour names
-                // plus the check suffix never truncate.
+                // (root.width - 489px with the LOT 25 tick labels;
+                // 468px before them): 372 panel + 12 gap + 24
+                // padding + 81 label-row overhang. Panel minimum
+                // (owner decision 2026-12-30, LOT 25): 12 column
+                // padding + 360 content (the single header row:
+                // 54+68+74 per-label chips + 5x4 spacing + 144
+                // values); the scroll body keeps the 88px chips,
+                // leaving 250 usable value width at this minimum.
+                min-width: 372px;
+                // LOT 25 single-line pinned header row (owner
+                // decision 2026-12-30, superseding the LOT 23 Turn
+                // row + LOT 22 Score/Depth row): Turn, Score and
+                // Depth share ONE 28px row at 4px spacing. The
+                // three chips override label-chip-width per
+                // instance (54/68/74px, compact 2px chip padding)
+                // sized on the longest of the five languages;
+                // values share the remaining 144px at the 372px
+                // minimum (worst language total DE ~110px) and
+                // wrap instead of truncating. The Turn value is
+                // the colour only; a check paints the Turn chip
+                // red (root.turn-check) instead of appending a
+                // localized suffix. The conditional message row
+                // (mate/stalemate/draw/forfeit/history/errors)
+                // stays directly below this row.
                 VerticalLayout {
                     spacing: 3px;
                     Text {
@@ -1384,17 +1436,21 @@ export component AppWindow inherits Window {
                         font-weight: 700;
                         color: Palette.foreground;
                     }
-                    // LOT 23: Turn is an always-present chip+value
-                    // row like Score/Depth below (28px header chip);
-                    // the old always-on status box is now the
-                    // conditional message row under it, shown only
-                    // for forfeit / game over / history browsing /
-                    // engine errors (root.status empty otherwise).
+                    // LOT 25: ONE row for Turn+Score+Depth (28px
+                    // header chips, 4px spacing, per-label chip
+                    // widths with compact padding; the global
+                    // 88px label-chip-width is untouched). The
+                    // Turn value is the colour only; root.turn-check
+                    // paints the Turn chip red while the displayed
+                    // side to move is in check. With show-score
+                    // off only the Turn group is present.
                     HorizontalLayout {
-                        spacing: 6px;
+                        spacing: 4px;
                         LabelChip {
-                            width: root.label-chip-width;
+                            width: 54px;
                             chip-height: 28px;
+                            chip-pad-x: 2px;
+                            chip-alert: root.turn-check;
                             text: root.turn-label;
                         }
                         Text {
@@ -1407,7 +1463,43 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                             wrap: word-wrap;
                         }
+                        if root.show-score: LabelChip {
+                            width: 68px;
+                            chip-height: 28px;
+                            chip-pad-x: 2px;
+                            text: root.score-label;
+                        }
+                        if root.show-score: Text {
+                            text: root.score-value;
+                            color: Palette.foreground;
+                            font-size: 14px;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if root.show-score: LabelChip {
+                            width: 74px;
+                            chip-height: 28px;
+                            chip-pad-x: 2px;
+                            text: root.depth-label;
+                        }
+                        if root.show-score: Text {
+                            text: root.depth-value;
+                            color: Palette.foreground;
+                            font-size: 14px;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
                     }
+                    // Conditional message row (LOT 23, unchanged):
+                    // shown only for forfeit / game over / history
+                    // browsing / engine errors (root.status empty
+                    // in ordinary play, plain check included).
                     if root.status != "": Rectangle {
                         background: Palette.alternate-background;
                         border-width: 1px;
@@ -1423,47 +1515,6 @@ export component AppWindow inherits Window {
                                 color: Palette.foreground;
                                 font-size: 13px;
                                 horizontal-stretch: 1;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-                    if root.show-score: HorizontalLayout {
-                        spacing: 8px;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            horizontal-stretch: 1;
-                            LabelChip {
-                                width: root.label-chip-width;
-                                chip-height: 28px;
-                                text: root.score-label;
-                            }
-                            Text {
-                                text: root.score-value;
-                                color: Palette.foreground;
-                                font-size: 14px;
-                                font-weight: 600;
-                                horizontal-alignment: right;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                                wrap: word-wrap;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            horizontal-stretch: 1;
-                            LabelChip {
-                                width: root.label-chip-width;
-                                chip-height: 28px;
-                                text: root.depth-label;
-                            }
-                            Text {
-                                text: root.depth-value;
-                                color: Palette.foreground;
-                                font-size: 14px;
-                                font-weight: 600;
-                                horizontal-alignment: right;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
                                 wrap: word-wrap;
                             }
                         }
@@ -1736,10 +1787,11 @@ export component AppWindow inherits Window {
                             // §6.3): both values are bounded and short
                             // (depth "12/16"-style; nodes "999"/"12.3k"/
                             // "2.5M"), and both 88px chips fit —
-                            // including es Profundidad — at the 318px
-                            // scroll width (344-12 padding-14 gutter:
-                            // 88+6+value+8+88+6+value leaves ~122px for
-                            // the two values). Engine, Elapsed, Best
+                            // including es Profundidad — at the 346px
+                            // scroll width (372-12 padding-14 gutter
+                            // since LOT 25): 88+6+value+8+88+6+value
+                            // leaves ~150px for the two values.
+                            // Engine, Elapsed, Best
                             // and PV keep their own rows.
                             HorizontalLayout {
                                 spacing: 8px;

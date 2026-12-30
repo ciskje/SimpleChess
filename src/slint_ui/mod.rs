@@ -389,13 +389,47 @@ fn board_after_ply(
 /// + root spacing 30 + command row 38 + mode row 36 + charts bar
 /// 134 (20 title + 4 + 110 plot) + board label rows and gaps 60 =
 /// 322; the promotion picker adds 60. Horizontal budget: padding
-/// 24 + column gap 12 + label-row overhang 60 + right panel
-/// minimum 344 = 440. Minimum 250px.
+/// 24 + column gap 12 + label-row overhang 81 (LOT 25: 55px left
+/// of the board — 18px eval-tick labels + 3px gap + 22px eval
+/// strip + 12px board spacing — plus the 26px spinner column) +
+/// right panel minimum 372 (LOT 25) = 489. Minimum 250px.
 fn board_size_for(width: f32, height: f32, show_promotion: bool) -> f32 {
     let promotion = if show_promotion { 60.0 } else { 0.0 };
     let by_height = height - 322.0 - promotion;
-    let by_width = width - 440.0;
+    let by_width = width - 489.0;
     by_height.min(by_width).max(250.0)
+}
+
+/// White share of the evaluation strip for a white-perspective
+/// centipawn score (PLAN.md §6.2): the logistic map
+/// `1 / (1 + e^(-cp/500))` with cp clamped to ±1200 (mate scores
+/// saturate at the clamp). LOT 25: the single source for both the
+/// strip fill (`UiState::eval_white_share`) and the graduated
+/// ticks (`eval_ticks`), so a tick for the current score lies
+/// exactly on the fill's white/black boundary.
+fn eval_white_share_from_cp(cp: f32) -> f32 {
+    let cp = cp.clamp(-1200.0, 1200.0);
+    1.0 / (1.0 + (-cp / 500.0).exp())
+}
+
+/// Graduated tick rows for the evaluation strip (LOT 25, PLAN.md
+/// §6.2): the centipawn values the logistic map renders legibly,
+/// labelled in pawn units as pure numeric symbols ("0", "+2" …
+/// "-8"; "+" from the format, ASCII hyphen for negatives — no
+/// l10n key). `frac` is the white share from
+/// `eval_white_share_from_cp`, the same value the fill uses.
+fn eval_ticks() -> Vec<EvalTick> {
+    [-800, -600, -400, -200, 0, 200, 400, 600, 800]
+        .into_iter()
+        .map(|cp| EvalTick {
+            text: if cp == 0 {
+                "0".into()
+            } else {
+                format!("{:+}", cp / 100).into()
+            },
+            frac: eval_white_share_from_cp(cp as f32),
+        })
+        .collect()
 }
 
 /// Display-order square index from board-overlay pixel coords on a
@@ -970,10 +1004,7 @@ impl UiState {
                 }
             });
         match score {
-            Some(s) => {
-                let cp = (s.white_value() as f32).clamp(-1200.0, 1200.0);
-                1.0 / (1.0 + (-cp / 500.0).exp())
-            }
+            Some(s) => eval_white_share_from_cp(s.white_value() as f32),
             None => 0.5,
         }
     }

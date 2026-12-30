@@ -1105,9 +1105,17 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
   charts strip has a fixed height (20px titles + 4px + 110px plots)
   and the board row is the resizable band — the board scales square
   to the board row's height, clamped (250px minimum) by the window
-  width less the right panel's minimum width (344px: 12px column
-  padding + 88px label chip + 8px row spacing + 14px scrollbar
-  gutter + 222px usable value width); labels,
+  width less the right panel's minimum width (372px: 12px column
+  padding + 360px content — the single-line header row of LOT 25
+  §6.3: 54+68+74px per-label chips + 5×4px spacing + 144px values;
+  in the scroll body the same 372px leaves 250px usable value
+  width beside the unchanged 88px chips once the 14px scrollbar
+  gutter is reserved). The horizontal budget of `board_size_for`
+  is padding 24 + column gap 12 + label/evaluation overhang 81
+  (55px left of the board — 18px tick-label column + 3px gap +
+  22px evaluation strip + 12px board spacing — plus the 26px
+  spinner column of the side-label rows) + panel minimum 372 =
+  489px. Labels,
   evaluation bar, squares, arrows and click mapping scale with the
   board. The right panel fills the remaining width and scrolls.
 
@@ -1118,6 +1126,28 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
   score. For `Mate(n)`: `p = 0.97` if for White, `0.03` if against.
 - Beside/below: text in pawns, White's perspective (`+0.35`, or
   `M3` / `-M2` for mate) and the reached depth: `depth 4`.
+- Graduated ticks (owner request 2026-12-30, LOT 25): the strip
+  carries horizontal 1px ticks across its full 22px width (turquoise,
+  the panel accent, readable on both the white and the dark
+  segment; the 0 tick is 2px) at the centipawn values the logistic
+  map above renders legibly — 0, ±200, ±400, ±600, ±800 — placed by
+  the same pure cp→share function that sizes the fill (single
+  source: `eval_white_share_from_cp`, clamp ±1200 / scale 500;
+  mate scores saturate at the clamp), so a tick for the current
+  score lies exactly on the white/black boundary of the fill.
+  Small pawn-unit labels ("0", "+2" … "+8", "-2" … "-8" — pure
+  numeric symbols at 9px, no l10n key) sit in an 18px column left
+  of the strip (+3px gap; "+8" measures ~11px at 9px semibold, so
+  no label touches the strip or the window edge). The ticks follow
+  the fill's orientation convention exactly: the white segment is
+  anchored to White's side of the board (bottom unflipped, top
+  flipped) and every tick's distance from that white edge is its
+  share × board height, in both orientations. The strip, ticks and
+  labels are one element outside the board area, identical in the
+  2D and 3D views. The 18+3px label column widens the label-row
+  overhang from 60px to 81px (§6.1 budget); at the 900px minimum
+  window the board stays height-capped (318px at 640px height),
+  above the 250px floor.
 
 ### 6.3 Right panel
 
@@ -1137,10 +1167,12 @@ bar, 1px border, turquoise accent) and data rows use `InfoRow` with a
 fixed-width 88px label chip (longest chip label: "Transcurrido" (es),
 70px at 12px weight 600 + 14px chip paddings/border; one chip width
 for all rows and combo labels) in a left label column plus a
-right-aligned value column (222px usable at the 344px column minimum):
+right-aligned value column (250px usable at the 372px column minimum,
+LOT 25 below):
 inside the scroll body every value column's right edge lines up
-across all rows, and the pinned header's Score/Depth rows follow the
-same chip grid at the full column width (no gutter). Label chips use a theme-following
+across all rows, and the pinned header follows the same chip grid at
+the full column width (no gutter) except for the LOT 25 single-line
+Turn+Score+Depth row, whose three chips take per-label widths. Label chips use a theme-following
 surface clearly distinct from the panel background (dark tone in the
 dark theme, light tone in the light theme, chosen from the active color
 scheme), with readable foreground text, 1px border and 4px radius.
@@ -1288,6 +1320,42 @@ mapping — so both surfaces drive the one handler and mirror each
 other through the existing menu-models signature/countdown. Modes
 0/1/3/4 are unchanged (Opponent in mode 0, White/Black in modes 1/4,
 no engine row in Two players).
+
+**Single-line Turn+Score+Depth at a 372px column (owner decision
+2026-12-30, LOT 25)**: the owner chose "widen the column + compact"
+over the LOT 24 infeasibility verdict. The right column minimum
+grows 344→372px (372 = 12px column padding + 360px content: the
+single header row below takes 196px of chips + 20px spacing + 144px
+of values; the scroll body keeps the 88px chips and gains value
+width, 250px usable). The pinned header's LOT 23 Turn row and LOT 22
+Score/Depth row are replaced by ONE 28px row
+(`HorizontalLayout`, 4px spacing):
+`[Turn chip][colour value][Score chip][score value][Depth chip]
+[depth value]`, values right-aligned and stretch-shared. The three
+chips override the global 88px width per instance — Turn 54px,
+Score 68px, Depth 74px — sized on the longest label of the five
+languages with compact chip padding (2px per side instead of 6px,
+a `LabelChip` property used only by these three chips; inner widths
+48/62/68px against longest texts fr *Trait aux* 46px, es
+*Puntuación* 60px, es *Profundidad* 66px, measured by the lot-12
+PIL method and re-verified on the GUI). The value budget is
+360 − 196 − 20 = 144px against the worst language totals (colour +
+"+12.34" + "64"): DE ≈110px (GUI *Schwarz* 51px), ES ≈106px,
+IT ≈105px, FR ≈99px, EN ≈97px. The Turn value is the side-to-move
+colour only: a plain check no longer appends the localized
+" — Check!" suffix (that made the row 389–408px in LOT 24's
+measure) but turns the Turn chip itself into the alarm indicator —
+red surface with white text via a `turn-check` root property set
+from the displayed board — readable at a glance in either state
+because the colour value is unchanged. A check alone generates no
+message row; checkmate/stalemate/draw/forfeit/history/engine-error
+keep the conditional message row directly below the single line,
+unchanged. With `show-score` off the row shows only the Turn group
+(Score/Depth elements absent, as before). The `board_size_for`
+horizontal constant grows by the 28px column delta (440→468, 489
+with the LOT 25 tick-label overhang of §6.2); at the 900px minimum
+window the board remains height-capped at 318px (640px height),
+above the 250px floor, and the 372px column is never eclipsed.
 
 **Glossy-glass 3D pieces (owner request 2026-12-30, LOT 22)**:
 both the software rasterizer and the wgpu backend shade the pieces

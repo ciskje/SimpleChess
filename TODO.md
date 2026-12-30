@@ -12,6 +12,97 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: LOT 25 (A) — single-line Turn+Score+Depth row at a 372px
+      column — owner decision 2026-12-30 ("Allarga colonna +
+      compatta", after LOT 24 measured the row infeasible at the
+      344px column): column min-width 344→372px (372 = 12 column
+      padding + 360 content: per-label header chips 54/68/74px with
+      reduced chip padding + 20px row spacing (5×4) + 144px values;
+      the global 88px `label-chip-width` for combos/scroll rows is
+      unchanged), `board_size_for` width constant 440→468 for this
+      part (489 with part B below); ONE pinned row
+      `[Turn chip][value][Score chip][value][Depth chip][value]`
+      replacing the LOT 23 Turn row + LOT 22 Score/Depth row, no
+      chip/value text truncated in EN/FR/IT/DE/ES (worst-case
+      values: DE *Schwarz* ~51px GUI + "+12.34" 43px + "64" 16px
+      ≈110px ≤ 144px); the Turn value is the colour only and a
+      plain check shows a compact synthetic indicator on the Turn
+      chip (no localized " — Check" suffix in the row; the
+      conditional message row for mate/stalemate/draw/forfeit is
+      unchanged and plain check alone generates no message);
+      `show-score` off shows only the Turn group. Intent in
+      PLAN.md §6.1/§6.3 before code. Evidence/repro: per-language
+      width budget table; GUI screenshots at 900px EN/DE/ES/FR
+      (one row, no truncation), plain-check FEN (indicator visible,
+      row fits), mate FEN (message row present below); board at
+      900px ≥250px and column not eclipsed — done in 0.15.0:
+      Verified: cargo test --release 367 passed (365 + 2 new LOT 25
+      map/tick tests), 0 failed, 1 ignored, 0 warnings (forced
+      rebuild via `cargo clean -p simplechess`); --selfcheck PASS;
+      check_release ALL CHECKS OK (version=0.15.0.379); git diff
+      --check clean; engines untouched. GUI check 2026-12-30
+      (debug port 8766, APPDATA isolated in
+      C:/Temp/opencode/lot25-profile, never ESC; shots in
+      C:/Temp/opencode/lot25-shots): ONE 28px row at 900px in
+      EN/DE/ES/FR Analysis startpos (Score +0.40 / Depth 5), chips
+      whole (fr *Trait aux*, es *Puntuación*/*Profundidad* fit the
+      54/68/74px compact-padding chips; inner 48/62/68px vs longest
+      texts 46/60/66px PIL); DE at the exact 372px column (1000px
+      logical window, board width-capped 511px): *Weiß/Wertung
+      +0.40/Tiefe 5* with zero truncation — value budget 144px vs
+      worst totals DE ≈110px, ES ≈106, IT ≈105, FR ≈99, EN ≈97
+      (colour + "+12.34" 43px + "64" 16px). Plain-check FEN
+      (K+Q vs K): Turn chip red (`turn-check`), value = colour
+      only, no suffix, no message row; scholar's-mate FEN: red
+      chip + "Checkmate — White wins" message row below, and
+      Turn-only row with show-score off (game over). Board at
+      900×640 ≥318px height-capped (floor 250), column never
+      eclipsed; VsEngine startpos shows the full row via automatic
+      analysis (Score 0.00 / Depth 4) with the Opponent combo
+      unchanged. Real settings md5 2989f505… unchanged
+- [x] `ui`: LOT 25 (B) — graduated ticks on the vertical evaluation
+      bar — owner request 2026-12-30 ("tacche sulla barra a sinistra
+      della scacchiera per leggere il valore della barra di
+      valutazione"): extract the pure cp→white-share logistic map
+      (clamp ±1200, scale 500) as the single source used by both the
+      bar fill and the ticks, with unit tests; horizontal 1px ticks
+      across the 22px strip at cp 0, ±200, ±400, ±600, ±800 with
+      pawn-unit labels ("0", "+2"…"-8", pure numeric symbols, no
+      l10n key) in an 18px label column left of the strip (+3px
+      gap → label-row overhang 60→81px, `board_size_for` constant
+      468→489, board at 900px still height-capped ≥250px); ticks
+      follow the fill's orientation convention exactly (white
+      segment anchored to White's side, swapping with Flip) and
+      are part of the same bar element outside the board area, so
+      2D and 3D show identical ticks. Intent in PLAN.md §6.2
+      before code. Evidence/repro: GUI screenshots at a known
+      intermediate eval (≈+0.4) and a lopsided FEN (free queen)
+      with tick y positions sampled against the map; 3D screenshot
+      with ticks visible; flipped-board check — done in 0.15.0:
+      Verified: same gate as (A) above (367 passed incl. the 2 new
+      `eval_white_share_from_cp` / `eval_ticks` tests: 0→0.5,
+      monotone, ±1200 saturation, tick fracs == fill map).
+      GUI check 2026-12-30 (same isolated session/shots): turquoise
+      1px ticks (2px at 0) across the 22px strip at cp
+      0/±200/±400/±600/±800 with pawn labels "0","+2"…"+8","-2"…"-8"
+      in the new 18px column (9px font; "+8" ≈11px PIL) — every
+      label readable, none overlapping ranks or the board; the
+      18+3px widening moved the overhang 60→81px and the constant
+      468→489 (`board_size_for(1240, tall)` now 751px), board at
+      900×640 still 318px height-capped. Pixel sampling against
+      the map (least-squares strip fit from the 9 tick clusters,
+      residuals ≤0.4px): at +40cp the fill boundary matches the
+      map within 0.1px; at +920cp (K+Q vs K FEN, Score +9.20)
+      within 0.3px; identical clusters in 3D (boundary err 0.1px,
+      same bar element outside the board); flipped board swaps
+      the white anchor to the top with ticks following the fill
+      exactly (boundary err 0.2px). Regressions in the same
+      sessions: 2D click-to-move e2e4 (state history), 3D
+      click-to-move e2 selected + tint-click e2e4, Hint green
+      arrow in 2D (86px) and 3D (265px), orbital drag diff 26958px
+      with history unchanged, 2D relaunch board diff vs the 2D
+      baseline 0px; real settings md5 2989f505… unchanged, engines
+      untouched
 - [x] `ui`: LOT 24 single Turn+Score+Depth header row and Analysis-mode
       analysis-engine combo in the pinned panel — owner requests
       2026-12-30: (a) "Turn Score e Depth li voglio sulla stessa riga":

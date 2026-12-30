@@ -754,16 +754,75 @@
         // charts bar is fixed), never to the bottom charts.
         assert_eq!(board_size_for(1240.0, 920.0, false), 598.0);
         // Tall owner window 1240x1238: height allows 916 but the
-        // 344px panel minimum (width budget 800) caps it.
-        assert_eq!(board_size_for(1240.0, 1238.0, false), 800.0);
+        // 372px panel minimum (width budget 751 = 1240-489, LOT 25:
+        // 372 panel + 81 overhang) caps it.
+        assert_eq!(board_size_for(1240.0, 1238.0, false), 751.0);
         // Width-capped: the promotion row reservation does not
         // shrink it further.
-        assert_eq!(board_size_for(1240.0, 1238.0, true), 800.0);
-        // Height-capped: the promotion picker reserves its 60px.
-        assert_eq!(board_size_for(1400.0, 1238.0, false), 916.0);
+        assert_eq!(board_size_for(1240.0, 1238.0, true), 751.0);
+        // Width-capped at 1400 too (911 < 916 height allowance);
+        // the promotion picker reserves its 60px when height-capped.
+        assert_eq!(board_size_for(1400.0, 1238.0, false), 911.0);
         assert_eq!(board_size_for(1400.0, 1238.0, true), 856.0);
         // Minimum clamp in a tiny client area.
         assert_eq!(board_size_for(500.0, 500.0, false), 250.0);
+    }
+
+    #[test]
+    fn eval_white_share_from_cp_is_the_logistic_map() {
+        // Centre: cp 0 splits the strip evenly.
+        assert_eq!(eval_white_share_from_cp(0.0), 0.5);
+        // Known points of 1/(1+e^(-cp/500)).
+        assert!((eval_white_share_from_cp(500.0) - 0.731_058_6).abs() < 1e-6);
+        assert!((eval_white_share_from_cp(800.0) - 0.832_018_4).abs() < 1e-6);
+        assert!((eval_white_share_from_cp(-200.0) - 0.401_312_3).abs() < 1e-6);
+        // Symmetry: f(cp) + f(-cp) == 1.
+        for cp in [100.0, 350.0, 1200.0] {
+            let sum = eval_white_share_from_cp(cp) + eval_white_share_from_cp(-cp);
+            assert!((sum - 1.0).abs() < 1e-6, "symmetry at {cp}: {sum}");
+        }
+        // Monotone non-decreasing across the whole range.
+        let mut prev = eval_white_share_from_cp(-2000.0);
+        for cp in (-2000..=2000).step_by(37) {
+            let cur = eval_white_share_from_cp(cp as f32);
+            assert!(cur >= prev, "monotone at {cp}: {cur} < {prev}");
+            prev = cur;
+        }
+        // Extremes saturate at the ±1200 clamp (mate scores land
+        // far beyond it and pin to the same fractions).
+        assert_eq!(
+            eval_white_share_from_cp(1200.0),
+            eval_white_share_from_cp(999_900.0)
+        );
+        assert_eq!(
+            eval_white_share_from_cp(-1200.0),
+            eval_white_share_from_cp(-999_900.0)
+        );
+        assert!(eval_white_share_from_cp(1200.0) > 0.9);
+        assert!(eval_white_share_from_cp(-1200.0) < 0.1);
+    }
+
+    #[test]
+    fn eval_ticks_match_the_fill_map() {
+        // LOT 25 (PLAN §6.2): 0, ±200, ±400, ±600, ±800 cp with
+        // pawn-unit labels, each frac from the same pure map the
+        // strip fill uses.
+        let ticks = eval_ticks();
+        let labels: Vec<String> = ticks.iter().map(|t| t.text.to_string()).collect();
+        assert_eq!(
+            labels,
+            ["-8", "-6", "-4", "-2", "0", "+2", "+4", "+6", "+8"]
+        );
+        for (tick, cp) in ticks.iter().zip([-800, -600, -400, -200, 0, 200, 400, 600, 800]) {
+            assert_eq!(
+                tick.frac,
+                eval_white_share_from_cp(cp as f32),
+                "tick {cp}cp"
+            );
+        }
+        // The 0 tick sits at half height; fractions increase with cp.
+        assert_eq!(ticks[4].frac, 0.5);
+        assert!(ticks.windows(2).all(|w| w[0].frac < w[1].frac));
     }
 
     #[test]
