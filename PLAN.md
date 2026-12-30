@@ -1105,7 +1105,9 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
   charts strip has a fixed height (20px titles + 4px + 110px plots)
   and the board row is the resizable band — the board scales square
   to the board row's height, clamped (250px minimum) by the window
-  width less the right panel's minimum width (320px); labels,
+  width less the right panel's minimum width (344px: 12px column
+  padding + 88px label chip + 8px row spacing + 14px scrollbar
+  gutter + 222px usable value width); labels,
   evaluation bar, squares, arrows and click mapping scale with the
   board. The right panel fills the remaining width and scrolls.
 
@@ -1119,14 +1121,20 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
 
 ### 6.3 Right panel
 
-**Presentation (owner request 2026-12-23)**: the whole right column
+**Presentation (owner request 2026-12-23; scrollbar gutter and column
+minimum width, owner report 2026-12-30)**: the whole right column
 (pinned header and scroll body) shares one horizontal inset and
-alignment grid (6px left/right); every section with a heading has a
-full-width delineated title bar (`SectionTitle`: alternate-background
+alignment grid (6px left; right 6px plus a 14px gutter reserved at
+the right of all column content, so the fluent overlay scrollbar —
+14px wide, drawn over the scroll viewport's right edge — lives in
+that gutter and never covers text); every section with a heading has
+a full-width delineated title bar (`SectionTitle`: alternate-background
 bar, 1px border, turquoise accent) and data rows use `InfoRow` with a
-fixed-width label chip (one chip width for all rows and combo labels)
-in a left label column plus a right-aligned value column whose right
-edge lines up across the whole column; label chips use a theme-following
+fixed-width 88px label chip (longest chip label: "Transcurrido" (es),
+70px at 12px weight 600 + 14px chip paddings/border; one chip width
+for all rows and combo labels) in a left label column plus a
+right-aligned value column (222px usable at the 344px column minimum)
+whose right edge lines up across the whole column; label chips use a theme-following
 surface clearly distinct from the panel background (dark tone in the
 dark theme, light tone in the light theme, chosen from the active color
 scheme), with readable foreground text, 1px border and 4px radius.

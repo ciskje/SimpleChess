@@ -732,11 +732,11 @@
         // charts bar is fixed), never to the bottom charts.
         assert_eq!(board_size_for(1240.0, 920.0, false), 598.0);
         // Tall owner window 1240x1238: height allows 916 but the
-        // 320px panel minimum (width budget 824) caps it.
-        assert_eq!(board_size_for(1240.0, 1238.0, false), 824.0);
+        // 344px panel minimum (width budget 800) caps it.
+        assert_eq!(board_size_for(1240.0, 1238.0, false), 800.0);
         // Width-capped: the promotion row reservation does not
         // shrink it further.
-        assert_eq!(board_size_for(1240.0, 1238.0, true), 824.0);
+        assert_eq!(board_size_for(1240.0, 1238.0, true), 800.0);
         // Height-capped: the promotion picker reserves its 60px.
         assert_eq!(board_size_for(1400.0, 1238.0, false), 916.0);
         assert_eq!(board_size_for(1400.0, 1238.0, true), 856.0);

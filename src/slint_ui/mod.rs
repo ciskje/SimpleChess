@@ -373,11 +373,11 @@ fn board_after_ply(
 /// 134 (20 title + 4 + 110 plot) + board label rows and gaps 60 =
 /// 322; the promotion picker adds 60. Horizontal budget: padding
 /// 24 + column gap 12 + label-row overhang 60 + right panel
-/// minimum 320 = 416. Minimum 250px.
+/// minimum 344 = 440. Minimum 250px.
 fn board_size_for(width: f32, height: f32, show_promotion: bool) -> f32 {
     let promotion = if show_promotion { 60.0 } else { 0.0 };
     let by_height = height - 322.0 - promotion;
-    let by_width = width - 416.0;
+    let by_width = width - 440.0;
     by_height.min(by_width).max(250.0)
 }
 

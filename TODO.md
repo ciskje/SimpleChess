@@ -12,6 +12,19 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: right-column scrollbar overlaps labels/text — owner report
+      2026-12-30: the right column's vertical scrollbar draws over the
+      texts (fluent overlay bar, 14px wide, at the scroll viewport's
+      right edge, over the flickable); reduce the label-chip width and
+      reserve a scrollbar gutter so the bar never covers text, and set
+      a minimum right-column width so the value column keeps its usable
+      width at the window minimum — done in 0.14.0.0 (in development):
+      Verified: release cargo test 341 passed, 0 failed, 0 warnings;
+      --selfcheck PASS; tools/check_release.py ALL CHECKS OK
+      (version=0.14.0.340); GUI screenshots P1-P6 at 900/1240px in
+      tournament/analysis/vs (en/es/de), zero text pixels under the
+      14px scrollbar strip, board 296px with 109px gap at minimum
+      width, no chip truncation (2026-12-30)
 - [x] `ui`: native menu ESC-close leaves the UI thread unresponsive until
       the next real OS input — evidence: debug-port ping times out after
       ESC (10 s), single click wakes instantly; reproduced on pre-revision
