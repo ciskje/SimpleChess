@@ -197,12 +197,20 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
         // Arrows: hint/match arrow + thinking arrow, with the same
         // internal gating as the 2D paths (visual hints on, not
         // browsing history).
-        let mut arrows: Vec<(AppSquare, AppSquare)> = Vec::new();
-        if let Some(a) = state.arrow_move() {
-            arrows.push(a);
+        let mut arrows: Vec<render3d::Arrow> = Vec::new();
+        if let Some((from, to)) = state.arrow_move() {
+            arrows.push(render3d::Arrow {
+                from,
+                to,
+                kind: render3d::ArrowKind::Hint,
+            });
         }
-        if let Some(t) = state.thinking_arrow_move() {
-            arrows.push(t);
+        if let Some((from, to)) = state.thinking_arrow_move() {
+            arrows.push(render3d::Arrow {
+                from,
+                to,
+                kind: render3d::ArrowKind::Thinking,
+            });
         }
         let cam_az = (camera.azimuth_deg * 2.0).round() / 2.0;
         let cam_el = (camera.elevation_deg * 2.0).round() / 2.0;
@@ -222,7 +230,7 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
             check_square.map(|s| s.to_uci()).unwrap_or_default(),
             arrows
                 .iter()
-                .map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci()))
+                .map(|a| format!("{}-{}", a.from.to_uci(), a.to.to_uci()))
                 .collect::<Vec<_>>()
                 .join(","),
             size_px,

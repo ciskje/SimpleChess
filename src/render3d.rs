@@ -31,8 +31,16 @@
 //! - destination tints (codes 0/1/2 = safe/capturable/illegal, matching
 //!   `analysis::DestTint::{Safe, Attacked, Illegal}`): green (40, 170, 80)
 //!   a=80/255, yellow (250, 200, 20) a=165/255, red (230, 40, 40) a=1.0;
-//! - analysis arrows (at most 2): gold, drawn as a shaft box + triangular
-//!   head prism floating just above the tiles.
+//! - analysis arrows (at most 2): the Hint/match arrow in the 2D green
+//!   (`#28b450`) and the thinking arrow in the 2D yellow (`#eab308`),
+//!   drawn as a shaft box + triangular head prism floating just above
+//!   the tiles. They are an unshaded overlay pass (LOT 20A): flat
+//!   color, no shadow receiving, no reflections, and no depth test
+//!   against the scene, so the tip stays visible over a piece standing
+//!   on the target square; the geometry itself stays anchored to the
+//!   square centers (tail on the source center, tip on the target
+//!   center, both at z 24.5..28.5). Drawn thinking-first, hint-last so
+//!   the green arrow stays on top where the two coincide (as in 2D).
 //!
 //! LOT 19 — dynamic shadows + planar reflections (owner request
 //! 2026-12-30):
@@ -42,7 +50,8 @@
 //!   FEN (regenerated only when the position changes; orbiting at a
 //!   fixed position reuses it). Casters are the board base, the tiles
 //!   and the pieces (arrows hover ~0.5 mm over the tiles and do not
-//!   cast). Receivers compare their light-space depth against a 3x3
+//!   cast; LOT 20A: arrows also do not receive shadows — the overlay
+//!   pass shades them flat, see the arrow note above). Receivers compare their light-space depth against a 3x3
 //!   PCF neighborhood with a slope-scaled bias; the shadow factor
 //!   multiplies diffuse + specular while the ambient term remains
 //!   (a fully shadowed top face keeps AMBIENT/(AMBIENT+DIFFUSE*l.z)
@@ -325,6 +334,13 @@ struct RasterFx<'a> {
     overlay: Option<([f32; 3], f32)>,
     shading_view_pos: Option<[f32; 3]>,
     flat_lambert: bool,
+    /// LOT 20A arrow overlay: emit the material color verbatim (no
+    /// Lambert/Phong, and the caller passes no shadow/reflection).
+    unshaded: bool,
+    /// LOT 20A arrow overlay: skip the scene z-buffer test (and do not
+    /// write it), so arrows paint over pieces; painter's order (the
+    /// caller draws thinking before hint) resolves arrow overlaps.
+    ignore_depth: bool,
 }
 
 impl<'a> RasterFx<'a> {
@@ -335,6 +351,8 @@ impl<'a> RasterFx<'a> {
             overlay: None,
             shading_view_pos: None,
             flat_lambert: false,
+            unshaded: false,
+            ignore_depth: false,
         }
     }
 }
@@ -411,7 +429,13 @@ const BLACK_PIECE: [f32; 3] = rgb(23, 23, 29);    // #17171d
 const LIGHT_SQ: [f32; 3] = rgb(233, 211, 163);    // #e9d3a3
 const DARK_SQ: [f32; 3] = rgb(124, 74, 36);       // #7c4a24
 const BASE_WOOD: [f32; 3] = rgb(61, 36, 19);      // #3d2413
-const ARROW_GOLD: [f32; 3] = rgb(242, 193, 78);   // analysis arrows
+/// LOT 20A: arrow colors are the exact 2D strokes from
+/// `ui/simplechess.slint` — solid green `#28b450` for the Hint/match
+/// arrow, yellow `#eab308` for the thinking arrow (no safe/capturable
+/// distinction exists for arrows in 2D; that green/yellow/red code is
+/// only for destination tints).
+const ARROW_GREEN: [f32; 3] = rgb(40, 180, 80);    // #28b450, 2D hint arrow
+const ARROW_YELLOW: [f32; 3] = rgb(234, 179, 8);   // #eab308, 2D thinking arrow
 
 const WHITE_PIECE_MAT: Material = Material {
     color: WHITE_PIECE,
@@ -423,8 +447,13 @@ const BLACK_PIECE_MAT: Material = Material {
     metallic: 0.70,
     roughness: 0.16,
 };
-const ARROW_MAT: Material = Material {
-    color: ARROW_GOLD,
+const ARROW_GREEN_MAT: Material = Material {
+    color: ARROW_GREEN,
+    metallic: 0.0,
+    roughness: 0.35,
+};
+const ARROW_YELLOW_MAT: Material = Material {
+    color: ARROW_YELLOW,
     metallic: 0.0,
     roughness: 0.35,
 };
@@ -1044,6 +1073,76 @@ pub fn pick_square(camera: Camera, size_px: u32, px: f32, py: f32) -> Option<Squ
 // Scene parameters and render entry points
 // ---------------------------------------------------------------------------
 
+/// Which 2D arrow a 3D arrow mirrors (LOT 20A): `Hint` is the solid
+/// green hint/last-match-move arrow, `Thinking` the yellow thinking
+/// arrow. The kind travels with the arrow because the caller may send
+/// a thinking arrow with no hint present (coloring by position in the
+/// slice would paint it green).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrowKind {
+    Hint,
+    Thinking,
+}
+
+/// One analysis arrow (source square -> target square) with its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrow {
+    pub from: Square,
+    pub to: Square,
+    pub kind: ArrowKind,
+}
+
+/// World geometry of one arrow (LOT 20A fix): the shaft and head
+/// translations are anchored at the SOURCE square center — the pre-fix
+/// code emitted `dir * offset` from the board origin, displacing every
+/// arrow (tip included) by `-from_center`. The tip lands exactly on
+/// the target square center and the shaft starts 3 mm past the source
+/// center; both float at z 24.5..28.5 over the square-top plane.
+// `tip`/`tail` are read by the geometry test (production draws from
+// shaft_center/head_base), same diagnostic situation as
+// `project_square_center`.
+#[allow(dead_code)]
+struct ArrowGeom {
+    /// Shaft box center (world, z = arrow mid height).
+    shaft_center: [f32; 3],
+    /// Shaft half-length along the arrow direction.
+    shaft_half_len: f32,
+    /// Head prism origin (world): prism local x in [0, 16] along dir.
+    head_base: [f32; 3],
+    /// Direction unit vector (x, y).
+    dir: [f32; 2],
+    /// Tip point (x, y) — exactly the target square center.
+    tip: [f32; 2],
+    /// Shaft start point (x, y) = source center + dir * 3.
+    tail: [f32; 2],
+}
+
+fn arrow_geometry(from: Square, to: Square) -> Option<ArrowGeom> {
+    if from == to {
+        return None;
+    }
+    let (ax, ay) = square_center_mm(from);
+    let (bx, by) = square_center_mm(to);
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 24.0 {
+        return None;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    // Shaft: along-dir interval [3, len - 16]; head: [len - 16, len].
+    let shaft_half_len = (len - 19.0) / 2.0;
+    let shaft_c = (len - 13.0) / 2.0;
+    Some(ArrowGeom {
+        shaft_center: [ax + ux * shaft_c, ay + uy * shaft_c, 26.5],
+        shaft_half_len,
+        head_base: [ax + ux * (len - 16.0), ay + uy * (len - 16.0), 26.5],
+        dir: [ux, uy],
+        tip: [bx, by],
+        tail: [ax + ux * 3.0, ay + uy * 3.0],
+    })
+}
+
 /// Everything the renderer needs for one frame.
 pub struct SceneParams<'a> {
     /// Position to draw (typically the UI display board).
@@ -1060,8 +1159,8 @@ pub struct SceneParams<'a> {
     pub dest_tints: &'a [(Square, u8)],
     /// Square of the king in check (red tint).
     pub check_square: Option<Square>,
-    /// Analysis arrows (from, to); at most the first 2 are drawn.
-    pub arrows: &'a [(Square, Square)],
+    /// Analysis arrows (from, to, kind); at most the first 2 are drawn.
+    pub arrows: &'a [Arrow],
 }
 
 /// One-shot convenience render: allocates the image and returns RGBA
@@ -1446,35 +1545,41 @@ impl Renderer {
             );
         }
 
-        // Analysis arrows (at most 2).
-        for &(from, to) in params.arrows.iter().take(2) {
-            if from == to {
+        // Analysis arrows (at most 2) — LOT 20A overlay pass: flat
+        // 2D colors (green hint / yellow thinking), no shadow, no
+        // reflection, no scene depth test, so the arrow paints over
+        // the pieces standing on its end squares; geometry stays
+        // anchored at the square centers (see `arrow_geometry`).
+        // Drawn in reverse slice order (thinking first, hint last) so
+        // the green hint arrow wins where both coincide, as in 2D.
+        let arrow_fx = RasterFx {
+            unshaded: true,
+            ignore_depth: true,
+            ..RasterFx::none()
+        };
+        let n_arrows = params.arrows.len().min(2);
+        for idx in (0..n_arrows).rev() {
+            let arrow = params.arrows[idx];
+            let Some(geom) = arrow_geometry(arrow.from, arrow.to) else {
                 continue;
-            }
-            let (ax, ay) = square_center_mm(from);
-            let (bx, by) = square_center_mm(to);
-            let dx = bx - ax;
-            let dy = by - ay;
-            let len = (dx * dx + dy * dy).sqrt();
-            if len < 24.0 {
-                continue;
-            }
-            let rot = dy.atan2(dx);
-            let (cos, sin) = (rot.cos(), rot.sin());
+            };
+            let mat = match arrow.kind {
+                ArrowKind::Hint => &ARROW_GREEN_MAT,
+                ArrowKind::Thinking => &ARROW_YELLOW_MAT,
+            };
+            let rot = geom.dir[1].atan2(geom.dir[0]);
             // Shaft: x' in [3, len - 16], 10 wide, 4 tall, z 24.5..28.5.
-            let shaft_half = (len - 19.0) / 2.0;
-            if shaft_half > 0.5 {
-                let shaft_c = (len - 13.0) / 2.0;
+            if geom.shaft_half_len > 0.5 {
                 Self::rasterize(
                     &mut self.zbuf,
                     self.width,
                     &self.arrow_shaft,
-                    &ARROW_MAT,
-                    [shaft_half, 5.0, 2.0],
+                    mat,
+                    [geom.shaft_half_len, 5.0, 2.0],
                     rot,
-                    [cos * shaft_c, sin * shaft_c, 26.5],
+                    geom.shaft_center,
                     &vp,
-                    &piece_fx,
+                    &arrow_fx,
                     out,
                 );
             }
@@ -1484,12 +1589,12 @@ impl Renderer {
                 &mut self.zbuf,
                 self.width,
                 &self.arrow_head,
-                &ARROW_MAT,
+                mat,
                 [16.0, 11.0, 2.0],
                 rot,
-                [cos * (len - 16.0), sin * (len - 16.0), 26.5],
+                geom.head_base,
                 &vp,
-                &piece_fx,
+                &arrow_fx,
                 out,
             );
         }
@@ -1678,10 +1783,12 @@ impl Renderer {
                     }
                     let zc = w0 * sc[0].2 + w1 * sc[1].2 + w2 * sc[2].2;
                     let zi = (py as usize) * w + px as usize;
-                    if zc >= zbuf[zi] {
-                        continue;
+                    if !fx.ignore_depth {
+                        if zc >= zbuf[zi] {
+                            continue;
+                        }
+                        zbuf[zi] = zc;
                     }
-                    zbuf[zi] = zc;
                     // Interpolate position and normal, shade the pixel.
                     let p = [
                         w0 * wv[0][0] + w1 * wv[1][0] + w2 * wv[2][0],
@@ -1722,6 +1829,12 @@ impl Renderer {
                         col[0] += f0[0] * sp * shadow;
                         col[1] += f0[1] * sp * shadow;
                         col[2] += f0[2] * sp * shadow;
+                    }
+                    // LOT 20A arrow overlay: flat material color (the
+                    // arrow draw call passes no shadow/reflection, so
+                    // nothing shades or darkens it).
+                    if fx.unshaded {
+                        col = mat.color;
                     }
                     // LOT 19 planar reflection: horizontal top faces
                     // only (geometric up normal; the caller decides
@@ -2499,6 +2612,197 @@ mod tests {
             "FEN change did not regenerate the shadow map"
         );
         assert_eq!(renderer.reflection_passes(), 3);
+    }
+
+    // LOT 20A: arrow geometry is anchored at the square centers (the
+    // pre-fix translations omitted the source center, displacing the
+    // whole arrow by -from_center from the board origin).
+    #[test]
+    fn arrow_geometry_anchors_tail_and_tip_on_square_centers() {
+        for (f, t) in [("e2", "e4"), ("b1", "c3"), ("a1", "h8"), ("g8", "f6")] {
+            let geom = arrow_geometry(sq(f), sq(t)).expect("non-trivial arrow");
+            let (ax, ay) = square_center_mm(sq(f));
+            let (bx, by) = square_center_mm(sq(t));
+            assert!(
+                (geom.tip[0] - bx).abs() < 0.01 && (geom.tip[1] - by).abs() < 0.01,
+                "{f}->{t} tip {:?} != target center ({bx}, {by})",
+                geom.tip
+            );
+            assert!(
+                (geom.tail[0] - (ax + geom.dir[0] * 3.0)).abs() < 0.01
+                    && (geom.tail[1] - (ay + geom.dir[1] * 3.0)).abs() < 0.01,
+                "{f}->{t} tail {:?} != source center + dir*3",
+                geom.tail
+            );
+            // Shaft spans tail..head_base; head spans head_base..tip.
+            let shaft_end = [
+                geom.shaft_center[0] + geom.dir[0] * geom.shaft_half_len,
+                geom.shaft_center[1] + geom.dir[1] * geom.shaft_half_len,
+            ];
+            assert!(
+                (shaft_end[0] - geom.head_base[0]).abs() < 0.01
+                    && (shaft_end[1] - geom.head_base[1]).abs() < 0.01,
+                "{f}->{t} shaft end != head base"
+            );
+            let head_tip = [
+                geom.head_base[0] + geom.dir[0] * 16.0,
+                geom.head_base[1] + geom.dir[1] * 16.0,
+            ];
+            assert!(
+                (head_tip[0] - bx).abs() < 0.01 && (head_tip[1] - by).abs() < 0.01,
+                "{f}->{t} head tip != target center"
+            );
+        }
+        assert!(arrow_geometry(sq("e2"), sq("e2")).is_none());
+    }
+
+    fn arrow_axis_hits(
+        img: &[u8],
+        size: u32,
+        from: Square,
+        to: Square,
+        yellow: bool,
+    ) -> (usize, usize) {
+        // Sample the projected (z = 26.5) arrow axis; a sample hits
+        // when a matching pixel lies within 2 px of it.
+        let vp = viewport(Camera::default(), size);
+        let (ax, ay) = square_center_mm(from);
+        let (bx, by) = square_center_mm(to);
+        let (px0, py0) = project(&vp, [ax, ay, 26.5]).expect("from in front");
+        let (px1, py1) = project(&vp, [bx, by, 26.5]).expect("to in front");
+        let pred = |r: i32, g: i32, b: i32| {
+            if yellow {
+                r > 150 && g > 110 && r > b + 60 && g > b + 50
+            } else {
+                g > 100 && g > r + 25 && g > b + 10
+            }
+        };
+        let mut hits = 0usize;
+        let n = 41;
+        for i in 0..n {
+            let t = 0.08 + 0.84 * i as f32 / (n - 1) as f32;
+            let cx = (px0 + (px1 - px0) * t).round() as i64;
+            let cy = (py0 + (py1 - py0) * t).round() as i64;
+            let mut found = false;
+            for dy in -2i64..=2 {
+                for dx in -2i64..=2 {
+                    let (x, y) = (cx + dx, cy + dy);
+                    if x < 0 || y < 0 || x >= size as i64 || y >= size as i64 {
+                        continue;
+                    }
+                    let o = ((y as u32 * size + x as u32) * 4) as usize;
+                    if pred(
+                        img[o] as i32,
+                        img[o + 1] as i32,
+                        img[o + 2] as i32,
+                    ) {
+                        found = true;
+                    }
+                }
+            }
+            hits += found as usize;
+        }
+        (hits, n)
+    }
+
+    // LOT 20A: the hint arrow paints green over the pieces standing on
+    // both end squares (overlay pass, no scene depth test), and wins
+    // over a coinciding thinking arrow (2D layering).
+    #[test]
+    fn hint_arrow_is_green_overlay_over_occupied_squares() {
+        let board = Board::from_fen("7k/8/8/8/4P3/8/4P3/K7 w - - 0 1")
+            .expect("pawns on e2 and e4");
+        let size = 512u32;
+        let params = SceneParams {
+            board: &board,
+            size_px: size,
+            arrows: &[Arrow {
+                from: sq("e2"),
+                to: sq("e4"),
+                kind: ArrowKind::Hint,
+            }],
+            ..default_params(&board)
+        };
+        let img = render(&params);
+        let (hits, n) = arrow_axis_hits(&img, size, sq("e2"), sq("e4"), false);
+        assert!(
+            hits >= 38,
+            "green hint hits {hits}/{n} along e2->e4 (want >= 38)"
+        );
+        // Tip ROI: green pixels within 4 px of the projected tip,
+        // with the white pawn standing on e4.
+        let vp = viewport(Camera::default(), size);
+        let (bx, by) = square_center_mm(sq("e4"));
+        let (tx, ty) = project(&vp, [bx, by, 26.5]).expect("tip in front");
+        let mut tip_green = 0usize;
+        for y in (ty as i64 - 4)..=(ty as i64 + 4) {
+            for x in (tx as i64 - 4)..=(tx as i64 + 4) {
+                if (x as f32 + 0.5 - tx).powi(2) + (y as f32 + 0.5 - ty).powi(2)
+                    > 16.0
+                {
+                    continue;
+                }
+                let o = ((y as u32 * size + x as u32) * 4) as usize;
+                let (r, g, b) = (
+                    img[o] as i32,
+                    img[o + 1] as i32,
+                    img[o + 2] as i32,
+                );
+                if g > 100 && g > r + 25 && g > b + 10 {
+                    tip_green += 1;
+                }
+            }
+        }
+        assert!(tip_green >= 3, "tip ROI green px = {tip_green} (want >= 3)");
+        // Coinciding thinking arrow stays under the green hint.
+        let both = SceneParams {
+            arrows: &[
+                Arrow {
+                    from: sq("e2"),
+                    to: sq("e4"),
+                    kind: ArrowKind::Hint,
+                },
+                Arrow {
+                    from: sq("e2"),
+                    to: sq("e4"),
+                    kind: ArrowKind::Thinking,
+                },
+            ],
+            ..params
+        };
+        let img2 = render(&both);
+        let (ghits, _) = arrow_axis_hits(&img2, size, sq("e2"), sq("e4"), false);
+        let (yhits, _) = arrow_axis_hits(&img2, size, sq("e2"), sq("e4"), true);
+        assert!(
+            ghits >= 38 && yhits == 0,
+            "overlap: green {ghits}, yellow {yhits} (want green on top)"
+        );
+    }
+
+    // LOT 20A: a thinking arrow with no hint present stays yellow
+    // (kind travels with the arrow, not with its slice position).
+    #[test]
+    fn thinking_arrow_alone_is_yellow_not_green() {
+        let board = Board::startpos();
+        let size = 512u32;
+        let params = SceneParams {
+            board: &board,
+            size_px: size,
+            arrows: &[Arrow {
+                from: sq("b8"),
+                to: sq("c6"),
+                kind: ArrowKind::Thinking,
+            }],
+            ..default_params(&board)
+        };
+        let img = render(&params);
+        let (yhits, n) = arrow_axis_hits(&img, size, sq("b8"), sq("c6"), true);
+        let (ghits, _) = arrow_axis_hits(&img, size, sq("b8"), sq("c6"), false);
+        assert!(
+            yhits >= 38,
+            "yellow thinking hits {yhits}/{n} along b8->c6 (want >= 38)"
+        );
+        assert_eq!(ghits, 0, "thinking arrow must not paint green");
     }
 
     #[test]

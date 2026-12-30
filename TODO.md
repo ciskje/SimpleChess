@@ -12,6 +12,51 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: 3D arrows invisible/misplaced — owner report 2026-12-30
+      ("le frecce verdi non compaiono, e comunque non sembrano essere
+      corrette come posizione"): diagnosis split in three halves —
+      (1) absence was displacement: the arrows were drawn, but the
+      shaft/head translations in `render3d.rs` (pre-fix lines
+      1475/1490) emitted `dir*offset` from the board origin instead of
+      source-center + `dir*offset`, so every arrow (tip included) sat
+      at the origin-anchored segment; pre-fix GUI (debug port 8766,
+      isolated APPDATA, never ESC; C:/Temp/opencode/lot20-pre-shots):
+      hint b1c3 green hits 41/41 on the expected segment in 2D vs
+      0/41 in 3D, gold 41/41 on the wrong origin segment, board
+      green 0 px / gold 277 px. (2) color: one shaded gold material
+      for both arrows vs the 2D green hint `#28b450` / yellow thinking
+      `#eab308` (no safe/capturable distinction exists for arrows in
+      2D — that code is destination tints only). (3) occlusion: the
+      z 24.5..28.5 shaft/head were depth-tested and shadow-receiving
+      via `piece_fx`, i.e. inside the piece bases (pawn base r17,
+      z 0..4 local) at both end squares. Adapter
+      (`slint_ui/refresh.rs`) was verified correct (hint first,
+      thinking second, internal squares; no from/to swap, flipped
+      irrelevant — the mesh and board share world coordinates).
+      Fix (render3d.rs + refresh wiring only): `arrow_geometry()`
+      anchored at the source center (tip exactly on the target
+      center, shaft [3, len-16]); `Arrow{from,to,kind}` with
+      `ArrowKind::{Hint,Thinking}` so a lone thinking arrow stays
+      yellow; dedicated overlay pass — flat exact 2D colors, no
+      shadow, no reflection, no scene depth test, drawn
+      thinking-first/hint-last so green wins overlaps (2D layering);
+      arrows remain excluded from the shadow-map casters and the
+      reflection pass as before — done in 0.15.0: Verified: cargo
+      test --release 359 passed (356 + 3 new: arrow geometry
+      tail/tip/head-base anchoring on e2e4/b1c3/a1h8/g8f6, green hint
+      overlay over pawns standing on e2 AND e4 with tip-ROI green
+      present + green-over-yellow overlap, lone thinking arrow
+      yellow-not-green), 0 failed, 1 ignored, 0 warnings (forced
+      rebuild); --selfcheck PASS; check_release ALL CHECKS OK
+      (version=0.15.0.359); GUI post-fix 2026-12-30
+      (C:/Temp/opencode/lot20-shots): 3D hint b1c3 green 41/41 on the
+      expected segment (board green 439 px, gold 0; wrong-origin
+      segment 0/0), Analysis thinking b8c6 yellow 41/41 (green 0),
+      shadows still readable behind pieces, click e2 selected +
+      e2e4 played in 3D, toggle off returns the 2D board
+      pixel-identical (diff 0); real settings md5
+      cd638497…2964 untouched/restored, engines untouched
+
 - [x] `ui`: dynamic shadows + planar reflections on the 3D board — owner
       request 2026-12-30 ("qualcosa di un poco più sofisticato, la
       possibilità di aggiungere delle ombre e riflessi sulla
