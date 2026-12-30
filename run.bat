@@ -51,7 +51,25 @@ rem --- subroutines (callers resume after call) ---
 set "HAVE_MSVC="
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%VSWHERE%" exit /b 0
-for /f "usebackq delims=" %%i in (`"%VSWHERE%" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find "MSVC\**\bin\Hostx64\x64\cl.exe" 2^>nul`) do set "HAVE_MSVC=1"
+rem cl.exe lives under VC\Tools\MSVC\<version>\bin\Hostx64\x64, so the
+rem -find pattern must include the VC\Tools\ prefix ("MSVC\**\..." alone
+rem never matches); the component id is VC.Tools.x86.x64 (not x86_64).
+rem The query must NOT run inside a FOR /F backquoted command: cmd splits
+rem the quoted vswhere path there and tries to run "C:\Program", so the
+rem old line silently matched nothing. Run it direct, capture to a temp
+rem file, and read the file with FOR /F instead.
+set "VSWHERE_OUT=%TEMP%\simplechess-vswhere-%RANDOM%.txt"
+"%VSWHERE%" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find "VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe" > "%VSWHERE_OUT%" 2>nul
+if exist "%VSWHERE_OUT%" for /f "usebackq delims=" %%i in ("%VSWHERE_OUT%") do set "HAVE_MSVC=%%i"
+del /f /q "%VSWHERE_OUT%" >nul 2>&1
+if defined HAVE_MSVC echo info: MSVC build tools found at %HAVE_MSVC%, using the default MSVC toolchain. 1>&2
+if defined HAVE_MSVC exit /b 0
+rem Fallback for installs that do not report the component above: look for
+rem the same cl.exe path without the -requires filter.
+"%VSWHERE%" -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe" > "%VSWHERE_OUT%" 2>nul
+if exist "%VSWHERE_OUT%" for /f "usebackq delims=" %%i in ("%VSWHERE_OUT%") do set "HAVE_MSVC=%%i"
+del /f /q "%VSWHERE_OUT%" >nul 2>&1
+if defined HAVE_MSVC echo info: MSVC build tools found at %HAVE_MSVC%, using the default MSVC toolchain. 1>&2
 exit /b 0
 :find_gnu
 set "GNU_TOOLCHAIN="

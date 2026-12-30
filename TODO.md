@@ -12,6 +12,29 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `build`: run.bat must pick the MSVC toolchain — owner report
+      2026-12-30: run.bat falls back to GNU while shell builds use the
+      rustup-default MSVC (double full rebuilds across two target
+      dirs) — done 2026-12-30: Verified: vswhere probes — (a)
+      VC.Tools.x86_64 empty with/without -find; (b) VC.Tools.x86.x64
+      (already in run.bat) matches installationPath but the old -find
+      "MSVC\**\bin\Hostx64\x64\cl.exe" never matches (real path:
+      VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\cl.exe) and the FOR /F
+      backquoted command splits the quoted vswhere path ("C:\Program"
+      not found, hidden by 2>nul), so HAVE_MSVC was never set; (c)
+      -latest -products * -find **\cl.exe returns real cl.exe paths.
+      Patch (find_msvc only): direct vswhere query with -find
+      "VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe" captured to a %TEMP%
+      file and read with FOR /F, plus a no--requires fallback query;
+      GNU fallback, CARGO_TARGET_DIR handling and cargo run unchanged.
+      run.bat --selfcheck x2: MSVC info line with the cl.exe path, no
+      "using gnu toolchain", run1 full MSVC build in
+      C:\temp\simplechess-target 60s exit 0 SelfCheck passed (counter
+      361->362), run2 incremental 2s exit 0 SelfCheck passed; GUI
+      smoke via run.bat (isolated APPDATA, feedback port 8765
+      ping/state/quit, exit 0, no residual process, real settings md5
+      unchanged); check_release ALL CHECKS OK (version=0.15.0.362);
+      git diff --check clean; run.bat CRLF preserved
 - [x] `ui`: wgpu GPU backend for the 3D board view (LOT 20B) — owner
       request 2026-12-30 ("prevedi wgpu come motore"): ported the 3D
       renderer to wgpu (Vulkan Windows/Linux, Metal macOS, DX12
