@@ -12,6 +12,20 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: pinned header proportions changed by the scrollbar fix — owner
+      report 2026-12-30: nested header wrapper stretches the status box and
+      row spacing; restore direct header children (scrollbar gutter stays
+      only in the scroll body) — done in 0.14.0.0 (in development): wrapper
+      removed, header children direct children of the column again; the
+      14px scrollbar gutter lives only in the ScrollView (padding-right),
+      header spans the full column width — Verified: cargo test --release
+      341 passed / 0 failed (0 warnings), --selfcheck passed, pixel-measured
+      via debug port 8766 (2026-12-30): status box 92→28px @1240x798 and
+      35→28px @900x618, Score→Depth gap 41→8px / 11→8px, header right edge
+      +14px (= full column width; default window matches the pre-lot12
+      baseline 889..1333, status 28px), header divider y 451→257px in both
+      phases, 14px gutter strip has zero bright pixels (no overlap);
+      tools/check_release.py ALL CHECKS OK
 - [x] `menus`: Hint shortcut = H (owner decision 2026-12-30) — menu shows
       the H shortcut; bare h and shift+h (H) both trigger Hint except
       while the FEN text field has focus (Ctrl/Alt/Meta+H never trigger)
