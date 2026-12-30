@@ -60,8 +60,9 @@ If anything here is ambiguous, choose the simplest legal behavior
 satisfying the contract and note the assumption in a code comment and
 in your final report. Do not edit any file other than
 `src/engines/multicore/<engine-id>.rs` and
-`src/engines/singlecore/<engine-id>sc.rs` (registration is done by the
-integrator after delivery — see §6).
+`src/engines/singlecore/<engine-id>sc.rs` (registration is done by
+the integrator after delivery — the authoring session performs no
+integration work at all, see §6).
 
 ## 1. What you are building
 
@@ -487,16 +488,34 @@ must find, never *how*.)
 
 ## 6. Delivery & registration (integrator steps, not yours)
 
+**Landing is the integrator's job, never the author's** (owner
+decision 2026-12-30: AI authors do not integrate). An authoring
+session never integrates: no registration, no edits to the registry /
+module lists / `l10n.rs` / `TODO.md` / `CHANGELOG.md` / any other
+project document, and no branch, worktree or merge to land its own
+engine. It delivers exactly the two engine files plus its report.
+The integrator — in a separate session — lands deliveries in the main
+checkout, one engine at a time, in sequence: registration,
+verification and record-keeping (the steps below). Multiple authors
+working in parallel therefore produce deliveries that are queued for
+the integrator — never concurrent integration.
+
 After you deliver both files (`src/engines/multicore/<engine-id>.rs`
 and `src/engines/singlecore/<engine-id>sc.rs`) and report, the
 integrator:
 
-1. Checks that `<engine-id>`, `<Author>`, `<Name>` and the file names
-   are derived from the writing AI's model name (header rule), then
-   adds the `engine.<engine-id>.desc` and `engine.<engine-id>sc.desc`
-   rows to `src/l10n.rs` (all five languages each) and both ids
-   (`"<engine-id>"`, `"<engine-id>sc"`) to the registry in
-   `src/engines/mod.rs` (`all_engines()` + `create_engine()` arms).
+1. **Prep (before handing this spec to the author)**: fill in the
+   template values (`<engine-id>`, `<Author>`, `<Name>`, file names)
+   and add the `engine.<engine-id>.desc` and
+   `engine.<engine-id>sc.desc` rows to `src/l10n.rs` (all five
+   languages each). **Landing (after delivery)**: check that the
+   delivered names and file names are derived from the writing AI's
+   model name (header rule), add the two desc rows only if the prep
+   step had not already added them, and register both ids
+   (`"<engine-id>"`, `"<engine-id>sc"`) in the registry — including
+   the module lists `src/engines/multicore/mod.rs` and
+   `src/engines/singlecore/mod.rs` plus `src/engines/mod.rs`
+   (`all_engines()` + `create_engine()` arms).
 2. Runs the project conformance loop (it automatically covers every
    registered engine, both variants included: mate-in-1, free queen,
    legality, tiny-deadline complete fallback), `--selfcheck`, and `--diag` (per-engine
@@ -504,10 +523,15 @@ integrator:
 3. Records the delivery in `TODO.md`/`CHANGELOG.md` with your engine
    version from `info()`.
 
-Do not edit `mod.rs`, `app.rs`, `main.rs`, `l10n.rs`, `settings.rs` or
-any other file in your session. If the contract in §2 seems to force
-you to look at a forbidden file, stop and report the ambiguity instead
-of opening it.
+Do not integrate or register in any way from your authoring session:
+no registry edits, no module-list edits, no `l10n.rs`, `TODO.md`,
+`CHANGELOG.md`, `README.md`, `PLAN.md` or `AGENTS.md` changes, and no
+landing branch/worktree/merge for your engine. Do not edit `mod.rs`,
+`app.rs`, `main.rs`, `l10n.rs`, `settings.rs` or any other file in
+your session — the session ends with the delivery of the two engine
+files plus your report. If the contract in §2 seems to force you to
+look at a forbidden file, stop and report the ambiguity instead of
+opening it.
 
 ## 7. Suggested session prompt (after filling in the three values)
 
@@ -522,7 +546,9 @@ read the search / evaluation implementation in src/engine.rs
 EngineConfig) or PLAN.md sections 5.3-5.5/5.9, and do not use git
 history to recover any of that code. Allowed: ENGINE_SPEC.md itself
 and the public API of src/board.rs (§2.3 of the spec). Include the
-§4 conformance tests inside both files. Edit no other file.
+§4 conformance tests inside both files. Edit no other file:
+registration/integration is not the author's job in any form —
+landing happens afterwards, by the integrator (§6).
 Before designing the evaluation, research modern chess-engine
 evaluation techniques on the web (the spec deliberately lists none):
 this is required, §5. When done, run `cargo test --release` filtered
