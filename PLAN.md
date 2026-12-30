@@ -1255,7 +1255,39 @@ menu title: at the fixed 88 px chip width the full title clips
 worse), while the Game-menu title keeps the whole wording. The
 Analysis engine remains
 selectable from the Game menu only (no panel combo, standing
-decision).
+decision — superseded for Analysis mode by LOT 24 below).
+
+**Single-row Turn+Score+Depth measured infeasible; Analysis-mode
+engine combo (owner requests 2026-12-30, LOT 24)**: (1) The request
+"Turn, Score and Depth on the same row" was measured before coding
+(PIL lot-12 method, 12 px semibold labels / 14 px semibold values,
+calibrated against the rendered GUI within 1–2 px at the 344 px
+column minimum, 332 px usable). Per-field chip minima (longest of the
+five languages + 14 px chip padding/border): Turn 60 px (fr *Trait
+aux*, 46 px), Score 74 px (es *Puntuación*, 60 px), Depth 80 px (es
+*Profundidad*, 66 px). With the row spacing already reduced 6→4 px
+(the only admitted compromise) the values have 98 px: the turn colour
+alone takes 51 px in de (*Schwarz*, measured on the GUI), 45 px in es
+(*Blancas*), before score ("+0.40", 37 px; bounded "+12.34", 43 px)
+and depth ("64", 16 px) — the DE normal-state total is 338 px > 332,
+and the check state (turn value + localized `app.check` suffix, de
+"Schwarz — Schach!" 121 px measured) totals 389–408 px in every
+language. Truncating labels/values or splitting the layout by
+language is not acceptable, so the LOT 23 layout stays exactly as it
+is: Turn row (88 px chip), conditional message row, Score+Depth row.
+(2) "In Analysis the engine selection is missing too": in Analysis
+(mode 2) the pinned header gains a combo row right after Multi-core
+(where Opponent sits in mode 0): an 88 px chip carrying the existing
+`app.mode_analysis` mode label (`root.mode-labels[2]`; the full
+`app.analysis_engine` title measures 82–96 px and clips at 88 px, like
+the LOT 23 opponent title) plus a 32 px ComboBox over the same
+`analysis-choices` model as the Game-menu Analysis engine submenu
+(Auto first). Combo index 0 maps to `analysis-changed(-1)` (Auto) and
+index i>0 to `analysis-changed(i-1)` — the exact menu activation
+mapping — so both surfaces drive the one handler and mirror each
+other through the existing menu-models signature/countdown. Modes
+0/1/3/4 are unchanged (Opponent in mode 0, White/Black in modes 1/4,
+no engine row in Two players).
 
 **Glossy-glass 3D pieces (owner request 2026-12-30, LOT 22)**:
 both the software rasterizer and the wgpu backend shade the pieces

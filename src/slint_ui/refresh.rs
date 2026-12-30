@@ -387,6 +387,14 @@ fn refresh_mode_and_indices(ui: &AppWindow, state: &UiState) {
         state.settings.analysis_engine.as_str()
     };
     ui.set_analysis_index(engine_index(analysis_id, multicore));
+    // LOT 24: panel combo index into `analysis-choices` (0 = Auto,
+    // i > 0 = engine i-1) — the same offset the menu items use, so
+    // menu checkmark and combo selection always agree.
+    ui.set_analysis_combo_index(if state.settings.analysis_engine == "auto" {
+        0
+    } else {
+        engine_index(analysis_id, multicore) + 1
+    });
     ui.set_language_index(language_index(&state.settings.language));
     ui.set_theme_index(theme_index(&state.settings.theme));
     ui.set_win_theme(state.settings.theme.as_str().into());

@@ -163,7 +163,9 @@ Game:       Hint (H)
             White engine ▸ / Black engine ▸ ✓<each engine>     (Engine vs engine and
                                                                Tournament; mirrors the panel
                                                                White/Black selectors; radio)
-            Analysis engine ▸ ✓Auto / ✓<each registered engine> (every mode; radio)
+            Analysis engine ▸ ✓Auto / ✓<each registered engine> (every mode; radio;
+                                                               mirrored by the pinned-header
+                                                               combo in Analysis mode, LOT 24)
 View:       ✓ Automatic analysis | ✓ Coach | ✓ Visual hints |
             ✓ Destination colors | ✓ 3D board | ✓ Shadows | ✓ Reflections
                                                                (checkable, persisted)
@@ -408,7 +410,8 @@ appears in the file):
   `PlayerColor` (`"white"|"black"|"random"`),
   `OpponentEngine` (`"qwen4sc"`), `AnalysisEngine` (`"auto"`: second
   match engine in Engine vs Engine mode, otherwise the first engine of
-  the active core pool; only selectable from the Game menu),
+  the active core pool; selectable from the Game menu and, in Analysis
+  mode, from the mirrored pinned-header combo, LOT 24),
   `MatchWhite`/`MatchBlack` (`"qwen4sc"`/`"glimmersc"`),
   `MatchGames` (2, presets 2–128), `MatchDelayMs` (0/500/1500),
   `BudgetTime` (false), `BudgetDepth` (2: 1/2/4/8), `BudgetTimeMs`

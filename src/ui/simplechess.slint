@@ -368,6 +368,10 @@ export component AppWindow inherits Window {
     in-out property <int> player-color: 0;
     in-out property <int> opponent-index: 0;
     in-out property <int> analysis-index: 0;
+    // LOT 24: ComboBox index into `analysis-choices` (0 = Auto,
+    // i > 0 = engine i-1), kept in sync by Rust from the settings so
+    // the panel combo mirrors the Game-menu Analysis engine submenu.
+    in-out property <int> analysis-combo-index: 0;
     in-out property <int> language-index: 0;
     in-out property <int> theme-index: 0;
     in-out property <int> board-3d-renderer-index: 0;
@@ -1497,6 +1501,35 @@ export component AppWindow inherits Window {
                         current-index <=> root.opponent-index;
                         selected => {
                             root.opponent-changed(self.current-index);
+                        }
+                    }
+                }
+                // LOT 24: Analysis-engine selector in the panel
+                // (owner report 2026-12-30: "anche in analysis manca
+                // la selezione dell'engine"), mode 2 only, in the same
+                // slot where Opponent sits in mode 0. Same model and
+                // same callback (with the menu's index mapping: combo
+                // 0 = Auto = -1, combo i = engine i-1) as the Game-menu
+                // Analysis engine submenu, so menu and panel mirror
+                // each other. The chip carries the short existing mode
+                // label: the full `app.analysis_engine` title measures
+                // 82-96px and clips at the fixed 88px chip width (like
+                // the LOT 23 opponent title), while the menu title
+                // stays whole.
+                if root.mode == 2: HorizontalLayout {
+                    spacing: 8px;
+                    LabelChip {
+                        width: root.label-chip-width;
+                        text: root.mode-labels[2];
+                    }
+                    ComboBox {
+                        height: 32px;
+                        horizontal-stretch: 1;
+                        min-width: 70px;
+                        model: root.analysis-choices;
+                        current-index <=> root.analysis-combo-index;
+                        selected => {
+                            root.analysis-changed(self.current-index == 0 ? -1 : self.current-index - 1);
                         }
                     }
                 }

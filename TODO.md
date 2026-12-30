@@ -12,6 +12,80 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: LOT 24 single Turn+Score+Depth header row and Analysis-mode
+      analysis-engine combo in the pinned panel — owner requests
+      2026-12-30: (a) "Turn Score e Depth li voglio sulla stessa riga":
+      one 28px row `[Turn chip][value][Score chip][value][Depth chip]
+      [value]` in the pinned header, chip widths sized per label on the
+      longest of the 5 languages (PIL lot-12 method) so chips+values+
+      spacing fit the 332px usable width at the 344px column minimum in
+      every language (admitted fallback: row spacing 6→4, never
+      truncation; if it cannot fit in some language the lot-23 two-row
+      layout stays and the measurements are reported); show-score off
+      keeps only the Turn group at the same row height; the conditional
+      message row stays below unchanged; (b) "anche in analysis manca la
+      selezione dell'engine": in Analysis mode (mode 2) the pinned
+      header gains an Analysis combo row (chip + ComboBox over the same
+      `analysis-choices` model and `analysis-changed` callback as the
+      Game menu, Auto first, menu checkmark mirroring panel choices and
+      vice versa). Intent in PLAN.md §6.3 before code. Evidence/repro:
+      PIL per-language chip/value width table; GUI screenshots at 900px
+      EN/DE/ES (one readable row, no truncated label/value), check/mate
+      FEN showing the check suffix in the combined row plus the message
+      row with no overflow (EN+ES), Analysis combo visible in mode 2
+      with Auto, changed via a real dropdown click (isolated-profile
+      settings + log/state consistent), menu↔panel sync and menu
+      re-click checkmark regression, combo absent in modes 0/1/3/4 with
+      Opponent/White-Black rows unchanged, 3D toggle+drag / Hint arrow /
+      2D click-to-move regressions — done in 0.15.0: Verified: PART A
+      STOPPED under the pre-agreed stop condition (measured before
+      coding; intent + table in PLAN.md §6.3). Per-field chip minima
+      (longest of the 5 languages + 14 px chip padding/border): Turn
+      60 px (fr *Trait aux* 46 px, GUI-measured), Score 74 px (es
+      *Puntuación* 60 px, GUI), Depth 80 px (es *Profundidad* 66 px,
+      GUI). With the row spacing already at the admitted 6→4 floor the
+      three values have 98 px, but the plain turn colour alone is de
+      *Schwarz* 51 px (GUI-measured; es *Blancas* 45 px, fr *Blancs*
+      38 px, all GUI) + score "+0.40" 37 px + depth "64" 16 px → DE
+      normal-state total 338 px > 332 px usable; the check state (de
+      "Schwarz — Schach!" 121 px GUI-measured) totals 389–408 px in
+      every language. PIL Segoe Semibold (lot-12 method) calibrated
+      within 1–2 px against rendered GUI text widths. The LOT 23
+      two-row layout stays unchanged (no truncation, no per-language
+      layout). PART B shipped: mode-2 Analysis combo right after
+      Multi-core (88 px chip `root.mode-labels[2]` — the full
+      `app.analysis_engine` title measures 82–96 px and clips at
+      88 px) over `root.analysis-choices` with the menu's exact index
+      mapping (combo 0 → `analysis-changed(-1)` Auto, i → i-1) into
+      the same handler; new `analysis-combo-index` published from the
+      settings in `refresh_mode_and_indices`, so menu and panel mirror
+      each other through the existing menu-models signature/countdown.
+      GUI check 2026-12-30 (debug port, APPDATA isolated in
+      C:/Temp/opencode/lot24-profile, never ESC; test window topmost
+      over a concurrently maximized instance): mode 0 Opponent present
+      / Analysis absent (EN+ES, ES chips *Puntuación*/*Profundidad*
+      whole); EN scholar's-mate FEN Turn "Black — Check!" + message
+      row "Checkmate — White wins", ES "Negras — ¡Jaque!" + "Jaque
+      mate — ganan Blancas", plain-check EN Turn-only, no overflow at
+      900; mode-2 combo shows Auto, real dropdown click picked
+      Qwen4-MXFP8 (`AnalysisEngine=qwen4mxfp8sc`, thinking-engine row
+      matched), Game ▸ Analysis engine submenu checkmark on
+      Qwen4-MXFP8, re-activating the selected menu item kept the
+      checkmark, menu pick of Argon updated combo + settings
+      (`argon`); mode match White/Black present / Analysis absent;
+      mode two no engine rows; header turquoise dividers identical
+      before/after (y 251/368 at 900); regressions: Hint green arrow
+      d2d4, View-menu 3D on with the hint arrow in 3D, orbital drag
+      board-region diff 67149 px, 3D off, 2D click-to-move e2e4 in
+      history. cargo test --release 365 passed, 0 failed, 1 ignored,
+      0 warnings (forced rebuild via `cargo clean -p simplechess`);
+      `--selfcheck` PASS; check_release ALL CHECKS OK
+      (version=0.15.0.376); git diff --check clean; engines untouched
+      (no src/engines diff). Note: the real settings md5 changed
+      during the lot because the owner's own concurrently running
+      instance closed and wrote its bounds (1241×942, mode match,
+      3D on); the isolated profile never wrote the real file and
+      nothing was restored over it
 - [x] `ui`: LOT 23 board tooltips removed, Turn as InfoRow, opponent
       selector in VsEngine — owner reports 2026-12-30: (a) "togli il
       tooltip sulla scacchiera che è fastidioso dato che il mouse è
