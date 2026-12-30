@@ -1548,7 +1548,12 @@ The *Hint* button (visible on the user's turn or in Analysis) sets
 draw the green arrow on candidate 1 and show its PV in the "line"
 row (§6.3). If `analysis_on` is already active you may reuse the
 latest candidates without a new search: pick the simpler path and
-document it with a comment.
+document it with a comment. The keyboard shortcut `H` triggers the
+same action (owner decision 2026-12-30): bare `h` and `shift+h` (`H`)
+both work, and the Game menu shows the `H` suffix. It is ignored while
+the FEN text field has focus (the field lives in a separate window, so
+the main window never sees those keypresses — structural), and
+Ctrl/Alt/Meta+H never trigger it.
 
 ### 7.2 Coach — classification of the user's move
 

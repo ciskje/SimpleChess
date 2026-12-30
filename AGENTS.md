@@ -152,7 +152,7 @@ File:       New game as White (Cmd+N) | New game as Black | New game (random col
             — | Load position… (Cmd+O, focuses the FEN field) |
                Save game… (Cmd+Shift+S) | Load game… (same Game files dialog)
                Copy FEN | PGN… (Cmd+S, opens the export dialog) | — | Exit (Cmd+Q)
-Game:       Hint (shortcut undecided — see below)
+Game:       Hint (H)
             — | Undo move (Cmd+Z) | Flip board | —
             ○ Against engine / ○ Engine vs engine / ○ Analysis /
             ○ Two players / ○ Tournament                       (round radios in the mode
@@ -207,10 +207,12 @@ Normative details:
   tapered evaluation/PST, …; twins share the base list, multi-core
   adds the deterministic parallel root search).
 
-Open question (recorded in `QUESTIONS.md`): the Hint shortcut has
-no key yet — the menu shows Hint without a shortcut suffix.
-Candidates: `S` key (board-focused), `Cmd/Ctrl+H`. Do not ship a
-menu item advertising a shortcut that does not exist.
+Hint shortcut decided (owner decision 2026-12-30): `H` from the
+keyboard — bare `h` and shift+`h` (`H`) both trigger Hint, the Game
+menu shows the `H` suffix. The shortcut is ignored while the FEN text
+field has focus (the field lives in the separate load-position window,
+so the main window never sees the keypress — structural), and
+Ctrl/Alt/Meta+H never trigger it.
 
 ## Languages (EFIGS)
 

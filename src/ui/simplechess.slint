@@ -525,6 +525,20 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: root.hint-label;
                 enabled: root.can-hint;
+                // Owner decision 2026-12-30: bare h AND shift+h (H) both
+                // trigger Hint; Ctrl/Alt/Meta+H never do. `Shift?` sets
+                // ignore_shift, so the shortcut matches the key with or
+                // without Shift (Slint copies the event's shift state into
+                // the expected modifiers); the other modifiers still have
+                // to match exactly, so Ctrl/Alt/Meta+H is rejected. The
+                // native accelerator text stays "H" (an ignored modifier
+                // contributes nothing to the display). This fires via the
+                // focus-independent menubar-shortcut path, so it works
+                // from anywhere in the window. The FEN text field lives
+                // in the separate FenDialogWindow, so while it has focus
+                // the main window never sees the keypress — the "ignored
+                // while the FEN field has focus" exception is structural.
+                shortcut: @keys(Shift? + H);
                 activated => {
                     root.hint();
                 }
@@ -685,6 +699,14 @@ export component AppWindow inherits Window {
             } else if (event.text == Key.F1) {
                 root.f1-pressed();
                 accept
+            // Note: the Hint shortcut (h / H, owner decision 2026-12-30)
+            // is deliberately NOT handled here: it lives on the Game-menu
+            // MenuItem as @keys(Shift? + H) and fires via the
+            // focus-independent menubar-shortcut path for bare h and
+            // shift+h alike. A FocusScope capture branch was tried first
+            // and removed: it never fired in this window (no focus item
+            // until something is focused), while the menubar path needs
+            // no focus at all.
             } else {
                 reject
             }

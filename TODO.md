@@ -12,6 +12,23 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `menus`: Hint shortcut = H (owner decision 2026-12-30) — menu shows
+      the H shortcut; bare h and shift+h (H) both trigger Hint except
+      while the FEN text field has focus (Ctrl/Alt/Meta+H never trigger)
+      — done in 0.14.0.0 (in development): single mechanism, Game > Hint
+      MenuItem `shortcut: @keys(Shift? + H)` (a FocusScope capture branch
+      was tried first and removed — it never fired without a focused
+      item, while the menubar-shortcut path is focus-independent);
+      Verified: GUI matrix via debug port 2026-12-30 — native menu
+      enumeration shows `Hint\tH` (+ popup OCR); menu click, bare `h`
+      and `shift+h` each fire exactly one hint search (one `analysis …`
+      log line, `hint_move` set, no double-trigger); `ctrl+h` no-op
+      (state fields unchanged, 0 lines); `h` ignored while the opponent
+      thinks (16 s budget, opponent then answers); `h` typed into the
+      FEN field reaches the field (pixel diff) but triggers nothing —
+      the field lives in a separate window (structural exclusion);
+      release cargo test 341 passed, 0 failed, 0 warnings (forced
+      rebuild); --selfcheck PASS; tools/check_release.py ALL CHECKS OK
 - [x] `ui`: right-column scrollbar overlaps labels/text — owner report
       2026-12-30: the right column's vertical scrollbar draws over the
       texts (fluent overlay bar, 14px wide, at the scroll viewport's
