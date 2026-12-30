@@ -12,7 +12,7 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
-- [ ] `ui`: native menu ESC-close leaves the UI thread unresponsive until
+- [x] `ui`: native menu ESC-close leaves the UI thread unresponsive until
       the next real OS input — evidence: debug-port ping times out after
       ESC (10 s), single click wakes instantly; reproduced on pre-revision
       HEAD 3159bc2 (2026-12-29). LOTTO 10 watchdog attempt REMOVED
@@ -30,6 +30,9 @@ version + `Verified:` evidence and are deleted at each release
       wake at a provably inert client-area point, or fix the hang at the
       winit/muda level (blocked synchronous SendMessage in
       GUI_INMENUMODE, RIP stable at NtUserMessageCall)
+      Closed by owner decision (2026-12-30) as an accepted limitation,
+      not fixed: the freeze is visible and any real click outside recovers
+      instantly; watchdog attempts (lots 9-11) were removed.
 - [x] `ui`: uniform control heights (buttons/dropdowns/chips same row) —
       owner report 2026-12-29: buttons and dropdowns visibly different
       heights: one 32px standard control height everywhere — chips
