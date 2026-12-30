@@ -5,7 +5,7 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.14.0.0 in development
+## v0.15.0.0 — 2026-12-30
 
 - **UI revision: slint_ui split, signature-guarded refresh, audit
   cleanup, right-panel reorder and uniform control heights** (owner
@@ -24,7 +24,10 @@ Release notes on GitHub mirror these sections in English.
   control height on every row (chips 26→32, explicit heights on panel
   rows and dialogs, in-row measurement ±0px); post-review fixes:
   structural thinking sentinel, `engine_name_of` served from the
-  cache, explicit dialog heights. Verified: release `cargo test` 341
+  cache, explicit dialog heights. The native-menu ESC-close freeze
+  investigated across lots 9-11 is closed as an accepted limitation:
+  the freeze is visible and any real click wakes the UI immediately;
+  no watchdog ships in the released code. Verified: release `cargo test` 341
   passed, 0 failed, 0 warnings (forced rebuild); `--selfcheck` PASS;
   gate ALL CHECKS OK (`version=0.14.0.334`); GUI per-mode/menu/thinking
   screenshots (2026-12-29).
@@ -40,7 +43,7 @@ Release notes on GitHub mirror these sections in English.
   (was ply labelled as moves), the progress callback reports only the
   top MultiPV candidates, and the hot path uses
   `Board::play_trusted` (same moves). No app version change (rides
-  unreleased 0.14.0.0). Verified: release `cargo test` 331 passed,
+  0.15.0.0). Verified: release `cargo test` 331 passed,
   0 failed; forced-rebuild `cargo build --release` 0 warnings;
   `--selfcheck` PASS; `--diag` depth 3 twins identical node-for-node
   (startpos 9231 nodes, best b1c3 +0.44, mc 5 ms / sc 20 ms; kiwipete
@@ -105,8 +108,8 @@ Release notes on GitHub mirror these sections in English.
   README/PLAN/AGENTS lists and the ENGINE_SPEC naming example
   restored; `Board::king_square` stays removed (the redone engines
   do not use it) and one unused-import warning in the single-core
-  twin was fixed at landing. No app version change (rides unreleased
-  0.14.0.0). Verified: release `cargo test` 309 passed, 0 failed;
+  twin was fixed at landing. No app version change (rides
+  0.15.0.0). Verified: release `cargo test` 309 passed, 0 failed;
   forced-rebuild `cargo build --release` 0 warnings; `--selfcheck`
   PASS (both twins: mate in 1, free queen, 1 ms deadline complete
   ranking); `--diag` depth 3 twins identical node-for-node (startpos
@@ -179,8 +182,8 @@ Release notes on GitHub mirror these sections in English.
   lockstep); deadline expiry returns a complete ranking, only
   cancellation returns `None`. Registered in UI selector order after
   `qwen4mxfp8sc`; l10n desc rows in 5 languages. App bump
-  0.13.0.0 → 0.14.0.0 (adding an engine changes the user-visible
-  function set). Verified: debug `cargo test` 323 passed, release
+  0.13.0.0 → 0.15.0.0 (adding an engine changes the user-visible
+  function set; the 0.14.0.0 development stamp was never released). Verified: debug `cargo test` 323 passed, release
   `cargo test --release` 318 passed, 0 failed/0 warnings;
   `--selfcheck` PASS (both twins: mate in 1, free queen, 1 ms deadline
   complete ranking); `--diag` depth 3 twins identical (startpos 3537
