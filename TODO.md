@@ -15,7 +15,21 @@ version + `Verified:` evidence and are deleted at each release
 - [ ] `ui`: native menu ESC-close leaves the UI thread unresponsive until
       the next real OS input — evidence: debug-port ping times out after
       ESC (10 s), single click wakes instantly; reproduced on pre-revision
-      HEAD 3159bc2 (2026-12-29)
+      HEAD 3159bc2 (2026-12-29). LOTTO 10 watchdog attempt REMOVED
+      (2026-12-29, stop condition): heartbeat watchdog + synthetic-input
+      wake probed — SendInput moves (absolute zero-delta ±VIRTUALDESK,
+      ±1px relative roundtrip; 100+ shots, all delivered ret=1, cursor
+      net-zero), F13 key, wheel, posted messages (WM_NULL), SetCursorPos
+      warps (transient and persistent, both directions) and
+      menubar-position buttons NEVER wake the stuck thread (probe A
+      0/11 twice, ~77 bursts/episode logged); only a mouse button event
+      landing in the main-window client area wakes it (0.01–0.03 s,
+      11/11 + reconfirmed; foreground call and warp-alone proven
+      irrelevant). Clicks are not authorized for an unattended watchdog
+      (could select/move a piece) — owner decision needed: button-based
+      wake at a provably inert client-area point, or fix the hang at the
+      winit/muda level (blocked synchronous SendMessage in
+      GUI_INMENUMODE, RIP stable at NtUserMessageCall)
 - [x] `ui`: uniform control heights (buttons/dropdowns/chips same row) —
       owner report 2026-12-29: buttons and dropdowns visibly different
       heights: one 32px standard control height everywhere — chips
