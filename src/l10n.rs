@@ -325,11 +325,11 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
         "tip.opening_end" => ["Jump to the end of the opening", "Aller à la fin de l'ouverture", "Vai alla fine dell'apertura", "Zum Ende der Eröffnung springen", "Ir al final de la apertura"],
         "tip.random_opening" => ["Play a random opening line", "Jouer une ouverture aléatoire", "Gioca un'apertura casuale", "Zufällige Eröffnung spielen", "Jugar una apertura aleatoria"],
         "tip.board_3d" => [
-            "Show the board in 3D: drag to orbit the camera, click a square to select or move",
-            "Afficher l'échiquier en 3D : faites glisser pour orbiter autour de la caméra, cliquez sur une case pour sélectionner ou déplacer",
-            "Mostra la scacchiera in 3D: trascina per orbitare attorno alla fotocamera, clicca una casa per selezionare o muovere",
-            "Das Brett in 3D anzeigen: Ziehen dreht die Kamera, Klick auf ein Feld wählt aus oder zieht",
-            "Mostrar el tablero en 3D: arrastra para orbitar la cámara, haz clic en una casilla para seleccionar o mover",
+            "Show the board in 3D: drag to orbit the camera, mouse wheel to zoom, click a square to select or move",
+            "Afficher l'échiquier en 3D : faites glisser pour orbiter autour de la caméra, molette pour zoomer, cliquez sur une case pour sélectionner ou déplacer",
+            "Mostra la scacchiera in 3D: trascina per orbitare attorno alla fotocamera, rotella del mouse per lo zoom, clicca una casa per selezionare o muovere",
+            "Das Brett in 3D anzeigen: Ziehen dreht die Kamera, Mausrad zoomt, Klick auf ein Feld wählt aus oder zieht",
+            "Mostrar el tablero en 3D: arrastra para orbitar la cámara, rueda del ratón para acercar, haz clic en una casilla para seleccionar o mover",
         ],
         "app.thinking" => [
             "Engine thinking",

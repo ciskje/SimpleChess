@@ -227,7 +227,8 @@ struct UiState {
     /// flipped so White stays at the bottom), the pointer-drag state
     /// and the render cache. The frame is re-rendered only when the
     /// signature (position, selection, tints, last move, check,
-    /// arrows, camera quantized to 0.5 deg, pixel size) changes. The
+    /// arrows, camera quantized to 0.5 deg, zoom to 0.01, pixel size)
+    /// changes; zoom is session-only and never persisted. The
     /// Renderer is keyed by pixel size and replaced on a size change:
     /// `render_into` re-sizes its z-buffer but not its stride, so
     /// reusing a Renderer across sizes is not safe (render3d stays
@@ -609,6 +610,7 @@ impl UiState {
             camera3d: RefCell::new(render3d::Camera {
                 azimuth_deg: camera3d_az,
                 elevation_deg: 38.0,
+                zoom: 1.0,
             }),
             drag3d: RefCell::new(Drag3d::default()),
             board3d_sig: RefCell::new(String::new()),

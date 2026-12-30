@@ -1212,7 +1212,17 @@ displayed position, selection, destination tints, last move, check
 square, hint/thinking arrows drawn on the board plane). Mouse drag
 orbits the camera (azimuth + elevation); a click without drag selects
 / moves exactly like the 2D click-click path (same handler logic,
-square picked by screen-to-board intersection). In 3D the board has
+square picked by screen-to-board intersection). The mouse wheel over
+the 3D board zooms (zoom factor clamped to [0.55, 3.0], 1.0 = the
+fitted view; cropping at the canvas edges above 1.0 is expected).
+Orbiting keeps a constant angular distance from the observer: the
+camera pivots around the board center (0, 0, square-top plane) at a
+fixed orbit distance, and the focal length is fixed for every pose at
+zoom 1.0 — calibrated once on the worst case (diagonal azimuth 45°,
+elevation 80°, king crowns on the corner squares included) so the
+whole board fits the canvas at every allowed pose without per-pose
+focal breathing while rotating. Zoom is session state only and is not
+persisted. In 3D the board has
 no file/rank coordinate labels and no hanging-piece dots (declared v1
 limitation); the promotion picker, turn labels and history browsing
 work unchanged.

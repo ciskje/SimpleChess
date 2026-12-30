@@ -454,6 +454,10 @@ export component AppWindow inherits Window {
     // kind 0 = press down, 1 = move (while pressed), 2 = release up,
     // 3 = cancel (pointer left the window mid-drag; close the drag).
     callback board-drag(length, length, int);
+    // 3D board mouse wheel (LOT 18): vertical scroll delta in logical
+    // px (one wheel notch = 60); Rust turns it into a multiplicative
+    // zoom of the orbit camera.
+    callback board-wheel(length);
     callback escape-pressed();
     callback f1-pressed();
     callback promotion-picked(int);
@@ -1203,6 +1207,18 @@ export component AppWindow inherits Window {
                                 root.board-drag(self.mouse-x, self.mouse-y, 2);
                             } else if (event.kind == PointerEventKind.cancel) {
                                 root.board-drag(self.mouse-x, self.mouse-y, 3);
+                            }
+                        }
+                        // LOT 18: the wheel over the 3D board zooms
+                        // (accepted here so no ancestor scrolls); the
+                        // wheel over the right panel is untouched and
+                        // keeps scrolling that column.
+                        scroll-event(event) => {
+                            if (event.delta-y != 0px) {
+                                root.board-wheel(event.delta-y);
+                                accept
+                            } else {
+                                reject
                             }
                         }
                         Tooltip {

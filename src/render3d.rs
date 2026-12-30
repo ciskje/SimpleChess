@@ -53,19 +53,32 @@ const BASE_H: f32 = 18.0;
 const TILE_HALF: f32 = 24.8;
 const TILE_H: f32 = 6.0;
 
-/// Orbit target (board center, mid-slab height).
-const TARGET: [f32; 3] = [0.0, 0.0, 12.0];
-/// Camera orbit distance (mm).
+/// Orbit target: the board center on the square-top plane,
+/// (0, 0, z = 24). The camera orbits this point at the fixed
+/// [`CAM_DIST`], so the observer distance is identical for every
+/// azimuth/elevation pose (LOT 18: no per-pose distance change).
+const TARGET: [f32; 3] = [0.0, 0.0, BOARD_TOP];
+/// Camera orbit distance (mm), constant for all poses.
 const CAM_DIST: f32 = 1400.0;
-/// World half-height visible at the target plane at square-on poses
-/// (the focal-length cap in [`viewport`]; diagonal poses zoom out from
-/// here so the whole board still fits the canvas).
-const VIEW_HALF: f32 = 260.0;
-/// Fraction of the half-canvas the fitted board may occupy.
-const FIT_MARGIN: f32 = 0.98;
-/// Height of the tallest piece point above the square-top plane (the
-/// king's cross top: profile z 86 + half-height 8).
-const KING_TOP_ABOVE_SQUARE: f32 = 94.0;
+/// Worst-case fit half-height (mm at the target plane) behind the
+/// single fixed focal length at zoom 1.0 in [`viewport`].
+///
+/// Derived once from the former per-pose fit (fraction 0.98 of the
+/// half-canvas, fit set = base corners, field corners and king tops
+/// on the corner squares) evaluated at the worst case — diagonal
+/// azimuth 45°, elevation 80° — which requires a half-height of
+/// 355.6 mm; rounded up to 360 mm (a dense azimuth/elevation grid
+/// worst case measures ~358 mm). Because this one constant is used
+/// for every pose, orbiting cannot "breathe": at zoom 1.0 the whole
+/// board fits the canvas at every allowed pose (azimuth 0..360,
+/// elevation 10..80), at the cost of the board occupying roughly
+/// three quarters of the canvas at square-on poses. Zoom > 1.0 is
+/// expected to crop at the edges.
+const FIT_HALF_WORST: f32 = 360.0;
+/// Mouse-wheel zoom clamp: 1.0 is the fitted view above, 0.55 zooms
+/// out, 3.0 zooms in (LOT 18).
+const ZOOM_MIN: f32 = 0.55;
+const ZOOM_MAX: f32 = 3.0;
 /// Near plane (camera-space depth) in mm.
 const NEAR: f32 = 1.0;
 
@@ -87,11 +100,14 @@ const SPEC_SCALE: f32 = 0.55;
 /// Orbit camera. `azimuth_deg = 0` puts the camera due south (-Y) looking
 /// north, i.e. White at the bottom of the screen; increasing azimuth turns
 /// the camera counter-clockwise (viewed from above). `elevation_deg` is
-/// clamped to [10, 80] by [`Camera::normalized`].
+/// clamped to [10, 80] and `zoom` to [0.55, 3.0] (1.0 = fitted view) by
+/// [`Camera::normalized`]. Zoom is session state: it is never persisted
+/// (the app settings have no zoom field, LOT 18).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     pub azimuth_deg: f32,
     pub elevation_deg: f32,
+    pub zoom: f32,
 }
 
 impl Default for Camera {
@@ -99,20 +115,28 @@ impl Default for Camera {
         Camera {
             azimuth_deg: 0.0,
             elevation_deg: 38.0,
+            zoom: 1.0,
         }
     }
 }
 
 impl Camera {
-    /// Wrap azimuth into [0, 360) and clamp elevation into [10, 80].
+    /// Wrap azimuth into [0, 360), clamp elevation into [10, 80] and
+    /// zoom into [0.55, 3.0]; a non-finite zoom resets to 1.0.
     pub fn normalized(self) -> Camera {
         let mut az = self.azimuth_deg % 360.0;
         if az < 0.0 {
             az += 360.0;
         }
+        let zoom = if self.zoom.is_finite() {
+            self.zoom.clamp(ZOOM_MIN, ZOOM_MAX)
+        } else {
+            1.0
+        };
         Camera {
             azimuth_deg: az,
             elevation_deg: self.elevation_deg.clamp(10.0, 80.0),
+            zoom,
         }
     }
 }
@@ -660,46 +684,19 @@ fn viewport(camera: Camera, size_px: u32) -> Viewport {
     let right = normalize(cross(fwd, [0.0, 0.0, 1.0]));
     let up = cross(right, fwd);
     let size = size_px as f32;
-    let mut f = (size / 2.0) * CAM_DIST / VIEW_HALF;
-    // Fit the whole board into the canvas at this pose. At diagonal
-    // azimuths (and high elevations) the projected 480 mm slab is
-    // wider/taller than the canvas at the cap focal length above, so
-    // board corners and edge pieces were clipped by the image edges
-    // while orbiting. Zoom out only as much as the pose needs; the
-    // fit set is the base corners, the field corners and the tallest
-    // piece tops on the corner squares.
-    let half_room = size / 2.0 * FIT_MARGIN;
-    let fit_point = |p: [f32; 3], f: &mut f32| {
-        let v = sub(p, pos);
-        let zc = dot(v, fwd);
-        if zc < NEAR {
-            return;
-        }
-        let xc = dot(v, right).abs();
-        let yc = dot(v, up).abs();
-        if xc > 1e-6 {
-            *f = f.min(half_room * zc / xc);
-        }
-        if yc > 1e-6 {
-            *f = f.min(half_room * zc / yc);
-        }
-    };
-    for sx in [-1.0, 1.0] {
-        for sy in [-1.0, 1.0] {
-            for z in [0.0, BASE_H] {
-                fit_point([sx * BASE_HALF, sy * BASE_HALF, z], &mut f);
-            }
-            fit_point([sx * HALF_FIELD, sy * HALF_FIELD, BOARD_TOP], &mut f);
-            fit_point(
-                [
-                    sx * (HALF_FIELD - SQ / 2.0),
-                    sy * (HALF_FIELD - SQ / 2.0),
-                    BOARD_TOP + KING_TOP_ABOVE_SQUARE,
-                ],
-                &mut f,
-            );
-        }
-    }
+    // LOT 18 — one fixed focal length for every pose, times the wheel
+    // zoom. The base term is calibrated on the worst case (see
+    // [`FIT_HALF_WORST`]) and deliberately does NOT depend on azimuth
+    // or elevation: the previous per-pose fit zoomed out at diagonal
+    // azimuths, which read as the observer distance changing while
+    // orbiting. Together with the fixed orbit radius around
+    // [`TARGET`], the apparent distance now stays constant while
+    // rotating; only the wheel `zoom` changes the focal length. At
+    // zoom 1.0 the whole board fits every allowed pose; above 1.0
+    // edge cropping is the intended zoom behavior. Rendering,
+    // `project_square_center` and `pick_square` all share this
+    // viewport, so picking stays coherent at any zoom.
+    let f = (size / 2.0) * CAM_DIST / FIT_HALF_WORST * cam.zoom;
     Viewport {
         pos,
         right,
@@ -1186,20 +1183,32 @@ mod tests {
         let c = Camera {
             azimuth_deg: -90.0,
             elevation_deg: -20.0,
+            zoom: 0.1,
         }
         .normalized();
         assert_eq!(c.elevation_deg, 10.0);
         assert_eq!(c.azimuth_deg, 270.0);
+        assert_eq!(c.zoom, 0.55, "zoom clamps at the 0.55 floor");
         let c = Camera {
             azimuth_deg: 450.0,
             elevation_deg: 120.0,
+            zoom: 12.0,
         }
         .normalized();
         assert_eq!(c.elevation_deg, 80.0);
         assert_eq!(c.azimuth_deg, 90.0);
+        assert_eq!(c.zoom, 3.0, "zoom clamps at the 3.0 ceiling");
+        let c = Camera {
+            azimuth_deg: 0.0,
+            elevation_deg: 38.0,
+            zoom: f32::NAN,
+        }
+        .normalized();
+        assert_eq!(c.zoom, 1.0, "non-finite zoom resets to the fitted view");
         let d = Camera::default();
         assert_eq!(d.azimuth_deg, 0.0);
         assert_eq!(d.elevation_deg, 38.0);
+        assert_eq!(d.zoom, 1.0);
     }
 
     #[test]
@@ -1211,6 +1220,7 @@ mod tests {
             let cam = Camera {
                 azimuth_deg: az,
                 elevation_deg: el,
+                zoom: 1.0,
             };
             for &s in &squares {
                 let (px, py) = project_square_center(cam, 512, s).expect("in front of camera");
@@ -1389,8 +1399,12 @@ mod tests {
             let cam = Camera {
                 azimuth_deg: az,
                 elevation_deg: el,
+                zoom: 1.0,
             };
             // Canvas fit: no opaque pixel in the outer 2 px frame.
+            // LOT 18: the focal length is now the single worst-case
+            // constant for every pose, so this still holds (with more
+            // margin at most poses, less at az45/el80 by calibration).
             let img = render(&SceneParams {
                 board: &start,
                 size_px: size,
@@ -1472,6 +1486,121 @@ mod tests {
                 ok * 100 >= total * 90,
                 "tile colors spilled at az={az} el={el}: {ok}/{total} samples on their square"
             );
+        }
+    }
+
+    #[test]
+    fn orbit_distance_and_focal_are_constant_across_poses() {
+        // LOT 18 (owner request 2026-12-30): orbiting must not change
+        // the observer distance. The camera sits on a sphere of radius
+        // CAM_DIST around TARGET and the focal length is the single
+        // worst-case constant times zoom — identical for every pose.
+        let size = 512u32;
+        let expected_f = (size as f32 / 2.0) * CAM_DIST / FIT_HALF_WORST;
+        for &az in &[0.0f32, 45.0, 90.0, 180.0, 270.0] {
+            for &el in &[10.0f32, 38.0, 80.0] {
+                let cam = Camera {
+                    azimuth_deg: az,
+                    elevation_deg: el,
+                    zoom: 1.0,
+                };
+                let vp = viewport(cam, size);
+                let d = sub(vp.pos, TARGET);
+                let dist = dot(d, d).sqrt();
+                assert!(
+                    ((dist - CAM_DIST) / CAM_DIST).abs() < 1e-3,
+                    "camera-target distance changed at az={az} el={el}: {dist}"
+                );
+                assert!(
+                    ((vp.f - expected_f) / expected_f).abs() < 1e-3,
+                    "focal length changed at az={az} el={el}: {} vs {expected_f}",
+                    vp.f
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fit_at_zoom1_keeps_board_inside_canvas_at_every_pose() {
+        // LOT 18: at zoom 1.0 the single worst-case focal length must
+        // keep the whole board (base corners, field corners and king
+        // tops on the corner squares, 94 mm above the square top)
+        // inside the canvas at every allowed pose of the grid.
+        let size = 512u32;
+        let mut fit_points: Vec<[f32; 3]> = Vec::new();
+        for sx in [-1.0, 1.0] {
+            for sy in [-1.0, 1.0] {
+                for z in [0.0, BASE_H] {
+                    fit_points.push([sx * BASE_HALF, sy * BASE_HALF, z]);
+                }
+                fit_points.push([sx * HALF_FIELD, sy * HALF_FIELD, BOARD_TOP]);
+                fit_points.push([
+                    sx * (HALF_FIELD - SQ / 2.0),
+                    sy * (HALF_FIELD - SQ / 2.0),
+                    BOARD_TOP + 94.0,
+                ]);
+            }
+        }
+        for &az in &[0.0f32, 45.0, 90.0, 180.0, 270.0] {
+            for &el in &[10.0f32, 38.0, 80.0] {
+                let cam = Camera {
+                    azimuth_deg: az,
+                    elevation_deg: el,
+                    zoom: 1.0,
+                };
+                let vp = viewport(cam, size);
+                for &p in &fit_points {
+                    let (px, py) = project(&vp, p)
+                        .unwrap_or_else(|| panic!("fit point behind camera az={az} el={el} {p:?}"));
+                    assert!(
+                        px >= 0.0 && px <= size as f32 && py >= 0.0 && py <= size as f32,
+                        "fit point outside canvas at az={az} el={el}: {p:?} -> ({px},{py})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_project_pick_roundtrip_zoomed_out_and_in() {
+        // LOT 18: project and pick share `viewport`, so wheel zoom
+        // (0.7x and 2.0x at a diagonal pose) must keep the roundtrip
+        // exact, and the focal length must scale linearly with zoom.
+        let squares = [sq("e2"), sq("e4"), sq("d4"), sq("d5")];
+        let base = viewport(
+            Camera {
+                azimuth_deg: 45.0,
+                elevation_deg: 38.0,
+                zoom: 1.0,
+            },
+            512,
+        );
+        for &zoom in &[0.7f32, 2.0] {
+            let cam = Camera {
+                zoom,
+                ..Camera {
+                    azimuth_deg: 45.0,
+                    elevation_deg: 38.0,
+                    zoom: 1.0,
+                }
+            };
+            let vp = viewport(cam, 512);
+            assert!(
+                ((vp.f - base.f * zoom) / base.f).abs() < 1e-4,
+                "focal does not scale with zoom {zoom}: {} vs {}",
+                vp.f,
+                base.f * zoom
+            );
+            for &s in &squares {
+                let (px, py) =
+                    project_square_center(cam, 512, s).expect("in front of camera");
+                assert_eq!(
+                    pick_square(cam, 512, px, py),
+                    Some(s),
+                    "zoom {zoom} roundtrip failed for {}",
+                    s.to_uci()
+                );
+            }
         }
     }
 

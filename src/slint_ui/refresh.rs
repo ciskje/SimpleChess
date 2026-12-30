@@ -142,8 +142,9 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
     // the selection highlight, the last-move tint, the destination
     // tints behind the same gating as the 2D rebuild above, the king in
     // check and the hint/thinking arrows. The camera is quantized to
-    // 0.5 deg in the signature so orbit drags do not re-render more
-    // than every half degree. The frame is rendered at the integer-
+    // 0.5 deg and the wheel zoom to 0.01 in the signature so orbit
+    // drags and wheel ticks do not re-render more than those steps.
+    // The frame is rendered at the integer-
     // rounded logical board size; the drag handler scales pointer
     // coordinates back to that size for `pick_square`.
     if state.settings.board3d {
@@ -205,8 +206,9 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
         }
         let cam_az = (camera.azimuth_deg * 2.0).round() / 2.0;
         let cam_el = (camera.elevation_deg * 2.0).round() / 2.0;
+        let cam_zoom = (camera.zoom * 100.0).round() / 100.0;
         let sig = format!(
-            "{}|{cam_az}|{cam_el}|{}|{}|{}|{}|{}|{}",
+            "{}|{cam_az}|{cam_el}|{cam_zoom}|{}|{}|{}|{}|{}|{}",
             disp_board.to_fen(),
             selected.map(|s| s.to_uci()).unwrap_or_default(),
             last

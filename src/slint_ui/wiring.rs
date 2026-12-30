@@ -272,6 +272,31 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
         drop(s);
         refresh(&ui, &st.borrow());
     });
+    // LOT 18 — 3D board mouse wheel (owner request 2026-12-30): the
+    // TouchArea `scroll-event` forwards the vertical delta (logical
+    // px; one wheel notch arrives as 60 from the winit backend, where
+    // a LineDelta of 1.0 is scaled by 60). Zoom is multiplicative and
+    // continuous: zoom *= exp(delta * 0.0019), i.e. x1.12 per notch
+    // (exp(60 * 0.0019) = 1.12), wheel up (positive delta) zooms in.
+    // `Camera::normalized` clamps zoom to [0.55, 3.0]; zoom is session
+    // state only and never persisted. The handler is bound to the 3D
+    // TouchArea, which is visible only with the 3D board on, so the
+    // 2D board and the right-panel column keep their wheel behavior.
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_board_wheel(move |delta| {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        let s = st.borrow_mut();
+        if s.settings.board3d && delta != 0.0 {
+            let mut cam = *s.camera3d.borrow();
+            cam.zoom *= (delta * 0.0019).exp();
+            *s.camera3d.borrow_mut() = cam.normalized();
+        }
+        drop(s);
+        refresh(&ui, &st.borrow());
+    });
     let ui_weak = ui.as_weak();
     let st = state.clone();
     ui.on_toggle_board_3d(move || {
