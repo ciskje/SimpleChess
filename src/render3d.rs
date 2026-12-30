@@ -57,9 +57,15 @@ const TILE_H: f32 = 6.0;
 const TARGET: [f32; 3] = [0.0, 0.0, 12.0];
 /// Camera orbit distance (mm).
 const CAM_DIST: f32 = 1400.0;
-/// World half-height visible at the target plane (fits the 480 mm board
-/// with margin at every allowed elevation).
+/// World half-height visible at the target plane at square-on poses
+/// (the focal-length cap in [`viewport`]; diagonal poses zoom out from
+/// here so the whole board still fits the canvas).
 const VIEW_HALF: f32 = 260.0;
+/// Fraction of the half-canvas the fitted board may occupy.
+const FIT_MARGIN: f32 = 0.98;
+/// Height of the tallest piece point above the square-top plane (the
+/// king's cross top: profile z 86 + half-height 8).
+const KING_TOP_ABOVE_SQUARE: f32 = 94.0;
 /// Near plane (camera-space depth) in mm.
 const NEAR: f32 = 1.0;
 
@@ -654,12 +660,52 @@ fn viewport(camera: Camera, size_px: u32) -> Viewport {
     let right = normalize(cross(fwd, [0.0, 0.0, 1.0]));
     let up = cross(right, fwd);
     let size = size_px as f32;
+    let mut f = (size / 2.0) * CAM_DIST / VIEW_HALF;
+    // Fit the whole board into the canvas at this pose. At diagonal
+    // azimuths (and high elevations) the projected 480 mm slab is
+    // wider/taller than the canvas at the cap focal length above, so
+    // board corners and edge pieces were clipped by the image edges
+    // while orbiting. Zoom out only as much as the pose needs; the
+    // fit set is the base corners, the field corners and the tallest
+    // piece tops on the corner squares.
+    let half_room = size / 2.0 * FIT_MARGIN;
+    let fit_point = |p: [f32; 3], f: &mut f32| {
+        let v = sub(p, pos);
+        let zc = dot(v, fwd);
+        if zc < NEAR {
+            return;
+        }
+        let xc = dot(v, right).abs();
+        let yc = dot(v, up).abs();
+        if xc > 1e-6 {
+            *f = f.min(half_room * zc / xc);
+        }
+        if yc > 1e-6 {
+            *f = f.min(half_room * zc / yc);
+        }
+    };
+    for sx in [-1.0, 1.0] {
+        for sy in [-1.0, 1.0] {
+            for z in [0.0, BASE_H] {
+                fit_point([sx * BASE_HALF, sy * BASE_HALF, z], &mut f);
+            }
+            fit_point([sx * HALF_FIELD, sy * HALF_FIELD, BOARD_TOP], &mut f);
+            fit_point(
+                [
+                    sx * (HALF_FIELD - SQ / 2.0),
+                    sy * (HALF_FIELD - SQ / 2.0),
+                    BOARD_TOP + KING_TOP_ABOVE_SQUARE,
+                ],
+                &mut f,
+            );
+        }
+    }
     Viewport {
         pos,
         right,
         up,
         fwd,
-        f: (size / 2.0) * CAM_DIST / VIEW_HALF,
+        f,
         w: size,
         h: size,
     }
@@ -1022,7 +1068,12 @@ impl Renderer {
                     let w1 = edge(sc[2].0, sc[2].1, sc[0].0, sc[0].1, cx, cy) / area;
                     let w2 = 1.0 - w0 - w1;
                     const EPS: f32 = 0.003;
-                    if w0 < -EPS || w0 > 1.0 + EPS || w1 < -EPS || w1 > 1.0 + EPS {
+                    // All three barycentric coordinates must be tested:
+                    // skipping w2 rasterizes a parallelogram spilling
+                    // past the (v0, v1) edge, which shears tile colors
+                    // into their neighbours at diagonal azimuths.
+                    if w0 < -EPS || w0 > 1.0 + EPS || w1 < -EPS || w1 > 1.0 + EPS
+                        || w2 < -EPS || w2 > 1.0 + EPS {
                         continue;
                     }
                     let zc = w0 * sc[0].2 + w1 * sc[1].2 + w2 * sc[2].2;
@@ -1302,6 +1353,125 @@ mod tests {
             let m = piece_mesh(kind, true);
             println!("{name}: {} triangles, {} vertices", m.tris.len(), m.verts.len());
             assert!(m.tris.len() > 100, "{name} suspiciously few triangles");
+        }
+    }
+
+    #[test]
+    fn diagonal_orbit_tiles_stay_inside_canvas_and_on_their_squares() {
+        // Regression (owner report 2026-12-30): at diagonal azimuths the
+        // rasterizer spilled tile colors past the unchecked barycentric
+        // edge (squares sheared into chevron/plank patterns) and the
+        // fixed framing clipped board corners at the canvas edges.
+        let size = 256u32;
+        let kings = Board::from_fen("8/8/8/8/8/8/8/4K2k w - - 0 1").expect("kings FEN");
+        let start = Board::startpos();
+        let light = light_dir();
+        let top = AMBIENT + DIFFUSE * light[2];
+        let shade = |c: [f32; 3]| -> [i32; 3] {
+            [
+                (c[0] * top * 255.0).round() as i32,
+                (c[1] * top * 255.0).round() as i32,
+                (c[2] * top * 255.0).round() as i32,
+            ]
+        };
+        let offsets = [
+            (0.0f32, 0.0f32),
+            (19.0, 0.0),
+            (-19.0, 0.0),
+            (0.0, 19.0),
+            (0.0, -19.0),
+            (19.0, 19.0),
+            (19.0, -19.0),
+            (-19.0, 19.0),
+            (-19.0, -19.0),
+        ];
+        for (az, el) in [(45.0f32, 20.0f32), (45.0, 38.0), (45.0, 80.0), (135.0, 38.0)] {
+            let cam = Camera {
+                azimuth_deg: az,
+                elevation_deg: el,
+            };
+            // Canvas fit: no opaque pixel in the outer 2 px frame.
+            let img = render(&SceneParams {
+                board: &start,
+                size_px: size,
+                camera: cam,
+                selected: None,
+                last_move: None,
+                dest_tints: &[],
+                check_square: None,
+                arrows: &[],
+            });
+            let s = size as usize;
+            for y in 0..s {
+                for x in 0..s {
+                    if x < 2 || y < 2 || x >= s - 2 || y >= s - 2 {
+                        assert_eq!(
+                            img[(y * s + x) * 4 + 3],
+                            0,
+                            "board clipped at canvas edge az={az} el={el} px=({x},{y})"
+                        );
+                    }
+                }
+            }
+            if el < 38.0 {
+                continue; // at el 20 the kings occlude whole tile strips
+            }
+            // Tile coverage: sample points inside each tile top (king
+            // squares excluded) must carry that tile's top shade.
+            let img = render(&SceneParams {
+                board: &kings,
+                size_px: size,
+                camera: cam,
+                selected: None,
+                last_move: None,
+                dest_tints: &[],
+                check_square: None,
+                arrows: &[],
+            });
+            let vp = viewport(cam, size);
+            let (mut ok, mut total) = (0u32, 0u32);
+            for file in 0..8u8 {
+                for rank in 0..8u8 {
+                    if (file, rank) == (4, 0) || (file, rank) == (7, 0) {
+                        continue; // the two kings stand here
+                    }
+                    let sq = Square::from_coords(file, rank);
+                    let dark = (file + rank) % 2 == 0;
+                    let expect = shade(if dark { DARK_SQ } else { LIGHT_SQ });
+                    let (cx, cy) = square_center_mm(sq);
+                    for (dx, dy) in offsets {
+                        let Some((px, py)) =
+                            project(&vp, [cx + dx, cy + dy, BOARD_TOP])
+                        else {
+                            continue;
+                        };
+                        let (xi, yi) = (px.floor() as i32, py.floor() as i32);
+                        if xi < 1 || yi < 1 || xi >= size as i32 - 1 || yi >= size as i32 - 1
+                        {
+                            continue;
+                        }
+                        total += 1;
+                        let o = ((yi as usize) * s + xi as usize) * 4;
+                        let got = [
+                            img[o] as i32,
+                            img[o + 1] as i32,
+                            img[o + 2] as i32,
+                        ];
+                        if img[o + 3] > 0
+                            && (0..3).all(|c| (got[c] - expect[c]).abs() <= 30)
+                        {
+                            ok += 1;
+                        }
+                    }
+                }
+            }
+            assert!(total > 400, "too few samples at az={az} el={el}: {total}");
+            // 90%: the two kings still occlude some samples behind them
+            // (the spill bug drops az135 el38 to ~63% in simulation).
+            assert!(
+                ok * 100 >= total * 90,
+                "tile colors spilled at az={az} el={el}: {ok}/{total} samples on their square"
+            );
         }
     }
 

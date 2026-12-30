@@ -321,7 +321,7 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
             {
                 let mut cam = *s.camera3d.borrow();
                 cam.azimuth_deg += 180.0;
-                *s.camera3d.borrow_mut() = cam;
+                *s.camera3d.borrow_mut() = cam.normalized();
             }
             s.save_settings();
             drop(s);
