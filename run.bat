@@ -14,11 +14,12 @@ setlocal
 cd /d "%~dp0"
 if defined USERPROFILE set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 if defined HOME set "PATH=%HOME%\.cargo\bin;%PATH%"
-rem Default target dir: the shared cache used by the lot builds on this
-rem machine (%TEMP%\opencode\simplechess-target), so run.bat launches
-rem the same compiled version instead of rebuilding in a separate dir.
+rem Default target dir: set below, at :have_toolchain, once the
+rem toolchain is known - MSVC and gnu must never share one target dir
+rem (mixed artifacts corrupt fingerprints/build-script outputs; the
+rem MSVC build then fails on missing OUT_DIR files such as
+rem rustversion's version.expr - see TODO.md, build row 2026-12-30).
 rem An already-set CARGO_TARGET_DIR in the environment always wins.
-if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%TEMP%\opencode\simplechess-target"
 where cargo >nul 2>&1
 if errorlevel 1 (
     echo error: cargo not found. Install Rust: https://rustup.rs 1>&2
@@ -43,6 +44,18 @@ echo error: or run: rustup toolchain install stable-x86_64-pc-windows-gnu 1>&2
 if not defined CI pause
 exit /b 1
 :have_toolchain
+rem Toolchain-dependent default target dir (only when the user has
+rem not set CARGO_TARGET_DIR): MSVC keeps the shared lot cache
+rem (%TEMP%\opencode\simplechess-target); the gnu fallback gets its
+rem own dir (%TEMP%\opencode\simplechess-target-gnu) so the two
+rem toolchains' artifacts never mix in one directory.
+if not defined CARGO_TARGET_DIR (
+    if defined TOOLCHAIN_ARGS (
+        set "CARGO_TARGET_DIR=%TEMP%\opencode\simplechess-target-gnu"
+    ) else (
+        set "CARGO_TARGET_DIR=%TEMP%\opencode\simplechess-target"
+    )
+)
 cargo %TOOLCHAIN_ARGS% run --release -- %*
 set "EXITCODE=%ERRORLEVEL%"
 if not "%EXITCODE%"=="0" (
