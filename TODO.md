@@ -25,6 +25,14 @@ version + `Verified:` evidence and are deleted at each release
       the DMG, `hdiutil verify` VALID, `tools/check_release.py`
       ALL CHECKS OK (`version=0.17.0.416`); macOS `cargo test`
       324 passed, 2 failed (see audit row below).
+- [x] `build`: macOS DMG `/Applications` link (drag-to-install) —
+      done 2026-12-31: Verified: `packaging/make_dist.sh` stages
+      `Applications -> /Applications`; rebuilt DMG mounted
+      read-only shows the symlink at the root, binary FULL=0.17.0.416,
+      `--selfcheck` PASS from inside the DMG, `hdiutil verify`
+      VALID, `tools/check_release.py` ALL CHECKS OK
+      (`version=0.17.0.416`); asset replaced on the v0.17.0.416
+      GitHub release (`--clobber`, 11,581,323 bytes).
 - [ ] `audit`: macOS `cargo test` failures (suite verified green on
       Windows) — `height_capped_board_group_is_left_aligned` panics
       in winit (`EventLoop` off the main thread, test harness only)

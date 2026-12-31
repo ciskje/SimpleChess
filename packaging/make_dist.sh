@@ -59,6 +59,9 @@ if [ "$OS" = "macos" ]; then
     mkdir -p "$APP/Contents/MacOS"
     cp "$BIN" "$APP/Contents/MacOS/simplechess"
     chmod +x "$APP/Contents/MacOS/simplechess"
+    # Drag-to-install alias: the user drags SimpleChess.app onto it
+    # to land in /Applications.
+    ln -s /Applications "$STAGE/Applications"
     # App icon (assets/icon.png -> SimpleChess.icns) when the native
     # macOS image tools are present; the bundle works without it too.
     if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
