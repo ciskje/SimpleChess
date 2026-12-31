@@ -8,13 +8,36 @@ rule, and this repository gives them identical rules, identical search
 budgets, reproducible matches, speed benchmarks and conformance checks
 so their work can be compared fairly.
 
+## Contents
+
+- [Why this repository exists](#why-this-repository-exists)
+- [How to compare AIs](#how-to-compare-ais)
+  - [1. Have an AI write an engine](#1-have-an-ai-write-an-engine)
+  - [2. Register and check it](#2-register-and-check-it)
+  - [3. Run a head-to-head match](#3-run-a-head-to-head-match)
+  - [4. Compare speed separately from strength](#4-compare-speed-separately-from-strength)
+  - [5. Fairness rules (already enforced)](#5-fairness-rules-already-enforced)
+- [What the app does](#what-the-app-does)
+- [User manual](#user-manual)
+  - [Interface tour](#interface-tour)
+  - [Menus and shortcuts](#menus-and-shortcuts)
+  - [Playing modes and main functions](#playing-modes-and-main-functions)
+  - [Engines in the program](#engines-in-the-program)
+  - [Practical notes](#practical-notes)
+- [Engines](#engines)
+- [Download](#download)
+- [Build and run](#build-and-run)
+- [Headless CLI](#headless-cli)
+- [Inspecting a running session](#inspecting-a-running-session)
+- [Development docs](#development-docs)
+- [License](#license)
+
 ![SimpleChess in the middle of a Tournament match](screenshots/main-window.png)
 
-*Screenshot (older capture; the pictured engine pairing is no longer
-registered): a Tournament match in progress — two AI-authored engines,
-the right-column Standings, opening, material and live Engine thinking
-rows, and the cumulative score-by-game and evaluation charts in the
-fixed-height bottom charts bar under the board.*
+*Screenshot: a Tournament match in progress in the 3D view — standings
+and live Engine thinking in the right panel, hint (yellow dashed) and
+thinking (green) arrows on the board, and the score-by-game and
+evaluation charts in the bottom bar.*
 
 Everything runs locally in Rust/Slint (`shakmaty` for chess rules): no
 external engine binary, no internet, no downloads. The

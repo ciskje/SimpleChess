@@ -12,6 +12,7 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `audit`: README contents list + fresh 3D tournament screenshot as hero image (owner request 2026-12-31) — evidence: README top has no contents; caption admits older capture with a deregistered engine pairing — done docs-only post-0.16.0.414 (no version change): Verified: Contents 21/21 anchors resolve, PNG 1296x941 valid with no text metadata, `python tools/check_release.py` ALL CHECKS OK, `git diff --check` clean
 - [ ] `build`: M5 final manual checks only — GUI click-through on a
       desktop session (board/menus/match panel), airplane-mode run
       (network physically off; selfcheck+match), first real Windows
