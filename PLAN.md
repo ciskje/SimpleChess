@@ -1526,29 +1526,34 @@ reflection pass on either backend and a zero reflection blend
 on the board tops. The settings are inert while the 2D board is
 shown.
 
-**Detailed 3D knight** (owner report 2026-12-30, LOT 26): the knight
-head is a sculpted loft, not the former flat 16 mm extrusion — ten
-elliptical rings (16 segments each) swept along the neck spine from
-the base up over the crest and down the face to the muzzle, with
-two tilted cone ears on the poll, six flattened mane tufts along
-the crest, two dark protruding eyes and two dark nostrils on the
-muzzle front. Proportions are blunt and Staunton-like (owner
-correction 2026-12-30, "sembra un formichiere" on the first thin
-version): the spine path is more vertical than horizontal, the
-muzzle advance is <= 20.5 mm, and the head thickness is 55-70% of
-the Ø40 mm base — neck base fusing into the turned base with no
-bottle-neck, jaw/masseter the widest head point (27 mm), muzzle
-blunt and wide. The loft stations are the verified SolidCraft
-ones (S0..S9 with the mane reaching -26 mm backward at low z,
-ear tips at z 51.1); the SolidCraft `.sc` model itself is not
-modified by this lot — the Rust mesh follows it.
-The whole knight targets 1200-3000 triangles (from 236), keeps
-the turned base, fits |x| <= 21 mm laterally and total height
-<= 56 mm (no overlap with neighbouring pieces on a 50 mm square),
-and faces +Y as White / -Y as Black by exact y mirroring. Eyes
-and nostrils carry a per-vertex dark albedo (#111114) honored by
-both the software rasterizer and the wgpu path; everything else
-keeps the piece material.
+**Classic squared Staunton 3D knight** (owner feedback 2026-12-30,
+LOT 27, superseding the LOT 26 anatomical loft below): the knight
+head is a classic chess-piece silhouette, not a naturalistic animal —
+the verified 25-point perimeter profile (follow-up 2026-12-30 from
+the owner's black Staunton reference, redrawn and verified in
+SolidCraft: long arched neck, mane scallops in the back edge down to
+the collar, near-horizontal head, squared muzzle at fwd 21 (z 28)
+with a mouth notch at (18.5, 25) and chin at (20, 21.5), ear spike
+in the silhouette at (-1, 59), throat notch at (1, 18)) extruded to
+22 mm total thickness in three rings scaled 0.82 / 1.0 / 0.82 about
+the profile vertex centroid (1.66, 30.0) at x = -11 / 0 / +11, with
+flat faceted shading (per-face normals: the piece must read
+carved/square, never organic). No separate ear cones and no mane
+spheres — ear, mane and jaw are silhouette features. Subordinate
+details only: dark inset eyes (r1.9 at (+-10.2, fwd 8, z 43)) and
+nostrils (r1.5 at (+-6, fwd 20.3, z 28)) using the LOT 26
+per-vertex dark albedo on both backends. Limits from the mesh
+vertices: head forward +21.8 mm (nostril domes; muzzle vertex
+fwd 21), backward -17 mm, top z 59; whole piece forward +21.8 mm,
+backward -20 mm, |x| <= 20 mm (the back/base extents are from the
+dia.-40 turned base), so no overlap with neighbouring pieces on a
+50 mm square at startpos; whole knight 578 triangles
+(400-1200 budget, far below the loft's 2856). Black is the exact
+y-mirror of White (positions negated per index, winding swapped).
+The concave profile caps are triangulated by ear-clipping with a
+test that the summed triangle area equals the polygon area within
+a documented tolerance — a centroid fan is not acceptable for this
+concave silhouette.
 
 ### 6.4 Command bar and settings
 

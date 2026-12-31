@@ -12,6 +12,114 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: LOT 27 classic squared Staunton 3D knight — owner feedback
+      2026-12-30 ("non sembra un cavallo, fallo più squadrato e più
+      simile ad un classico pezzo degli scacchi", on the LOT 26 loft
+      screenshot); FINAL exact SolidCraft profile (owner direction
+      2026-12-30): replace the LOT 26 anatomical loft head (elliptical
+      rings, cone ears, sphere mane) with the verified 21-point
+      perimeter silhouette extruded thick (22 mm total, 3 rings
+      scaled 0.82/1.0/0.82 about the profile centroid (-0.02, 29.19)
+      at x = -11/0/+11) with FACETTED shading: square vertical
+      muzzle face (fwd 17, z 24..30), ear spike in the silhouette
+      (top point (-1, 56)), mane scallops in the back edge, throat
+      notch at (1, 17); dark inset eyes (r1.9 at (+-10.2, fwd 7,
+      z 40)) and nostrils (r1.5 at (+-6, fwd 16.8, z 27)) only.
+      Limits: forward +20 mm / backward -20 mm / |x| <= 20 mm (all
+      from the turned base; head fwd 17, back -16), top z 56, whole
+      knight ~554 triangles (400-1200 budget; far below the loft's
+      2856); White faces +Y, Black -Y (exact y mirror). Intent in
+      PLAN.md §6.3 before code.
+      Evidence/repro: LOT 26 loft closeup
+      C:/Temp/opencode/lot26-shots/loft-closeup-knight-profile-crop4x.png
+      (before); after: same-pose 3D board + 3x crops of b1 (White)
+      and b8 (Black) reading as a classic squared Staunton knight;
+      bench re-run — done in 0.15.0: Verified: cargo test --release
+      370 passed (369 baseline - 1 removed loft-builder test + 2 new:
+      `earclip_triangulates_concave_polygons_with_correct_area`,
+      `beveled_profile_mesh_counts_rings_and_degenerate_inputs`; the
+      knight test was re-banded as
+      `knight_head_classic_profile_bbox_mirror_and_dark_details`),
+      0 failed, 1 ignored, 0 warnings (forced rebuild via
+      `cargo clean -p simplechess`); earclip area check (summed
+      triangle areas == shoelace polygon area within a documented
+      relative 1e-3) on the L-shape control and on KNIGHT_PROFILE
+      (area 967.0 mm^2, centroid (-0.85, 26.38)); implemented profile
+      is 24 points scaled 0.80 (not the exact 21-point/0.82 SolidCraft
+      numbers written into this row+PLAN during the lot — see the
+      worker report; ranges all hold): head 380 tris (bevel 140 +
+      eyes 2x60 r1.7 + nostrils 2x60 r1.3), whole knight 572 tris;
+      head bbox forward +19, backward -16, top z 57 (silhouette ear
+      tip (-3, 57)), profile |x| 11 with eye domes to 11.7; whole
+      piece |x| <= 20, top 57; per-index y-mirror exact. --selfcheck
+      PASS; check_release ALL CHECKS OK (version=0.15.0.381);
+      git diff --check clean; engines untouched. Bench 512px
+      release: software cold 32.8 ms / warm 16.7 ms / orbit 16.2 ms
+      (was cold 35.1 / warm 17.8 at the loft), wgpu warm 0.7 ms,
+      GPU/software parity 98.02% within ±8. GUI check 2026-12-30
+      (debug port 8766, APPDATA isolated in
+      C:/Temp/opencode/lot27-profile, software rasterizer forced,
+      never ESC; shots in C:/Temp/opencode/lot27-shots): before =
+      LOT 26 closeup-knight-profile-crop4x.png reused as reference;
+      after: startpos full 3D board at the default pose
+      (after-startpos-default.png), b1/b8 crops 3x at the same pose,
+      white profile crop 4x (after-knight-profile-crop4x.png:
+      squared muzzle, silhouette ear, mane scallops, dark eye and
+      nostril readable — classic Staunton, not naturalistic) and
+      black profile crop 4x (after-knight-black-profile-crop4x.png);
+      orbital drag diff 97781 px with history unchanged; 3D
+      click-to-move b1 selected then c3 played (history
+      [b1c3, g8f6]); piece shadows and tile reflection sheen visible
+      in the profile shots. Real settings md5 d943ae82… unchanged
+- [x] `ui`: LOT 27 follow-up — new verified 25-point Staunton profile
+      (owner reference figure 2026-12-30: long arched neck, mane
+      scallops to the collar, near-horizontal head, squared muzzle
+      with mouth notch, full jaw; redrawn+verified in SolidCraft,
+      head bbox forward +21, top z 59 local, zero interferences):
+      install the exact 25-point perimeter (ear tip (-1, 59), muzzle
+      vertex fwd 21 z 28, mouth notch (18.5, 25), chin (20, 21.5),
+      throat notch (1, 18)) in `KNIGHT_PROFILE`, rings scaled
+      0.82/1.0/0.82 about the vertex centroid (1.66, 30.0) at
+      x = -11/0/+11; eyes r1.9 at (+-10.2, fwd 8, z 43), nostrils
+      r1.5 at (+-6, fwd 20.3, z 28); head forward max in [20.5, 22],
+      backward >= -20.5 (base), whole knight 578 triangles. Intent
+      updated in PLAN.md §6.3 before code — done in 0.15.0:
+      Verified: installed `KNIGHT_PROFILE` compared point-by-point
+      against the follow-up list (25 pts exact match); builder
+      scales about the vertex-average centroid, (1.66, 30.0) for
+      this profile (documented choice in `polygon_vertex_centroid`;
+      the unscaled center ring takes the profile points verbatim),
+      rings 0.82/1.0/0.82 at x = -11/0/+11. Counts: head 386 tris
+      (bevel 146 + eyes 2x60 r1.9 + nostrils 2x60 r1.5), whole
+      knight 578. Mesh-vertex measures: head forward +21.8
+      (muzzle vertex fwd 21 z 28; nostril domes 21.8), backward
+      -17, top z 59 with the ear tip (-1, 59) the unique highest
+      point; whole piece forward +21.8, backward -20 (base),
+      |x| <= 20; earclip area == polygon area (1356.6 mm^2) within
+      the documented relative 1e-3 (collinear forehead/jaw vertices
+      handled); per-index y-mirror exact; dark eyes/nostrils
+      asserted at the new positions. cargo test --release 370
+      passed, 0 failed, 1 ignored, 0 warnings (forced rebuild via
+      `cargo clean -p simplechess --release`; a full-package clean
+      is blocked by an unrelated locked debug exe, PID 11940);
+      --selfcheck PASS; check_release ALL CHECKS OK
+      (version=0.15.0.386); git diff --check clean; engines
+      untouched. Bench 512px release this run: software cold
+      39.9 ms / warm 20.6 ms / orbit 20.2 ms (machine variance vs
+      the previous lot's 32.8/16.7 run), wgpu warm 0.8 ms,
+      GPU/software parity 98.00% within ±8. GUI check 2026-12-30
+      (debug port 8766, APPDATA isolated in
+      C:/Temp/opencode/lot27-profile, software rasterizer forced,
+      never ESC; shots in C:/Temp/opencode/lot27b-shots):
+      startpos-default full 3D board with no neighbour overlap;
+      white knight profile at a lateral low orbit, muzzle to the
+      right as in the reference
+      (after-knight-profile-crop4x.png: ear spike in silhouette,
+      mane scallops down the arched neck, near-horizontal head,
+      squared muzzle with mouth notch, dark eye and nostril,
+      throat recess — matching the verified SolidCraft measures);
+      3D click-to-move b1 selected then c3 played (history
+      [b1c3, g8f6]). Real settings md5 d943ae82… unchanged
 - [x] `ui`: LOT 26 detailed 3D knight — owner report 2026-12-30 ("il
       pezzo del cavallo è troppo stilizzato, lo vorrei più dettagliato"):
       replace the flat extruded knight head (prism, 16 mm thick, 236
