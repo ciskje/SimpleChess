@@ -451,11 +451,14 @@ fn push_mesh(
     let base = verts.len() as u32;
     let (overlay_color, overlay_alpha) = overlay.unwrap_or(([0.0; 3], 0.0));
     let (cos_r, sin_r) = (rot.cos(), rot.sin());
-    for (v, n) in mesh.verts.iter().zip(mesh.normals.iter()) {
+    // LOT 26: per-vertex albedo overrides (knight eyes/nostrils)
+    // bake into the same color attribute; vertices without an
+    // override keep `mat.color`, so every other mesh is unchanged.
+    for (vi, (v, n)) in mesh.verts.iter().zip(mesh.normals.iter()).enumerate() {
         verts.push(GpuVertex {
             pos: xform(*v, scale, cos_r, sin_r, t),
             normal: xdir(*n, cos_r, sin_r),
-            color: mat.color,
+            color: mesh.color_or(vi, mat.color),
             overlay_color,
             params: [mat.metallic, mat.roughness, overlay_alpha, reflectable],
             glass: [mat.rim, mat.spec_scale],

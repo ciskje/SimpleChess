@@ -12,6 +12,50 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: LOT 26 detailed 3D knight — owner report 2026-12-30 ("il
+      pezzo del cavallo è troppo stilizzato, lo vorrei più dettagliato"):
+      replace the flat extruded knight head (prism, 16 mm thick, 236
+      triangles for the whole piece) with a sculpted loft head aligned
+      to the verified SolidCraft stations S0..S9 (orchestrator
+      2026-12-30, real-horse anatomy) — 10 elliptical rings x 16
+      segments, cone ears, sphere mane, dark inset eyes/nostrils;
+      target 1200-3000 triangles per knight; White faces +Y, Black
+      -Y (exact y mirror). Owner correction 2026-12-30 ("la testa è
+      troppo sottile, sembra un formichiere") applied: muzzle advance
+      <= 20.5 mm, jaw/masseter 27 mm at S3 the widest head point,
+      neck base fusing into the dia.-40 base, mid-height head
+      half-width >= 11 mm, mane spheres reaching backward -26 mm at
+      low z only. Intent in PLAN.md §6.3 before code — done in
+      0.15.0: Verified: cargo test --release 369 passed (367 + 2 new:
+      `loft_builder_closes_caps_and_counts_indices`,
+      `knight_head_detailed_bbox_mirror_and_dark_details`), 0 failed,
+      1 ignored, 0 warnings (forced rebuild via
+      `cargo clean -p simplechess`); knight census 2856 triangles
+      (base 192 + head 2664), bbox |x| <= 20, forward +19.2,
+      backward -26 (mane S0), top z 51.1 (ear tips), jaw half-width
+      13.5 at S3, mid-height half-width >= 11; per-index y-mirror
+      White->Black asserted exactly; the historical facing test was
+      re-banded to the new limits (muzzle in (18, 20.5], ear tips in
+      (50, 52]). --selfcheck PASS; check_release ALL CHECKS OK
+      (version=0.15.0.380); git diff --check clean; engines
+      untouched (no src/engines diff). Bench 512px release
+      (`bench_render_512_release --ignored`): software cold 35.1 ms /
+      warm 17.8 ms / orbit 17.5 ms (was ~15.5 ms warm at 236 tris,
+      inside the ~25 ms budget), wgpu warm 0.9 ms, GPU/software
+      parity 98.02% within ±8 (per-vertex dark-detail albedo honored
+      on both backends). GUI check 2026-12-30 (debug port 8766,
+      APPDATA isolated in C:/Temp/opencode/lot26-profile, software
+      rasterizer forced, never ESC; shots in
+      C:/Temp/opencode/lot26-shots): before/after startpos at the
+      same pose (board-region pixel diff 1520/60900 = 2.5%, knight
+      silhouettes only, no piece overlap at startpos); white knight
+      profile closeup (isolated FEN, orbit+zoom): stocky vertical
+      head, ear spike, scalloped sphere mane, dark eye (219 dark px
+      in the head ROI) and nostril readable; black knight front +
+      profile crops (two divergent ear spikes in front view);
+      orbital drag rotates with history unchanged; 3D click-to-move
+      b1 selected (172,425) then c3 played (history [b1c3]). Real
+      settings md5 77e154c2… unchanged
 - [x] `ui`: LOT 25 (A) — single-line Turn+Score+Depth row at a 372px
       column — owner decision 2026-12-30 ("Allarga colonna +
       compatta", after LOT 24 measured the row infeasible at the

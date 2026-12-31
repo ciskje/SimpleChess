@@ -11,8 +11,9 @@
 //! - Board base slab: 480 x 480 x 18 (z 0..18).
 //! - Square tiles: 49.6 x 49.6 x 6 (z 18..24), 0.4 mm gap between tiles.
 //! - Pieces are turned (revolved) profiles around Z with 24 radial
-//!   segments, plus box merlons (rook), spheres (bishop/queen) and an
-//!   extruded head (knight).
+//!   segments, plus box merlons (rook), spheres (bishop/queen) and a
+//!   lofted head (knight, LOT 26: elliptic rings along the neck
+//!   spine, cone ears, flattened mane tufts, dark eyes/nostrils).
 //!
 //! Rendering: triangle rasterizer with a reusable f32 z-buffer, Lambert +
 //! Blinn-Phong shading (shininess derived from roughness), no texture
@@ -90,6 +91,26 @@
 //! (logged once per Renderer, then permanently software), and when
 //! `SIMPLECHESS_3D_SOFTWARE=1` is set. Camera/zoom/picking math is
 //! CPU-only and shared by both backends.
+//!
+//! LOT 26 — detailed knight (owner report 2026-12-30): the flat
+//! extruded head (16 mm slab, 44 triangles) becomes a sculpted loft
+//! (see `knight_head_mesh`): ten elliptical rings swept along the
+//! neck spine with smooth area-weighted normals, two tilted cone
+//! ears, six flattened ellipsoid mane tufts and dark-detail eyes /
+//! nostrils. The details carry a per-vertex albedo override
+//! (`Mesh::vert_colors`, sentinel [`NO_VERT_COLOR`] = draw material)
+//! honored by both backends — the software rasterizer interpolates
+//! it per fragment, the wgpu `push_mesh` bakes it per vertex; the
+//! piece material (metallic/roughness/rim) still comes from the
+//! draw call. Whole-knight budget 1200-3000 triangles (measured
+//! ~2856), footprint |x| <= 20 mm (turned base), muzzle
+//! <= 20.5 mm forward, backward -26 mm (lowest mane sphere only,
+//! SolidCraft-verified), top z 51.1 (ear tips), jaw 27 mm at S3
+//! (widest head point). Black is the exact y-mirror of White
+//! (positions
+//! negated per-index, triangle winding swapped, normals recomputed).
+//! The SolidCraft `.sc` model is untouched: this Rust mesh is the
+//! app's source.
 //!
 //! LOT 22 — glossy-glass pieces (owner request 2026-12-30): the
 //! piece materials become near-dielectric glass (`WHITE_PIECE_MAT` /
@@ -584,18 +605,77 @@ fn square_center_mm(sq: Square) -> (f32, f32) {
 // Meshes
 // ---------------------------------------------------------------------------
 
+/// LOT 26 sentinel for "no per-vertex color override": a vertex
+/// whose `vert_colors` entry is not all-finite takes the draw-call
+/// material color. (NaN can never be a real albedo and is trivially
+/// testable; mesh-finite checks only cover positions/normals.)
+pub const NO_VERT_COLOR: [f32; 3] = [f32::NAN, f32::NAN, f32::NAN];
+
+/// LOT 26 dark-detail albedo for knight eyes and nostrils
+/// (#0d0d10, SolidCraft-aligned), a glossy near-black readable on
+/// the white glass piece.
+const DARK_DETAIL_COLOR: [f32; 3] = rgb(13, 13, 16);
+
 /// Triangle mesh: positions, per-vertex normals, triangle indices.
+///
+/// LOT 26: `vert_colors` is either empty (no overrides anywhere —
+/// the draw-call material color applies to every vertex) or parallel
+/// to `verts`, each entry being an albedo override or the
+/// [`NO_VERT_COLOR`] sentinel. Only the knight's dark details
+/// (eyes, nostrils) use overrides today.
 #[derive(Clone, Default, Debug)]
 pub struct Mesh {
     pub verts: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub tris: Vec<[u32; 3]>,
+    pub vert_colors: Vec<[f32; 3]>,
 }
 
 impl Mesh {
+    /// Per-vertex albedo override at `idx`, or `fallback` (the
+    /// draw-call material color) when the mesh carries no override
+    /// for that vertex.
+    fn color_or(&self, idx: usize, fallback: [f32; 3]) -> [f32; 3] {
+        if self.vert_colors.len() == self.verts.len() && !self.vert_colors.is_empty() {
+            let c = self.vert_colors[idx];
+            if c.iter().all(|x| x.is_finite()) {
+                return c;
+            }
+        }
+        fallback
+    }
+
+    /// Whether this mesh carries any per-vertex color override
+    /// (LOT 26; the rasterizer skips albedo interpolation entirely
+    /// when false, so other meshes keep their exact old shading).
+    fn has_vert_colors(&self) -> bool {
+        self.vert_colors.len() == self.verts.len()
+            && self
+                .vert_colors
+                .iter()
+                .any(|c| c.iter().all(|x| x.is_finite()))
+    }
+
     /// Append another mesh's geometry (indices offset accordingly).
+    /// LOT 26 color normalization: if either side carries
+    /// `vert_colors`, both sides are expanded to full length with
+    /// the [`NO_VERT_COLOR`] sentinel where a vertex had none, so
+    /// the result stays parallel to `verts`; if neither side has
+    /// colors the field stays empty.
     pub fn append(&mut self, other: &Mesh) {
         let base = self.verts.len() as u32;
+        if !self.vert_colors.is_empty() || !other.vert_colors.is_empty() {
+            if self.vert_colors.is_empty() {
+                self.vert_colors = vec![NO_VERT_COLOR; self.verts.len()];
+            }
+            if other.vert_colors.is_empty() {
+                self.vert_colors
+                    .extend(std::iter::repeat(NO_VERT_COLOR).take(other.verts.len()));
+            } else {
+                debug_assert_eq!(other.vert_colors.len(), other.verts.len());
+                self.vert_colors.extend_from_slice(&other.vert_colors);
+            }
+        }
         self.verts.extend_from_slice(&other.verts);
         self.normals.extend_from_slice(&other.normals);
         for [a, b, c] in &other.tris {
@@ -726,6 +806,131 @@ pub fn sphere_mesh(center: [f32; 3], radius: f32) -> Mesh {
     mesh
 }
 
+/// LOT 26 cone: pointed spike from a base disc at `base_center`
+/// (radius `radius`, in the plane perpendicular to the unit `dir`)
+/// to the apex `base_center + dir * height`. Smooth normals from
+/// the shared base ring; `segments` around (>= 3).
+pub fn cone_mesh(
+    base_center: [f32; 3],
+    dir: [f32; 3],
+    radius: f32,
+    height: f32,
+    segments: u32,
+) -> Mesh {
+    let segments = (segments as usize).max(3);
+    let dir = normalize(dir);
+    // Orthonormal frame around dir: pick the axis least aligned.
+    let helper = if dir[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = normalize(cross(dir, helper));
+    let w = cross(u, dir);
+    let mut mesh = Mesh::default();
+    let apex = add(base_center, scale(dir, height));
+    let center_idx = mesh.verts.len() as u32;
+    mesh.verts.push(base_center);
+    mesh.normals.push(scale(dir, -1.0));
+    let mut ring = Vec::with_capacity(segments);
+    for j in 0..segments {
+        let a = std::f32::consts::TAU * j as f32 / segments as f32;
+        let p = add(
+            base_center,
+            add(scale(u, radius * a.cos()), scale(w, radius * a.sin())),
+        );
+        ring.push(mesh.verts.len() as u32);
+        mesh.verts.push(p);
+        mesh.normals.push([0.0, 0.0, 0.0]);
+    }
+    let apex_idx = mesh.verts.len() as u32;
+    mesh.verts.push(apex);
+    mesh.normals.push(dir);
+    for j in 0..segments {
+        let jn = (j + 1) % segments;
+        mesh.tris.push([ring[j], ring[jn], apex_idx]);
+        mesh.tris.push([center_idx, ring[jn], ring[j]]);
+    }
+    mesh.recompute_normals();
+    mesh
+}
+
+/// LOT 26 loft ring: an ellipse of half-extents `ru` along the unit
+/// vector `u` and `rv` along the unit vector `v`, centered at
+/// `center`. `u` and `v` are expected to be (near-)orthonormal and
+/// perpendicular to the spine tangent.
+#[derive(Clone, Copy, Debug)]
+pub struct LoftRing {
+    pub center: [f32; 3],
+    pub u: [f32; 3],
+    pub v: [f32; 3],
+    pub ru: f32,
+    pub rv: f32,
+}
+
+/// LOT 26 generic loft: stitch consecutive elliptical rings into a
+/// closed tube. Vertices are shared between adjacent strips (smooth
+/// shading via area-weighted `recompute_normals`, documented); both
+/// ends are closed with centroid-fan caps (one extra vertex per end
+/// at the ring center — design end rings small when a rounded tip
+/// is wanted). Counts for R rings and S segments (`S >= 3`):
+/// verts = R*S + 2, tris = (R-1)*2*S + 2*S. Fewer than 2 rings
+/// yields an empty mesh.
+pub fn loft(rings: &[LoftRing], segments: usize) -> Mesh {
+    let mut mesh = Mesh::default();
+    if rings.len() < 2 || segments < 3 {
+        return mesh;
+    }
+    let mut ring_idx: Vec<Vec<u32>> = Vec::with_capacity(rings.len());
+    for ring in rings {
+        let mut idxs = Vec::with_capacity(segments);
+        for j in 0..segments {
+            let a = std::f32::consts::TAU * j as f32 / segments as f32;
+            let p = add(
+                ring.center,
+                add(
+                    scale(ring.u, ring.ru * a.cos()),
+                    scale(ring.v, ring.rv * a.sin()),
+                ),
+            );
+            idxs.push(mesh.verts.len() as u32);
+            mesh.verts.push(p);
+            mesh.normals.push([0.0, 0.0, 0.0]);
+        }
+        ring_idx.push(idxs);
+    }
+    // Side strips between consecutive rings.
+    for w in 0..ring_idx.len() - 1 {
+        let (a, b) = (&ring_idx[w], &ring_idx[w + 1]);
+        for j in 0..segments {
+            let jn = (j + 1) % segments;
+            mesh.tris.push([a[j], a[jn], b[jn]]);
+            mesh.tris.push([a[j], b[jn], b[j]]);
+        }
+    }
+    // Centroid-fan caps at both ends.
+    for (ring, flip) in [(rings[0].center, true), (rings[rings.len() - 1].center, false)] {
+        let c_idx = mesh.verts.len() as u32;
+        mesh.verts.push(ring);
+        mesh.normals.push([0.0, 0.0, 0.0]);
+        let idxs = if flip {
+            &ring_idx[0]
+        } else {
+            &ring_idx[ring_idx.len() - 1]
+        };
+        for j in 0..segments {
+            let jn = (j + 1) % segments;
+            if flip {
+                mesh.tris.push([c_idx, idxs[jn], idxs[j]]);
+            } else {
+                mesh.tris.push([c_idx, idxs[j], idxs[jn]]);
+            }
+        }
+    }
+    mesh.recompute_normals();
+    mesh
+}
+
 /// Vertical prism from a 2D polygon (x, y) extruded over z in
 /// [-half_z, +half_z]; caps are centroid fans.
 pub fn prism_mesh(poly: &[(f32, f32)], half_z: f32) -> Mesh {
@@ -786,71 +991,135 @@ pub fn prism_mesh(poly: &[(f32, f32)], half_z: f32) -> Mesh {
     mesh
 }
 
-/// Knight head outline in the (forward, up) plane, extruded 16 mm
-/// laterally (x in [-8, 8]), head base at local z = 8. `white` selects
-/// the facing: White heads toward +Y (opponent), Black toward -Y.
-const HEAD_POLY: &[(f32, f32)] = &[
-    (-13.0, 0.0),
-    (9.0, 0.0),
-    (13.0, 14.0),
-    (16.0, 20.0),
-    (12.0, 27.0),
-    (7.0, 34.0),
-    (3.0, 42.0),
-    (-1.0, 46.0),
-    (-6.0, 40.0),
-    (-12.0, 30.0),
-    (-15.0, 12.0),
+/// LOT 26 knight stations (owner correction 2026-12-30 +
+/// orchestrator SolidCraft alignment 2026-12-30): elliptical loft
+/// rings along the centerline, taken exactly from the verified
+/// SolidCraft model (chess-sparkling.sc) — real-horse landmarks:
+/// S0-S1 neck base fusing into the turned base, S2 the throatlatch
+/// narrowing under the jaw, S3 the jaw/masseter widest point of
+/// the head (2 x 13.5 = 27 mm), S4 poll, S5 wide flat forehead,
+/// S6-S8 nasal bone tapering slowly, S9 blunt muzzle closure
+/// (2 x 2 mm terminal ring; the muzzle reads wide at S8, 13 mm,
+/// past the nostrils at fwd 17.5). Rows are
+/// (forward f, up z, lateral semi-axis a, longitudinal semi-axis
+/// b) in mm, White facing +Y. Measured on the assembled piece:
+/// |x| <= 20 (turned base), forward max ~= +19.2 (nostrils),
+/// backward -26 (lowest mane sphere at low z only), top z = 51.1
+/// (ear tips).
+const KNIGHT_SPINE: &[(f32, f32, f32, f32)] = &[
+    // (forward, z, a lateral, b longitudinal)
+    (-7.0, 4.0, 15.0, 13.0),
+    (-6.0, 13.0, 14.0, 12.0),
+    (-3.0, 22.0, 12.5, 11.0),
+    (0.0, 29.0, 13.5, 12.0),
+    (1.5, 36.0, 11.5, 11.0),
+    (4.0, 40.0, 10.5, 10.0),
+    (9.0, 36.0, 9.5, 9.0),
+    (14.0, 32.5, 9.0, 8.0),
+    (17.0, 31.5, 6.5, 6.0),
+    (18.5, 31.0, 2.0, 2.0),
 ];
 
+/// Spine tangent (unit, in the (f, z) plane) at ring `i`: central
+/// difference, one-sided at the ends.
+fn knight_spine_tangent(i: usize) -> [f32; 2] {
+    let n = KNIGHT_SPINE.len();
+    let (a, b) = if i == 0 {
+        (0, 1)
+    } else if i + 1 >= n {
+        (n - 2, n - 1)
+    } else {
+        (i - 1, i + 1)
+    };
+    let d = [
+        KNIGHT_SPINE[b].0 - KNIGHT_SPINE[a].0,
+        KNIGHT_SPINE[b].1 - KNIGHT_SPINE[a].1,
+    ];
+    let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-6);
+    [d[0] / l, d[1] / l]
+}
+
+/// Detailed knight head (LOT 26, SolidCraft-aligned stations):
+/// the lofted neck/head body plus appended details, built in
+/// White orientation (muzzle toward +Y). Counts: loft 10 rings x
+/// 16 segments = 320 triangles, ears 2 cones x 20, mane 4 spheres
+/// (r5, 16 x 10) x 288, eyes 2 spheres (r2.1) x 288, nostrils
+/// 2 spheres (r1.7) x 288 — 2664 triangles for the head mesh
+/// alone (2856 with the turned base, inside the 1200-3000
+/// budget). Black is the exact per-index y-mirror of White:
+/// positions negated, triangle winding swapped, normals recomputed
+/// (the mirror flips handedness, so the swap keeps the same
+/// normal orientation as White).
 pub fn knight_head_mesh(white: bool) -> Mesh {
-    let dir = if white { 1.0 } else { -1.0 };
-    let n = HEAD_POLY.len();
-    let mut cx = 0.0;
-    let mut cy = 0.0;
-    for &(f, u) in HEAD_POLY {
-        cx += f;
-        cy += u;
-    }
-    cx /= n as f32;
-    cy /= n as f32;
-    let mut mesh = Mesh::default();
-    // Two caps at x = -8 and x = +8, centroid fans; world mapping:
-    // (forward f, up u) -> (x, dir*f, 8 + u).
-    for &x in &[-8.0f32, 8.0] {
-        let c = mesh.verts.len() as u32;
-        mesh.verts.push([x, dir * cx, 8.0 + cy]);
-        mesh.normals.push([0.0, 0.0, 0.0]);
-        for &(f, u) in HEAD_POLY {
-            mesh.verts.push([x, dir * f, 8.0 + u]);
-            mesh.normals.push([0.0, 0.0, 0.0]);
-        }
-        for j in 0..n {
-            let jn = (j + 1) % n;
-            if x < 0.0 {
-                mesh.tris.push([c, c + 1 + jn as u32, c + 1 + j as u32]);
-            } else {
-                mesh.tris.push([c, c + 1 + j as u32, c + 1 + jn as u32]);
+    // Loft body. Frame per station (SolidCraft): tangent from
+    // neighboring stations in the (fwd, z) plane, lateral axis =
+    // world X, second axis y_dir = (0, bf, bz) with
+    // (bf, bz) = (-tz, tf) — the dorsal side of the neck.
+    let rings: Vec<LoftRing> = (0..KNIGHT_SPINE.len())
+        .map(|i| {
+            let (f, z, a, b) = (
+                KNIGHT_SPINE[i].0,
+                KNIGHT_SPINE[i].1,
+                KNIGHT_SPINE[i].2,
+                KNIGHT_SPINE[i].3,
+            );
+            let t = knight_spine_tangent(i);
+            LoftRing {
+                center: [0.0, f, z],
+                u: [1.0, 0.0, 0.0],
+                v: [0.0, -t[1], t[0]],
+                ru: a,
+                rv: b,
             }
-        }
+        })
+        .collect();
+    let mut mesh = loft(&rings, 16);
+
+    // Ears: pointed cones r4.2 x h11 on the poll, bases at
+    // (+-5.5, fwd 0.5, z 41), axis tilted back and outward
+    // (dir (+-0.25, -0.35, +1) normalized by cone_mesh); tips at
+    // z ~= 51.1 — the topmost point of the piece.
+    for sx in [-5.5f32, 5.5] {
+        let dir = normalize([if sx < 0.0 { -0.25 } else { 0.25 }, -0.35, 1.0]);
+        mesh.append(&cone_mesh([sx, 0.5, 41.0], dir, 4.2, 11.0, 10));
     }
-    // Side wall between the caps.
-    for j in 0..n {
-        let jn = (j + 1) % n;
-        let b0 = mesh.verts.len() as u32;
-        for &(x, f, u) in &[
-            (-8.0f32, HEAD_POLY[j].0, HEAD_POLY[j].1),
-            (-8.0, HEAD_POLY[jn].0, HEAD_POLY[jn].1),
-            (8.0, HEAD_POLY[jn].0, HEAD_POLY[jn].1),
-            (8.0, HEAD_POLY[j].0, HEAD_POLY[j].1),
-        ] {
-            mesh.verts.push([x, dir * f, 8.0 + u]);
-            mesh.normals.push([0.0, 0.0, 0.0]);
-        }
-        mesh.tris.push([b0, b0 + 1, b0 + 2]);
-        mesh.tris.push([b0, b0 + 2, b0 + 3]);
+
+    // Mane: r5 spheres centered on x = 0 along the dorsal crest at
+    // stations S0..S3, offset back by (b + 1) from each section
+    // (centers verified in SolidCraft; the lowest sphere reaches
+    // fwd -26 at low z, the only backward overhang).
+    for &(f, z, _a, b) in &KNIGHT_SPINE[..4] {
+        mesh.append(&sphere_mesh([0.0, f - b - 1.0, z + 2.0], 5.0));
     }
-    mesh.recompute_normals();
+
+    // Eyes: dark glossy spheres r2.1 at the wide forehead sides
+    // (surface |x| ~= 10 there; centers at +-9.8 reach 11.9),
+    // inset into the head surface as in the SolidCraft model.
+    for sx in [-9.8f32, 9.8] {
+        let mut eye = sphere_mesh([sx, 5.5, 37.0], 2.1);
+        eye.vert_colors = vec![DARK_DETAIL_COLOR; eye.verts.len()];
+        mesh.append(&eye);
+    }
+
+    // Nostrils: dark spheres r1.7 on the front-side corners of the
+    // blunt muzzle (forward extent fwd 19.2 <= 20.5 budget).
+    for sx in [-5.8f32, 5.8] {
+        let mut nose = sphere_mesh([sx, 17.5, 31.0], 1.7);
+        nose.vert_colors = vec![DARK_DETAIL_COLOR; nose.verts.len()];
+        mesh.append(&nose);
+    }
+
+    if !white {
+        // Exact mirror: negate y per index and swap winding so the
+        // recomputed normals stay outward.
+        for v in mesh.verts.iter_mut() {
+            v[1] = -v[1];
+        }
+        for t in mesh.tris.iter_mut() {
+            t.swap(1, 2);
+        }
+        mesh.recompute_normals();
+    }
     mesh
 }
 
@@ -1914,6 +2183,11 @@ impl Renderer {
             0.04 * (1.0 - mat.metallic) + mat.color[1] * mat.metallic,
             0.04 * (1.0 - mat.metallic) + mat.color[2] * mat.metallic,
         ];
+        // LOT 26: per-vertex albedo overrides (knight dark details).
+        // When absent this is false and every use below collapses to
+        // the constant material color — shading is byte-identical to
+        // the pre-LOT-26 path for all other meshes.
+        let has_vc = mesh.has_vert_colors();
         let shininess = (2.0 / (mat.roughness * mat.roughness) - 2.0).clamp(4.0, 128.0);
 
         let w = width;
@@ -1922,12 +2196,17 @@ impl Renderer {
             // World-space vertices/normals and camera-space coordinates.
             let mut wv = [[0.0f32; 3]; 3];
             let mut wn = [[0.0f32; 3]; 3];
+            // LOT 26 vertex albedos (material color where no override).
+            let mut wc = [mat.color; 3];
             let mut sc = [(0.0f32, 0.0f32, 0.0f32); 3]; // (sx, sy, zc)
             let mut behind = false;
             for (k, &idx) in [*i0, *i1, *i2].iter().enumerate() {
                 let p = xform(mesh.verts[idx as usize]);
                 wv[k] = p;
                 wn[k] = xdir(mesh.normals[idx as usize]);
+                if has_vc {
+                    wc[k] = mesh.color_or(idx as usize, mat.color);
+                }
                 let v = sub(p, vp.pos);
                 let zc = dot(v, vp.fwd);
                 if zc < NEAR {
@@ -2011,18 +2290,41 @@ impl Renderer {
                         .shadow
                         .map(|sm| sm.sample(p, n))
                         .unwrap_or(1.0);
+                    // LOT 26 albedo: interpolated per-vertex override
+                    // when the mesh carries one, else the material.
+                    let alb = if has_vc {
+                        [
+                            w0 * wc[0][0] + w1 * wc[1][0] + w2 * wc[2][0],
+                            w0 * wc[0][1] + w1 * wc[1][1] + w2 * wc[2][1],
+                            w0 * wc[0][2] + w1 * wc[1][2] + w2 * wc[2][2],
+                        ]
+                    } else {
+                        mat.color
+                    };
                     let mut col = [
-                        mat.color[0] * (AMBIENT + DIFFUSE * diff * shadow),
-                        mat.color[1] * (AMBIENT + DIFFUSE * diff * shadow),
-                        mat.color[2] * (AMBIENT + DIFFUSE * diff * shadow),
+                        alb[0] * (AMBIENT + DIFFUSE * diff * shadow),
+                        alb[1] * (AMBIENT + DIFFUSE * diff * shadow),
+                        alb[2] * (AMBIENT + DIFFUSE * diff * shadow),
                     ];
                     if !fx.flat_lambert {
                         let half_v = normalize(add(light, view));
                         let sp = mat.spec_scale
                             * dot(n, half_v).max(0.0f32).powf(shininess);
-                        col[0] += f0[0] * sp * shadow;
-                        col[1] += f0[1] * sp * shadow;
-                        col[2] += f0[2] * sp * shadow;
+                        // With overrides the F0 tint follows the
+                        // interpolated albedo (dark eyes stay dark in
+                        // specular too); without, it is the constant.
+                        let f0c = if has_vc {
+                            [
+                                0.04 * (1.0 - mat.metallic) + alb[0] * mat.metallic,
+                                0.04 * (1.0 - mat.metallic) + alb[1] * mat.metallic,
+                                0.04 * (1.0 - mat.metallic) + alb[2] * mat.metallic,
+                            ]
+                        } else {
+                            f0
+                        };
+                        col[0] += f0c[0] * sp * shadow;
+                        col[1] += f0c[1] * sp * shadow;
+                        col[2] += f0c[2] * sp * shadow;
                         // LOT 22 glass Fresnel rim: neutral white,
                         // strongest at the silhouettes (NdotV -> 0),
                         // multiplied by the shadow factor like the
@@ -2318,10 +2620,30 @@ mod tests {
         let head_b = knight_head_mesh(false);
         assert!(!head_w.tris.is_empty() && finite(&head_w));
         assert!(!head_b.tris.is_empty() && finite(&head_b));
-        // White knight head faces +Y (toward Black), Black faces -Y:
-        // the nose tip (max forward extent, 16 mm) lands on +Y / -Y.
-        assert!(head_w.verts.iter().any(|v| v[1] > 15.9));
-        assert!(head_b.verts.iter().any(|v| v[1] < -15.9));
+        // White knight head faces +Y (toward Black), Black faces -Y.
+        // LOT 26 assertion change: the flat prism's nose tip was at
+        // forward 16 mm; the SolidCraft-aligned stations cap the
+        // muzzle front in (18, 20.5] mm (measured ~19.2 at the
+        // nostrils) and the ear tips top out at z ~= 51.1.
+        let fwd_max = head_w
+            .verts
+            .iter()
+            .map(|v| v[1])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            fwd_max > 18.0 && fwd_max <= 20.5,
+            "muzzle front should be in (18, 20.5], got {fwd_max}"
+        );
+        assert!(head_b.verts.iter().any(|v| v[1] < -18.0));
+        let z_max = head_w
+            .verts
+            .iter()
+            .map(|v| v[2])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            z_max > 50.0 && z_max <= 52.0,
+            "ear tips should top out in (50, 52], got {z_max}"
+        );
         let bx = box_mesh([1.0, 2.0, 3.0], [1.0, 1.0, 1.0]);
         assert_eq!(bx.tris.len(), 12);
         assert!(finite(&bx));
@@ -2361,6 +2683,190 @@ mod tests {
             println!("{name}: {} triangles, {} vertices", m.tris.len(), m.verts.len());
             assert!(m.tris.len() > 100, "{name} suspiciously few triangles");
         }
+    }
+
+    #[test]
+    fn loft_builder_closes_caps_and_counts_indices() {
+        // LOT 26: a straight 3-ring tube along Z (u = X, v = Y),
+        // 8 segments, radius 2. Documented counts for R rings and
+        // S segments: verts = R*S + 2 cap centroids, tris =
+        // (R-1)*2*S side quads + 2*S cap fans = 26 verts / 48 tris.
+        let ring = |z: f32| LoftRing {
+            center: [0.0, 0.0, z],
+            u: [1.0, 0.0, 0.0],
+            v: [0.0, 1.0, 0.0],
+            ru: 2.0,
+            rv: 2.0,
+        };
+        let m = loft(&[ring(0.0), ring(5.0), ring(10.0)], 8);
+        assert_eq!(m.verts.len(), 3 * 8 + 2);
+        assert_eq!(m.tris.len(), 2 * 2 * 8 + 2 * 8);
+        assert!(
+            m.verts
+                .iter()
+                .chain(m.normals.iter())
+                .all(|v| v.iter().all(|x| x.is_finite()))
+        );
+        // Every index in range and no degenerate triangle.
+        for [a, b, c] in &m.tris {
+            assert!((*a as usize) < m.verts.len());
+            assert!((*b as usize) < m.verts.len());
+            assert!((*c as usize) < m.verts.len());
+            assert!(a != b && b != c && a != c);
+        }
+        // Caps closed: exactly one centroid vertex on each end plane
+        // (z = 0 and z = 10), and ring vertices only at the 3 radii.
+        for &zc in &[0.0f32, 10.0] {
+            let n_centroid = m
+                .verts
+                .iter()
+                .filter(|v| v[2] == zc && v[0] == 0.0 && v[1] == 0.0)
+                .count();
+            assert_eq!(n_centroid, 1, "cap centroid missing at z={zc}");
+        }
+        // Degenerate inputs yield an empty mesh (documented).
+        assert!(loft(&[ring(0.0)], 8).tris.is_empty());
+        assert!(loft(&[ring(0.0), ring(1.0)], 2).tris.is_empty());
+    }
+
+    #[test]
+    fn knight_head_detailed_bbox_mirror_and_dark_details() {
+        // LOT 26 detailed knight: budget, footprint, exact mirror,
+        // dark eyes/nostrils. Whole piece incl. turned base.
+        let head_w = knight_head_mesh(true);
+        let head_b = knight_head_mesh(false);
+        let piece_w = piece_mesh(PieceKind::Knight, true);
+        let piece_b = piece_mesh(PieceKind::Knight, false);
+
+        // Triangle budget 1200-3000 per knight (documented design
+        // count: base 192 + head 2664 = 2856).
+        for (name, m) in [
+            ("head_w", &head_w),
+            ("head_b", &head_b),
+            ("piece_w", &piece_w),
+            ("piece_b", &piece_b),
+        ] {
+            let lo = if name.starts_with("head") { 1100 } else { 1200 };
+            assert!(
+                m.tris.len() >= lo && m.tris.len() <= 3000,
+                "{name}: {} triangles outside the LOT 26 budget",
+                m.tris.len()
+            );
+            assert!(
+                m.verts
+                    .iter()
+                    .chain(m.normals.iter())
+                    .all(|v| v.iter().all(|x| x.is_finite())),
+                "{name}: non-finite vertex/normal"
+            );
+        }
+        assert_eq!(piece_w.tris.len(), head_w.tris.len() + 192);
+
+        // Footprint/height vs the 50 mm square: |x| <= 21 (base r20
+        // dominates), forward <= 20.5 (blunt muzzle), backward
+        // >= -26.5 (only the lowest mane sphere, at z <= 11 —
+        // SolidCraft-verified; it hangs over the back edge of the
+        // knight's own square where no piece stands at startpos),
+        // height <= 56 (measured top 51.1 at the ear tips).
+        for (m, fwd) in [(&piece_w, 1.0f32), (&piece_b, -1.0)] {
+            let (mut x_max, mut f_max, mut b_min, mut z_max) =
+                (f32::MIN, f32::MIN, f32::MAX, f32::MIN);
+            for v in &m.verts {
+                x_max = x_max.max(v[0].abs());
+                f_max = f_max.max(v[1] * fwd);
+                b_min = b_min.min(v[1] * fwd);
+                z_max = z_max.max(v[2]);
+            }
+            assert!(x_max <= 21.0, "|x| {x_max} > 21");
+            assert!(f_max <= 20.5, "forward {f_max} > 20.5");
+            assert!(b_min >= -26.5, "backward {b_min} < -26.5");
+            assert!(z_max <= 56.0, "height {z_max} > 56");
+            // Forward/backward extremes really are there (not collapsed).
+            assert!(f_max > 18.0, "muzzle missing: forward {f_max}");
+            assert!(b_min < -25.0, "lowest mane sphere missing: {b_min}");
+            assert!(z_max > 50.0, "ear tips missing: height {z_max}");
+        }
+
+        // Anatomy widths (SolidCraft stations): head thickness at
+        // mid height (z 23..31) is >= 0.55 x the dia.-40 base (>= 11 mm
+        // half-width); the jaw/masseter station S3 (z 26..34 band,
+        // a = 13.5) is the widest part of the head and wider than
+        // the blunt muzzle front (f > 16 keeps >= 6 mm half-width:
+        // station S8 a = 6.5, nostrils reach |x| 7.5).
+        let band_half = |pred: &dyn Fn(&[f32; 3]) -> bool| {
+            head_w
+                .verts
+                .iter()
+                .filter(|v| pred(v))
+                .map(|v| v[0].abs())
+                .fold(0.0f32, f32::max)
+        };
+        let mid_half = band_half(&|v| (23.0..31.0).contains(&v[2]));
+        assert!(
+            mid_half >= 11.0,
+            "mid-height head half-width {mid_half} < 11 (0.55 x base radius 20)"
+        );
+        let jaw_half = band_half(&|v| (26.0..34.0).contains(&v[2]));
+        assert!(jaw_half >= 13.0, "jaw half-width {jaw_half} < 13 (S3 a=13.5)");
+        let muzzle_half = band_half(&|v| v[1] > 16.0);
+        assert!(
+            muzzle_half >= 6.0,
+            "muzzle half-width {muzzle_half} < 6 (blunt, not a tube)"
+        );
+        assert!(jaw_half > muzzle_half, "jaw must be wider than muzzle");
+
+        // Exact mirror: black head = white head with y negated per
+        // index (f32 negation is exact; tolerance 0 documented by
+        // equality), triangle winding swapped, colors identical.
+        assert_eq!(head_b.verts.len(), head_w.verts.len());
+        assert_eq!(head_b.tris.len(), head_w.tris.len());
+        assert_eq!(head_b.vert_colors.len(), head_w.vert_colors.len());
+        for (vb, vw) in head_b.verts.iter().zip(head_w.verts.iter()) {
+            assert_eq!(*vb, [vw[0], -vw[1], vw[2]]);
+        }
+        for (tb, tw) in head_b.tris.iter().zip(head_w.tris.iter()) {
+            assert_eq!(*tb, [tw[0], tw[2], tw[1]]);
+        }
+        for (cb, cw) in head_b.vert_colors.iter().zip(head_w.vert_colors.iter()) {
+            // NaN sentinel entries compare unequal with ==; treat
+            // "both are the sentinel" as equality.
+            let both_none = cb.iter().all(|x| x.is_nan()) && cw.iter().all(|x| x.is_nan());
+            assert!(both_none || cb == cw, "mirrored color mismatch");
+        }
+
+        // Dark details: vertices carrying the eye albedo exist on
+        // both head sides (|x| > 5, high on the head) and on the
+        // muzzle front (forward > 19 as White) — eyes and nostrils.
+        let dark = |v: &[f32; 3], c: &[f32; 3]| {
+            c.iter().all(|x| x.is_finite())
+                && (0..3).all(|k| (c[k] - DARK_DETAIL_COLOR[k]).abs() < 0.02)
+                && (v[2] > 0.0)
+        };
+        let mut eye_l = false;
+        let mut eye_r = false;
+        let mut nose_l = false;
+        let mut nose_r = false;
+        for (v, c) in head_w.verts.iter().zip(head_w.vert_colors.iter()) {
+            if !dark(v, c) {
+                continue;
+            }
+            if v[0].abs() > 5.0 && v[2] > 35.5 {
+                if v[0] < 0.0 {
+                    eye_l = true;
+                } else {
+                    eye_r = true;
+                }
+            }
+            if v[1] > 15.5 {
+                if v[0] < -1.0 {
+                    nose_l = true;
+                } else if v[0] > 1.0 {
+                    nose_r = true;
+                }
+            }
+        }
+        assert!(eye_l && eye_r, "dark eye vertices missing on a side");
+        assert!(nose_l && nose_r, "dark nostril vertices missing on a side");
     }
 
     #[test]

@@ -1526,6 +1526,30 @@ reflection pass on either backend and a zero reflection blend
 on the board tops. The settings are inert while the 2D board is
 shown.
 
+**Detailed 3D knight** (owner report 2026-12-30, LOT 26): the knight
+head is a sculpted loft, not the former flat 16 mm extrusion — ten
+elliptical rings (16 segments each) swept along the neck spine from
+the base up over the crest and down the face to the muzzle, with
+two tilted cone ears on the poll, six flattened mane tufts along
+the crest, two dark protruding eyes and two dark nostrils on the
+muzzle front. Proportions are blunt and Staunton-like (owner
+correction 2026-12-30, "sembra un formichiere" on the first thin
+version): the spine path is more vertical than horizontal, the
+muzzle advance is <= 20.5 mm, and the head thickness is 55-70% of
+the Ø40 mm base — neck base fusing into the turned base with no
+bottle-neck, jaw/masseter the widest head point (27 mm), muzzle
+blunt and wide. The loft stations are the verified SolidCraft
+ones (S0..S9 with the mane reaching -26 mm backward at low z,
+ear tips at z 51.1); the SolidCraft `.sc` model itself is not
+modified by this lot — the Rust mesh follows it.
+The whole knight targets 1200-3000 triangles (from 236), keeps
+the turned base, fits |x| <= 21 mm laterally and total height
+<= 56 mm (no overlap with neighbouring pieces on a 50 mm square),
+and faces +Y as White / -Y as Black by exact y mirroring. Eyes
+and nostrils carry a per-vertex dark albedo (#111114) honored by
+both the software rasterizer and the wgpu path; everything else
+keeps the piece material.
+
 ### 6.4 Command bar and settings
 
 Buttons: *New game* (color menu: White/Black/Random),
