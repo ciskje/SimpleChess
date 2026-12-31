@@ -67,8 +67,8 @@ SimpleChess/
     engines/                 // one module per AI author + mod.rs registry;
                              //   split by core mode (owner request 2026-12-18)
       mod.rs                 // registry (single registration point)
-      multicore/             // multicore:true — qwen4 glimmer mistral5nanopyroclast museember11 deepseekv41flash1214 qwen4basalt
-      singlecore/            // multicore:false — qwen4 argon qwen4mxfp8
+      multicore/             // multicore:true — glimmer mistral5nanopyroclast museember11 deepseekv41flash1214 qwen4basalt
+      singlecore/            // multicore:false — argon
                              //   mistral5nanopyroclastsc museember11sc deepseekv41flash1214sc qwen4basaltsc random (file
                              //   names match their multicore twins)
     match.rs                 // engine-vs-engine runner (pure, §6.6)
@@ -296,7 +296,7 @@ MandelF lockstep semantics, single environment:
   (`DISPLAY`) must visibly move when functions land. (Per-version
   milestone stamps are recorded in `CHANGELOG.md`.)
 - **Engine versions are separate**: each registered engine carries its
-  own version in `EngineInfo` (e.g. `qwen4 0.2.0`, `random 0.1.0`) and
+  own version in `EngineInfo` (e.g. `qwen4basalt 0.3.0`, `random 0.1.0`) and
   bumps it whenever its playing behavior changes. Changing an engine
   does not by itself bump the app version; adding/removing an engine
   from the registry changes the user-visible function set and **does**
@@ -331,7 +331,7 @@ cargo run                          # opens the window
 cargo run --release -- --selfcheck # headless spot checks, exit 1 on failure
 cargo run --release -- --diag      # version/platform + per-engine bench numbers
 cargo run --release -- --bench     # host CPU capability (int/float/memory + perft)
-cargo run --release -- --match qwen4 random --games 2 --depth 3
+cargo run --release -- --match qwen4basalt random --games 2 --depth 3
                                      # headless engine clash, prints results
 python3 tools/check_release.py     # release gate: l10n/version/tag coherence
 ```
@@ -410,11 +410,11 @@ appears in the file):
   `Multicore` (false: engine
   selectors list single-core engines; true: multi-core engines),
   `PlayerColor` (`"white"|"black"|"random"`),
-  `OpponentEngine` (`"qwen4sc"`), `AnalysisEngine` (`"auto"`: second
+  `OpponentEngine` (`"qwen4basaltsc"`), `AnalysisEngine` (`"auto"`: second
   match engine in Engine vs Engine mode, otherwise the first engine of
   the active core pool; selectable from the Game menu and, in Analysis
   mode, from the mirrored pinned-header combo, LOT 24),
-  `MatchWhite`/`MatchBlack` (`"qwen4sc"`/`"glimmersc"`),
+  `MatchWhite`/`MatchBlack` (`"qwen4basaltsc"`/`"glimmersc"`),
   `MatchGames` (2, presets 2–128), `MatchDelayMs` (0/500/1500),
   `BudgetTime` (false), `BudgetDepth` (2: 1/2/4/8), `BudgetTimeMs`
   (1000: 250..16000 presets), `PanelWidth` (372: 344..520 logical px,
@@ -422,7 +422,7 @@ appears in the file):
   `WindowY` (0 = unset; logical px, written by the Slint UI only).
   Every settings change is saved immediately.
   Engine ids unknown to the registry (engine removed/renamed) →
-  fall back to the default engine (`"qwen4sc"`), never a crash.
+  fall back to the default engine (`"qwen4basaltsc"`), never a crash.
 - **Load tolerance**: missing/corrupt file → defaults, no error shown;
   ints clamped, unknown enum strings → defaults. **Save**: on window
   close and on any settings change, best-effort (never blocks closing,
@@ -456,10 +456,10 @@ Different AIs author engines against the same contract
   `engines::display_name`, its single-core twin shows the same base
   name plain — folder, `multicore` flag and registry id (`…sc`) are
   where the core mode lives, not the UI name. Nobody edits another AI's engine file in the same change
-  unless asked; a coordinator session may replace e.g. `qwen4.rs` only
+  unless asked; a coordinator session may replace e.g. `glimmer.rs` only
   on owner request.
 - An engine may be either a parameterised baseline
-  (`AlphaBetaEngine` + `EngineConfig`, the v1 `qwen4` baseline) or a
+  (`AlphaBetaEngine` + `EngineConfig`) or a
   fully custom search/eval — the contract only demands: ranked legal
   candidates, side-to-move score discipline (§5.6 conversion at the
   boundary), and `SearchContext::tick()` polling so the UI, matches

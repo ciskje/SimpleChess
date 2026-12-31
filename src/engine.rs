@@ -1282,7 +1282,7 @@ mod tests {
         let latest_opponent = Arc::new(AtomicU64::new(0));
 
         let req = |id: u64, max_depth: u32, time_ms: u64, multipv: u32| SearchRequest {
-            engine_id: "qwen4sc",
+            engine_id: "qwen4basaltsc",
             fen: Board::startpos().to_fen(),
             request_id: id,
             purpose: SearchPurpose::Analysis,
@@ -1364,8 +1364,8 @@ mod tests {
         let match_cancel = Arc::new(AtomicBool::new(true));
         let mreq = MatchRequest {
             match_id: 1,
-            engine_a: "qwen4sc",
-            engine_b: "qwen4sc",
+            engine_a: "qwen4basaltsc",
+            engine_b: "qwen4basaltsc",
             games: 4,
             start_fen: Board::startpos().to_fen(),
             budget: Arc::new(std::sync::Mutex::new(
@@ -1381,7 +1381,7 @@ mod tests {
         let search_cancel = Arc::new(AtomicBool::new(false));
         let _ = cmd_tx.send(EngineCmd::Search(
             SearchRequest {
-                engine_id: "qwen4sc",
+                engine_id: "qwen4basaltsc",
                 fen: Board::startpos().to_fen(),
                 request_id: 5,
                 purpose: SearchPurpose::Analysis,
@@ -1439,7 +1439,7 @@ mod tests {
         use std::thread;
 
         let req = |id: u64, fen: &str, max_depth: u32| SearchRequest {
-            engine_id: "qwen4sc",
+            engine_id: "qwen4basaltsc",
             fen: fen.to_string(),
             request_id: id,
             purpose: SearchPurpose::Analysis,

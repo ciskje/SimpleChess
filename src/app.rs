@@ -574,7 +574,7 @@ impl GameSave {
                 .unwrap_or_else(|| engines::DEFAULT_ENGINE.into()),
             analysis_engine: crate::settings::get_str(text, "analysis_engine")
                 .unwrap_or_else(|| "auto".into()),
-            match_white: crate::settings::get_str(text, "match_white").unwrap_or_else(|| "qwen4sc".into()),
+            match_white: crate::settings::get_str(text, "match_white").unwrap_or_else(|| "qwen4basaltsc".into()),
             match_black: crate::settings::get_str(text, "match_black").unwrap_or_else(|| "glimmersc".into()),
         })
     }
@@ -735,9 +735,9 @@ mod tests {
             player_color: "white".into(),
             player_current: "black".into(),
             flipped: true,
-            opponent_engine: "qwen4".into(),
+            opponent_engine: "qwen4basalt".into(),
             analysis_engine: "auto".into(),
-            match_white: "qwen4".into(),
+            match_white: "qwen4basalt".into(),
             match_black: "glimmer".into(),
         };
         let text = save.serialize(123);

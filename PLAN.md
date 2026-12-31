@@ -57,7 +57,7 @@ needs nothing else:
   history) and `Tournament` for a multi-game series (colors alternate
   every game, identical move budget for both, standings and exportable
   PGN; §6.6) — also from the command line
-  (`--match qwen4 <engine-id>`, §5.9), without opening the window;
+  (`--match qwen4basalt <engine-id>`, §5.9), without opening the window;
 - a comfortable board, legal moves highlighted on click;
 - while you play, the app helps you: suggested best move, position
   evaluation, hanging pieces, comments on your moves ("good",
@@ -143,11 +143,11 @@ SimpleChess/
     │   ├── mod.rs            ← REGISTRY: EngineInfo of every engine +
     │   │                           create_engine(id) (§5.9)
     │   ├── multicore/        ← parallel engines (multicore: true):
-    │   │   │                     qwen4.rs glimmer.rs mistral5nanopyroclast.rs
+    │   │   │                     glimmer.rs mistral5nanopyroclast.rs
     │   │   │                     museember11.rs
     │   │   │                     deepseekv41flash1214.rs qwen4basalt.rs
     │   └── singlecore/       ← sequential engines (multicore: false):
-    │       │                     qwen4.rs argon.rs qwen4mxfp8.rs
+    │       │                     argon.rs
     │       │                     mistral5nanopyroclastsc.rs
     │       │                     museember11sc.rs deepseekv41flash1214sc.rs
     │       │                     qwen4basaltsc.rs
@@ -294,7 +294,7 @@ pub enum SearchPurpose {
     Match,                      // engine-vs-engine: always the best (§6.6)
 }
 
-pub type EngineId = &'static str;   // stable: "qwen4" | "qwen4" | "random" | …
+pub type EngineId = &'static str;   // stable: "qwen4basalt" | "glimmer" | "random" | …
 
 pub struct SearchRequest {
     pub engine_id: EngineId,    // which registered engine to run (§5.9)
@@ -354,9 +354,9 @@ changes elsewhere.
 
 ```rust
 pub struct EngineInfo {
-    pub id: EngineId,               // stable, e.g. "qwen4"
-    pub name: &'static str,         // shown in UI, e.g. "Qwen4"
-    pub author: &'static str,       // who wrote it, e.g. "Qwen4"
+    pub id: EngineId,               // stable, e.g. "qwen4basalt"
+    pub name: &'static str,         // shown in UI, e.g. "Qwen4 Basalt"
+    pub author: &'static str,       // who wrote it (the model name)
     pub version: &'static str,      // the ENGINE's own version, independent
                                     // of the app: e.g. "0.1.0"
     pub description_key: &'static str, // l10n key (AGENTS.md §Languages)
@@ -404,7 +404,7 @@ Registry (`src/engines/mod.rs`, the single registration point):
 ```rust
 pub fn all_engines() -> Vec<EngineInfo>;                 // order = UI order
 pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>>;
-pub const DEFAULT_ENGINE: EngineId = "qwen4";
+pub const DEFAULT_ENGINE: EngineId = "qwen4basalt";
 ```
 
 `App`/thread never know the individual engines: unknown id →
@@ -431,8 +431,8 @@ struct App {
     history_uci: Vec<String>,     // played moves (opening name/PGN)
     mode: Mode,
     multicore_filter: bool,       // engine selector filter (default true: multi-core only)
-    opponent_engine: EngineId,    // VsEngine opponent (default "qwen4")
-    analysis_engine: EngineId,    // analysis/coach/hint engine (default "qwen4"):
+    opponent_engine: EngineId,    // VsEngine opponent (default "qwen4basalt")
+    analysis_engine: EngineId,    // analysis/coach/hint engine (default "qwen4basalt"):
                                   // separate from the opponent so the coach stays
                                   // consistent even if you swap opponent mid-game
     match_white: EngineId,        // match selectors (§6.6)
@@ -938,7 +938,7 @@ diagnostic surface in English, never localized):
 
 ```text
 simplechess --selfcheck
-simplechess --diag [--engine qwen4]
+simplechess --diag [--engine qwen4basalt]
 simplechess --bench
 simplechess --match <white_id> <black_id> [--games N] [--depth D | --time-ms M]
             [--max-plies N] [--seed S] [--out FILE.pgn]
@@ -1736,11 +1736,11 @@ active mode are normalized to the first engine of that mode.
 
 **Engine selectors** (data from `engines::engines_for_mode(multicore)`,
 `name` shown, `author`+`version` in the tooltip; choice persisted in
-settings): *Opponent engine* for VsEngine (default `qwen4sc`) and
+settings): *Opponent engine* for VsEngine (default `qwen4basaltsc`) and
 *Analysis engine* for analysis/coach/hint (§5.2), default `auto`:
 in *Engine vs Engine* and *Tournament* modes `auto` follows the second
 match engine (`match_black`), otherwise the first engine of the active
-core pool (`qwen4sc` by default with multi-core off). The analysis engine
+core pool (`qwen4basaltsc` by default with multi-core off). The analysis engine
 is selected only from the Game menu (menu item *Auto* + engines); the
 panel has no analysis dropdown. The Game menu shows only the engine
 selectors of the active mode: *Opponent engine ▸* (radio) in VsEngine;
@@ -1800,7 +1800,7 @@ background-paused *Tournament* series in another mode is not
 restarted. In *VsEngine* changing *Opponent engine* while the opponent
 is to move cancels the pending opponent search and restarts it with
 the new engine. Toggling *Multi-core* maps each selected engine to its
-single/multi-core twin when one exists (qwen4 <-> qwen4sc), otherwise
+single/multi-core twin when one exists (qwen4basalt <-> qwen4basaltsc), otherwise
 to the first engine of the active pool. Changing *Analysis engine*
 (explicit or `auto`) or the *Multi-core* pool while a match runs
 updates the live runner's evaluator so the next evaluated move uses
@@ -2205,7 +2205,7 @@ generous budget in M2.
 | `engine.rs` | `evaluate(startpos, baseline_cfg) == 0`; pawn `e7` > pawn `e2` (ceteris paribus); knight `d5` > knight `a1`; PST black/white symmetry; **configs truly diverge**: on a position with a passed pawn and king shield, a custom-config `evaluate` ≠ baseline; **mate in 1** found: FEN `6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1` → best `e8` with `Score::Mate(1)`; **free queen**: position with an undefended capturable black queen → best move captures it; **promotion**: pawn one step away → best move promotes to queen; stalemate → no-move search / score 0; `to_white_score` sign conversion for both colors (§5.6); `choose_candidate`: Match purpose → index 0 always; Opponent level 5 → 0, level 1 with a given seed → index within the pool and different across seeds (two fixed seeds, expected outcome computed once by hand and pinned in the test) |
 | `engines/mod.rs` | unique ids, `create_engine("nonexistent") == None`; **conformance loop over every registered engine**: mate in 1 (`e8`), free queen captured, rank-1/chosen always legal in 3 positions, tiny deadline with `time_ms = 1` returns a complete valid `Some` ranking within ~2 s (deadline expiry never `None`, never hangs; cancellation returns `None`) — the loop extends itself to engines added later |
 | `engine.rs` (budget) | search with `time_ms = 50` from startpos still returns `Done` with the depth-1 completed candidates (never empty, never panics) |
-| `match.rs` | `pair_colors`: game 0 a=White, game 1 swapped; `standings` on hand-built records (wins/draws/points×2/ordering); adjudication: mate → mover wins, stalemate → draw, FEN repeated 3× → `Repetition`, beyond `max_plies` → `MaxPlies`; `match_pgn` contains engine+version/seed/budget headers and the result; **deterministic smoke**: `run_match(random vs qwen4, games=1, FixedDepth(1), max_plies=12, fixed seed)` terminates with one complete record of legal moves (no GUI, no real timing) |
+| `match.rs` | `pair_colors`: game 0 a=White, game 1 swapped; `standings` on hand-built records (wins/draws/points×2/ordering); adjudication: mate → mover wins, stalemate → draw, FEN repeated 3× → `Repetition`, beyond `max_plies` → `MaxPlies`; `match_pgn` contains engine+version/seed/budget headers and the result; **deterministic smoke**: `run_match(random vs qwen4basalt, games=1, FixedDepth(1), max_plies=12, fixed seed)` terminates with one complete record of legal moves (no GUI, no real timing) |
 | `analysis.rs` | `cp_loss`: unchanged position → 0; White from +300 to −200 → 500; same values with Black moving → 500 (sign!); mate-for becoming mate-against → large loss (> 90_000); thresholds: loss 10→ Best, 11→ Good, 30→ Good, 31→ Inaccuracy, 80→ Inaccuracy, 81→ Mistake, 200→ Mistake, 201→ Blunder; opening: Ruy López prefix → name, unknown prefix → `None`; hanging piece: FEN with undefended attacked knight → detected; same knight defended by a pawn → not detected |
 
 If a test is impossible because the pinned version's API differs,
@@ -2247,14 +2247,14 @@ remain:
 - [ ] **Interchangeable engines**: opponent and analysis engines are
       selectable (any registered engine); the choice survives a restart
       (settings); an unknown engine id in settings falls back to
-      `qwen4` without crashing.
+      `qwen4basalt` (`DEFAULT_ENGINE`) without crashing.
 - [ ] **Engine-vs-engine match**: a 2-game match with swapped colors
       plays itself on the board, standings and exported PGN agree
       (headers with id+version, seed, budget, results); stopping
       mid-game (console `stopmatch`; no Stop button) discards the
       current game and leaves no phantom moves.
 - [ ] **CLI**: `--diag` prints a bench per registered non-random engine;
-      `--match random qwen4 --games 1 --depth 1` finishes in a
+      `--match random qwen4basalt --games 1 --depth 1` finishes in a
       terminal and prints result/standings; `--selfcheck` lists
       every engine.
 - [ ] **Illegal engine output forfeits loudly**: a test engine returning

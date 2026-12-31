@@ -12,6 +12,53 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `engines`: LOT 31 qwen4-group dedup (owner decision
+      2026-12-30, overriding the red Step-1 gate): keep only
+      `qwen4basalt`/`qwen4basaltsc` in the qwen4 group; remove bases
+      `qwen4` (5 tags) and `qwen4mxfp8` (13 tags, single-core only:
+      unique LMR/ext/delta/mobility lost, accepted) — criterion:
+      basalt is the only PVS+TT engine and the fastest (2.963M agg
+      nps multicore vs qwen4 1.845M, mxfp8sc 0.357M), agreement with
+      qwen4 2/2, and PVS+TT+speed prevail over mxfp8's tag count;
+      internal Jaccards: qwen4/basalt 0.3333, qwen4/mxfp8 0.2857,
+      basalt/mxfp8 0.5000. 3 files, registry 15 -> 12 ids,
+      `DEFAULT_ENGINE` -> `qwen4basalt`, settings defaults ->
+      `qwen4basaltsc`; no version bump (0.16.0 already in dev).
+      — done in 0.16.0: Verified: owner criterion applied over the
+      red Step-1 gate (basalt PVS+TT, 2.963M agg nps vs qwen4 1.845M
+      and mxfp8sc 0.357M; tag counts 5/11/13; internal Jaccards
+      0.3333 with agreement 2/2, 0.2857 with 1/2, 0.5000 with 1/2;
+      mxfp8 unique LMR/ext/delta/mobility/ab lost, accepted).
+      3 files removed via git rm by path (never opened); registry
+      15 -> 12 ids (qwen4basalt, qwen4basaltsc, deepseekv41flash1214,
+      deepseekv41flash1214sc, argon, glimmer, glimmersc,
+      mistral5nanopyroclast, mistral5nanopyroclastsc, museember11,
+      museember11sc, random); `DEFAULT_ENGINE` -> `qwen4basalt`;
+      settings defaults (OpponentEngine via
+      `normalize(DEFAULT_ENGINE,false)`, MatchWhite aligned to the
+      same mechanism) -> `qwen4basaltsc`; removed-id fallback
+      asserted in the normalization test (qwen4/qwen4sc/qwen4mxfp8sc
+      and mistral5nanosc degrade to qwen4basalt/qwen4basaltsc);
+      dummy fixtures renamed in engine.rs (5), match.rs (44+4,
+      incl. PGN header qwen4basalt 0.3.0 and the IllegalEngine
+      info) and slint_ui/tests.rs (39+11, About entry -> Glimmer).
+      Gates: cargo test --release (forced rebuild) 319 passed,
+      0 failed, 1 ignored, 0 warnings (320 running vs 369 after
+      lot 28A: delta = 49 test functions inside the three deleted
+      files); --selfcheck PASS (12 engines); --diag 11 non-random
+      x 2 positions, removed ids absent, basalt numbers unchanged
+      (3689/-0.02, 606790/+0.60); check_release ALL CHECKS OK
+      (version=0.16.0.405); GUI smoke 2026-12-30 (debug port 8766,
+      APPDATA=C:/Temp/opencode/lot31-profile isolated, never ESC:
+      profile preloaded qwen4sc/qwen4mxfp8sc/qwen4 normalized on
+      startup to qwen4basaltsc/qwen4basaltsc/auto, single-core
+      dropdown 7 entries and multi-core dropdown 5 entries each
+      with a single Qwen entry (Basalt), quit clean; real settings
+      md5 a262c932... unchanged, verified before/after); remaining
+      engine implementations untouched (only the three registry
+      mod.rs, l10n, settings/app/main defaults and test fixtures);
+      build-counter.txt advanced by the compilations (expected,
+      not reverted).
 - [ ] `engines`: LOT 28 scope A similar-engine removal (owner
       2026-12-30): similarity table over 9 base engines (feature-key
       Jaccard from the registry + `--diag` moves/scores) picks

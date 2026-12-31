@@ -10,7 +10,5 @@ pub mod deepseekv41flash1214sc;
 pub mod glimmer;
 pub mod mistral5nanopyroclastsc;
 pub mod museember11sc;
-pub mod qwen4;
 pub mod qwen4basaltsc;
-pub mod qwen4mxfp8;
 pub mod random;

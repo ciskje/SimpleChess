@@ -181,7 +181,7 @@ fn run_selfcheck() -> i32 {
     check(rows > 0 && bad.is_empty(), "l10n table complete (5 languages, placeholders)");
 
     let settings = settings::Settings::from_json(&settings::Settings::default().to_json());
-    check(settings.opponent_engine == "qwen4sc", "settings round-trip");
+    check(settings.opponent_engine == "qwen4basaltsc", "settings round-trip");
 
     let mate_board = Board::from_fen("6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1").unwrap();
     let queen_board = Board::from_fen("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1").unwrap();
@@ -501,10 +501,10 @@ mod tests {
     #[test]
     fn collect_positionals_strict() {
         let opts = ["--games", "--depth", "--out"];
-        assert!(collect_positionals(&args(&["--match", "qwen4", "random"]), &opts).is_ok());
-        assert!(collect_positionals(&args(&["--match", "qwen4", "random", "--bogus"]), &opts).is_err());
-        assert!(collect_positionals(&args(&["--match", "qwen4", "random", "--games"]), &opts).is_err());
-        assert!(collect_positionals(&args(&["--match", "qwen4", "random", "--games", "2"]), &opts).is_ok());
+        assert!(collect_positionals(&args(&["--match", "qwen4basalt", "random"]), &opts).is_ok());
+        assert!(collect_positionals(&args(&["--match", "qwen4basalt", "random", "--bogus"]), &opts).is_err());
+        assert!(collect_positionals(&args(&["--match", "qwen4basalt", "random", "--games"]), &opts).is_err());
+        assert!(collect_positionals(&args(&["--match", "qwen4basalt", "random", "--games", "2"]), &opts).is_ok());
     }
 
     #[test]
@@ -528,15 +528,15 @@ mod tests {
     #[test]
     fn match_cli_ranges_reject_huge_values() {
         assert_eq!(
-            run_match_cli(&args(&["--match", "qwen4", "random", "--time-ms", "999999999999"])),
+            run_match_cli(&args(&["--match", "qwen4basalt", "random", "--time-ms", "999999999999"])),
             2
         );
         assert_eq!(
-            run_match_cli(&args(&["--match", "qwen4", "random", "--games", "999999999999"])),
+            run_match_cli(&args(&["--match", "qwen4basalt", "random", "--games", "999999999999"])),
             2
         );
         assert_eq!(
-            run_match_cli(&args(&["--match", "qwen4", "random", "--depth", "65"])),
+            run_match_cli(&args(&["--match", "qwen4basalt", "random", "--depth", "65"])),
             2
         );
     }

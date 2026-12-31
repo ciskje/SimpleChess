@@ -17,7 +17,7 @@
         let engines = text.find("Engines\n").expect("engines section");
         let multi = text.find("Multi-core\n").expect("multi-core heading");
         let single = text.find("Single-core\n").expect("single-core heading");
-        assert!(text.find("• Qwen4 ⚡").expect("multi-core entry") > multi);
+        assert!(text.find("• Glimmer ⚡").expect("multi-core entry") > multi);
         assert!(text.find("• Argon").expect("single-core entry") > single);
         assert!(engines < multi && multi < single, "{text}");
         let basalt = text.find("• Qwen4 Basalt ⚡").expect("basalt entry");
@@ -33,8 +33,8 @@
         let mut st = UiState::new();
         st.mode = Mode::VsEngine;
         st.settings.multicore = false;
-        st.settings.opponent_engine = "qwen4sc".into();
-        st.settings.match_white = "qwen4sc".into();
+        st.settings.opponent_engine = "qwen4basaltsc".into();
+        st.settings.match_white = "qwen4basaltsc".into();
         st.settings.match_black = "glimmersc".into();
         st.settings.analysis_engine = "auto".into();
         st.settings.language = "auto".into();
@@ -49,16 +49,16 @@
         st.settings.multicore = false;
         st.settings.opponent_engine = "argon".into();
         assert_ne!(menu_models_sig(&st), base, "opponent index");
-        st.settings.opponent_engine = "qwen4sc".into();
+        st.settings.opponent_engine = "qwen4basaltsc".into();
         st.settings.match_white = "argon".into();
         assert_ne!(menu_models_sig(&st), base, "match white index");
-        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_white = "qwen4basaltsc".into();
         st.settings.match_black = "argon".into();
         assert_ne!(menu_models_sig(&st), base, "match black index");
         st.settings.match_black = "glimmersc".into();
         st.settings.analysis_engine = "argon".into();
         assert_ne!(menu_models_sig(&st), base, "analysis auto/index");
-        st.settings.analysis_engine = "qwen4sc".into();
+        st.settings.analysis_engine = "qwen4basaltsc".into();
         let explicit_base = menu_models_sig(&st);
         st.settings.analysis_engine = "argon".into();
         assert_ne!(menu_models_sig(&st), explicit_base, "analysis index");
@@ -258,7 +258,7 @@
         st.mode = Mode::EngineMatch;
         assert_ne!(match_texts_signature_of(&st), base, "mode");
         st.mode = Mode::Tournament;
-        st.match_white_id = "qwen4";
+        st.match_white_id = "qwen4basalt";
         assert_ne!(match_texts_signature_of(&st), base, "white engine id");
         st.match_white_id = crate::app::static_engine_id(&st.settings.match_white);
         st.match_black_id = "glimmer";
@@ -281,12 +281,12 @@
         st.lang = "en".into();
         st.mode = Mode::VsEngine;
         st.match_total = 0;
-        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_white = "qwen4basaltsc".into();
         st.settings.match_black = "glimmersc".into();
         st.match_white_id = crate::app::static_engine_id(&st.settings.match_white);
         st.match_black_id = crate::app::static_engine_id(&st.settings.match_black);
         st.player_color = PieceColor::White;
-        st.settings.opponent_engine = "qwen4sc".into();
+        st.settings.opponent_engine = "qwen4basaltsc".into();
         st.settings.flipped = false;
         let base = labels_signature_of(&st);
         assert_eq!(labels_signature_of(&st), base, "stable while inputs unchanged");
@@ -296,7 +296,7 @@
         st.match_total = 2;
         assert_ne!(labels_signature_of(&st), base, "match_total");
         st.match_total = 0;
-        st.match_white_id = "qwen4";
+        st.match_white_id = "qwen4basalt";
         assert_ne!(labels_signature_of(&st), base, "white match id");
         st.match_white_id = crate::app::static_engine_id(&st.settings.match_white);
         st.match_black_id = "glimmer";
@@ -304,8 +304,8 @@
         st.match_black_id = crate::app::static_engine_id(&st.settings.match_black);
         st.settings.match_white = "glimmer".into();
         assert_ne!(labels_signature_of(&st), base, "match_white setting");
-        st.settings.match_white = "qwen4sc".into();
-        st.settings.match_black = "qwen4".into();
+        st.settings.match_white = "qwen4basaltsc".into();
+        st.settings.match_black = "qwen4basalt".into();
         assert_ne!(labels_signature_of(&st), base, "match_black setting");
         st.settings.match_black = "glimmersc".into();
         st.player_color = PieceColor::Black;
@@ -313,7 +313,7 @@
         st.player_color = PieceColor::White;
         st.settings.opponent_engine = "glimmer".into();
         assert_ne!(labels_signature_of(&st), base, "opponent engine");
-        st.settings.opponent_engine = "qwen4sc".into();
+        st.settings.opponent_engine = "qwen4basaltsc".into();
         st.settings.flipped = true;
         assert_ne!(labels_signature_of(&st), base, "flipped");
         st.settings.flipped = false;
@@ -392,11 +392,11 @@
         st.settings.analysis_engine = "auto".into();
         st.mode = Mode::VsEngine;
         st.settings.multicore = true;
-        assert_eq!(st.analysis_engine_id(), "qwen4");
+        assert_eq!(st.analysis_engine_id(), "qwen4basalt");
         st.settings.multicore = false;
-        assert_eq!(st.analysis_engine_id(), "qwen4sc");
+        assert_eq!(st.analysis_engine_id(), "qwen4basaltsc");
         st.mode = Mode::EngineMatch;
-        st.settings.match_white = "qwen4".into();
+        st.settings.match_white = "qwen4basalt".into();
         st.settings.match_black = "glimmer".into();
         assert_eq!(st.analysis_engine_id(), "glimmer");
         st.mode = Mode::Tournament;
@@ -608,7 +608,7 @@
         st.board = AppBoard::startpos();
         assert_eq!(st.thinking_arrow_move(), None, "idle: no search, no arrow");
         // Opponent thinking: its live progress top drives the arrow.
-        st.opponent_pending = pending("qwen4");
+        st.opponent_pending = pending("qwen4basalt");
         st.opp_live_top = vec![cand("e2e4")];
         assert_eq!(
             st.thinking_arrow_move(),
@@ -618,7 +618,7 @@
         assert_eq!(st.thinking_arrow_move(), None, "illegal candidate never drawn");
         // Analysis thinking (opponent done): the analysis best shows.
         st.opponent_pending = None;
-        st.analysis_pending = pending("qwen4");
+        st.analysis_pending = pending("qwen4basalt");
         st.candidates = vec![cand("d2d4")];
         assert_eq!(
             st.thinking_arrow_move(),
@@ -700,7 +700,7 @@
             game_index: 0,
             ply: 0,
             uci: uci.to_string(),
-            engine_id: "qwen4",
+            engine_id: "qwen4basalt",
             nodes: 0,
             score,
             book,
@@ -1024,7 +1024,7 @@
         st.on_match_event(MatchEventMsg::GameStarted {
             match_id: st.match_counter,
             game_index: 0,
-            white: "qwen4sc".into(),
+            white: "qwen4basaltsc".into(),
             black: "glimmersc".into(),
             fen: "unused".into(),
         });
@@ -1034,7 +1034,7 @@
                 game_index: 0,
                 ply,
                 uci: uci.into(),
-                engine_id: if ply == 2 { "qwen4sc" } else { "glimmersc" }.into(),
+                engine_id: if ply == 2 { "qwen4basaltsc" } else { "glimmersc" }.into(),
                 nodes: 0,
                 score: Score::Cp(0),
                 book: false,
@@ -1231,7 +1231,7 @@
         let mut st = UiState::new();
         st.settings.analysis_on = false;
         st.settings.coach_on = false;
-        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_white = "qwen4basaltsc".into();
         st.settings.match_black = "glimmersc".into();
         st.player_color = PieceColor::White;
         st.opp_budget_time = true;
@@ -1272,7 +1272,7 @@
         st.on_match_event(MatchEventMsg::GameStarted {
             match_id: st.match_counter,
             game_index: 0,
-            white: "qwen4sc",
+            white: "qwen4basaltsc",
             black: "glimmersc",
             fen: fen.clone(),
         });
@@ -1299,7 +1299,7 @@
         st.on_match_event(MatchEventMsg::GameStarted {
             match_id: st.match_counter,
             game_index: 0,
-            white: "qwen4sc",
+            white: "qwen4basaltsc",
             black: "glimmersc",
             fen: AppBoard::startpos().to_fen(),
         });
@@ -1325,7 +1325,7 @@
         st.on_match_event(MatchEventMsg::GameStarted {
             match_id: st.match_counter,
             game_index: 0,
-            white: "qwen4sc",
+            white: "qwen4basaltsc",
             black: "glimmersc",
             fen: AppBoard::startpos().to_fen(),
         });
@@ -1383,7 +1383,7 @@
     fn match_engine_change_restarts_running_single_game() {
         let mut st = prepare_play_test_state();
         st.settings.multicore = false;
-        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_white = "qwen4basaltsc".into();
         st.settings.match_black = "glimmersc".into();
         st.mode = Mode::EngineMatch;
         st.trigger_play();
@@ -1427,7 +1427,7 @@
             game_index: 0,
             ply: 99,
             uci: "a2a3".into(),
-            engine_id: "qwen4sc".into(),
+            engine_id: "qwen4basaltsc".into(),
             nodes: 0,
             score: Score::Cp(0),
             book: false,
@@ -1451,7 +1451,7 @@
         // Idle EngineMatch (no runner): selection updates settings only.
         let mut idle = prepare_play_test_state();
         idle.settings.multicore = false;
-        idle.settings.match_white = "qwen4sc".into();
+        idle.settings.match_white = "qwen4basaltsc".into();
         idle.settings.match_black = "glimmersc".into();
         idle.mode = Mode::EngineMatch;
         idle.match_running = false;
@@ -1467,7 +1467,7 @@
     fn match_engine_change_restarts_running_tournament() {
         let mut st = prepare_play_test_state();
         st.settings.multicore = false;
-        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_white = "qwen4basaltsc".into();
         st.settings.match_black = "glimmersc".into();
         st.mode = Mode::Tournament;
         st.match_games = 4;
@@ -1488,7 +1488,7 @@
         assert_eq!(st.match_owner_mode, Mode::Tournament);
         assert_eq!(st.match_total, 4, "fresh series keeps the configured Games count");
         assert_eq!(st.match_black_id, "argon");
-        assert_eq!(st.match_white_id, "qwen4sc");
+        assert_eq!(st.match_white_id, "qwen4basaltsc");
         assert!(st.match_counter > old_counter);
         assert!(old_cancel.load(Ordering::Relaxed), "old series cancelled");
         assert!(!st.match_paused);
@@ -1504,7 +1504,7 @@
     fn match_engine_change_leaves_background_frozen_tournament_alone() {
         let mut st = prepare_play_test_state();
         st.settings.multicore = false;
-        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_white = "qwen4basaltsc".into();
         st.settings.match_black = "glimmersc".into();
         st.mode = Mode::Tournament;
         st.match_games = 4;
@@ -1521,7 +1521,7 @@
         st.match_white_changed(new_white_idx);
         assert_eq!(st.settings.match_white, "argon", "setting still updates");
         assert_eq!(st.match_counter, counter, "background runner not restarted");
-        assert_eq!(st.match_white_id, "qwen4sc", "live runner keeps old engine");
+        assert_eq!(st.match_white_id, "qwen4basaltsc", "live runner keeps old engine");
         assert_eq!(st.match_owner_mode, Mode::Tournament);
         assert!(st.match_running && st.match_paused);
         assert!(pause.load(Ordering::Relaxed), "pause flag untouched");
@@ -1537,7 +1537,7 @@
         st.settings.analysis_engine = "auto".into();
         st.settings.analysis_on = false;
         st.settings.coach_on = false;
-        st.settings.opponent_engine = "qwen4sc".into();
+        st.settings.opponent_engine = "qwen4basaltsc".into();
         st.mode = Mode::VsEngine;
         st.player_color = PieceColor::White;
         st.board = AppBoard::from_fen(
@@ -1548,7 +1548,7 @@
         let old = st.opponent_pending.as_ref().expect("pending opponent search");
         let old_id = old.id;
         let old_cancel = old.cancel.clone();
-        assert_eq!(old.engine_id, "qwen4sc");
+        assert_eq!(old.engine_id, "qwen4basaltsc");
         let second_idx = engine_index("argon", false);
         st.opponent_changed(second_idx);
         assert_eq!(st.settings.opponent_engine, "argon");
@@ -1593,7 +1593,7 @@
     fn analysis_engine_change_updates_live_match_evaluator() {
         let mut st = prepare_play_test_state();
         st.settings.multicore = false;
-        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_white = "qwen4basaltsc".into();
         st.settings.match_black = "glimmersc".into();
         st.settings.analysis_engine = "auto".into();
         st.mode = Mode::EngineMatch;
@@ -1624,23 +1624,23 @@
     fn multicore_toggle_restarts_running_match_and_syncs_evaluator() {
         let mut st = prepare_play_test_state();
         st.settings.multicore = true;
-        st.settings.match_white = "qwen4".into();
+        st.settings.match_white = "qwen4basalt".into();
         st.settings.match_black = "glimmer".into();
         st.settings.analysis_engine = "auto".into();
         st.mode = Mode::EngineMatch;
         st.trigger_play();
         assert!(st.match_running);
-        assert_eq!(st.match_white_id, "qwen4");
+        assert_eq!(st.match_white_id, "qwen4basalt");
         assert_eq!(st.match_black_id, "glimmer");
         let old_counter = st.match_counter;
         let old_cancel = st.match_cancel.clone().expect("runner cancel token");
         st.set_multicore(false);
-        assert_eq!(st.settings.match_white, "qwen4sc");
+        assert_eq!(st.settings.match_white, "qwen4basaltsc");
         assert_eq!(st.settings.match_black, "glimmersc");
         assert!(st.match_running);
         assert_eq!(st.match_owner_mode, Mode::EngineMatch);
         assert_eq!(st.match_total, 1);
-        assert_eq!(st.match_white_id, "qwen4sc");
+        assert_eq!(st.match_white_id, "qwen4basaltsc");
         assert_eq!(st.match_black_id, "glimmersc");
         assert!(st.match_counter > old_counter);
         assert!(old_cancel.load(Ordering::Relaxed));
@@ -1657,7 +1657,7 @@
     fn background_paused_tournament_evaluator_stays_on_runner_black_engine() {
         let mut st = prepare_play_test_state();
         st.settings.multicore = false;
-        st.settings.match_white = "qwen4sc".into();
+        st.settings.match_white = "qwen4basaltsc".into();
         st.settings.match_black = "glimmersc".into();
         st.settings.analysis_engine = "auto".into();
         st.mode = Mode::Tournament;
@@ -1682,7 +1682,7 @@
         assert_eq!(*arc.lock().unwrap(), "glimmersc", "back to runner black");
         // Toggling Multi-core while frozen keeps auto on the old runner pair.
         st.set_multicore(true);
-        assert_eq!(st.settings.match_white, "qwen4");
+        assert_eq!(st.settings.match_white, "qwen4basalt");
         assert_eq!(st.settings.match_black, "glimmer");
         assert_eq!(st.match_black_id, "glimmersc", "frozen runner keeps old pair");
         assert_eq!(*arc.lock().unwrap(), "glimmersc", "auto still follows runner black");
@@ -1914,7 +1914,7 @@
         st.cancel_searches();
         st.start_search(
             JobKind::Analysis { hint: false },
-            "qwen4sc",
+            "qwen4basaltsc",
             SearchPurpose::Analysis,
             3,
             64,
@@ -1923,7 +1923,7 @@
         let tok_a = st.analysis_pending.as_ref().unwrap().cancel.clone();
         st.start_search(
             JobKind::Opponent,
-            "qwen4sc",
+            "qwen4basaltsc",
             SearchPurpose::Opponent { level: 5 },
             1,
             2,
@@ -1960,7 +1960,7 @@
         let fake = |id: u64| {
             Some(PendingSearch {
                 id,
-                engine_id: "qwen4sc",
+                engine_id: "qwen4basaltsc",
                 hint: false,
                 cancel: Arc::new(AtomicBool::new(false)),
                 progress: Arc::new(Mutex::new(ProgressSnap {
@@ -1972,14 +1972,14 @@
         };
         st.analysis_pending = fake(42);
         st.opponent_pending = fake(41);
-        st.on_engine_fault(99, "qwen4sc", "", "stale", SearchPurpose::Analysis);
+        st.on_engine_fault(99, "qwen4basaltsc", "", "stale", SearchPurpose::Analysis);
         assert!(st.analysis_pending.is_some(), "stale id ignored");
         assert!(st.opponent_pending.is_some(), "stale id ignored");
         assert!(st.forfeited.is_none());
         assert!(st.error_dialog.is_none());
         st.on_engine_fault(
             42,
-            "qwen4sc",
+            "qwen4basaltsc",
             "",
             "wrong kind",
             SearchPurpose::Opponent { level: 3 },
@@ -1995,7 +1995,7 @@
         assert!(st.forfeited.is_none());
         st.on_engine_fault(
             42,
-            "qwen4sc",
+            "qwen4basaltsc",
             "",
             "real analysis fault",
             SearchPurpose::Analysis,
@@ -2072,7 +2072,7 @@
     fn test_record(result: &'static str) -> GameRecord {
         GameRecord {
             game_index: 0,
-            white: "qwen4sc",
+            white: "qwen4basaltsc",
             black: "glimmersc",
             result,
             reason: match_mod::EndReason::Checkmate,
@@ -2112,7 +2112,7 @@
         st.on_match_event(MatchEventMsg::GameStarted {
             match_id: 7,
             game_index: 0,
-            white: "qwen4sc",
+            white: "qwen4basaltsc",
             black: "glimmersc",
             fen,
         });
@@ -2122,7 +2122,7 @@
                 game_index: 0,
                 ply: i as u32 + 1,
                 uci: (*uci).to_string(),
-                engine_id: if i % 2 == 0 { "qwen4sc" } else { "glimmersc" },
+                engine_id: if i % 2 == 0 { "qwen4basaltsc" } else { "glimmersc" },
                 nodes: 0,
                 score: Score::Cp(0),
                 book: false,
@@ -2303,7 +2303,7 @@
         st.cancel_searches();
         st.start_search(
             JobKind::Analysis { hint: false },
-            "qwen4sc",
+            "qwen4basaltsc",
             SearchPurpose::Analysis,
             3,
             2,

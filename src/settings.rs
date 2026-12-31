@@ -76,7 +76,7 @@ impl Default for Settings {
             player_color: "white".into(),
             opponent_engine: engines::normalize_engine_id(engines::DEFAULT_ENGINE, false),
             analysis_engine: "auto".into(),
-            match_white: "qwen4sc".into(),
+            match_white: engines::normalize_engine_id(engines::DEFAULT_ENGINE, false),
             match_black: "glimmersc".into(),
             match_games: 2,
             match_delay_ms: 0,
@@ -438,24 +438,24 @@ mod tests {
         assert!(fallback.board3d_shadows, "3D shadows on by default");
         assert!(fallback.board3d_reflections, "3D reflections on by default");
         assert!(!fallback.multicore);
-        assert_eq!(fallback.opponent_engine, "qwen4sc");
+        assert_eq!(fallback.opponent_engine, "qwen4basaltsc");
         let mut mismatched = Settings::default();
         mismatched.multicore = true;
-        mismatched.opponent_engine = "qwen4sc".into();
+        mismatched.opponent_engine = "qwen4basaltsc".into();
         mismatched.match_white = "glimmer".into();
         mismatched.match_black = "random".into();
         mismatched.enforce_multicore_engines();
         assert_eq!(mismatched.match_white, "glimmer", "matching engine kept");
-        assert!(mismatched.opponent_engine != "qwen4sc", "single-core id leaves multicore mode");
+        assert!(mismatched.opponent_engine != "qwen4basaltsc", "single-core id leaves multicore mode");
         assert!(mismatched.match_black != "random", "single-core id leaves multicore mode");
         assert_eq!(mismatched.analysis_engine, "auto", "auto stays valid");
         mismatched.multicore = false;
         mismatched.enforce_multicore_engines();
-        assert_eq!(mismatched.opponent_engine, "qwen4sc");
+        assert_eq!(mismatched.opponent_engine, "qwen4basaltsc");
         assert!("glimmer" != mismatched.match_white);
         assert_eq!(mismatched.analysis_engine, "auto");
-        let explicit = Settings::from_json("{\"AnalysisEngine\": \"qwen4\"}");
-        assert_eq!(explicit.analysis_engine, "qwen4");
+        let explicit = Settings::from_json("{\"AnalysisEngine\": \"qwen4basalt\"}");
+        assert_eq!(explicit.analysis_engine, "qwen4basalt");
         assert_eq!(back.panel_width, 450, "PanelWidth round-trips");
         assert!(
             s.to_json().contains("\"PanelWidth\""),
@@ -500,11 +500,11 @@ mod tests {
         let bogus_mode = Settings::from_json("{\"Mode\": \"bogus\"}");
         assert_eq!(bogus_mode.mode, "engine", "unknown mode falls back to engine");
         let unknown_engine = Settings::from_json("{\"OpponentEngine\": \"ghost\"}");
-        assert_eq!(unknown_engine.opponent_engine, "qwen4sc");
+        assert_eq!(unknown_engine.opponent_engine, "qwen4basaltsc");
         let same_pair =
-            Settings::from_json("{\"MatchWhite\": \"qwen4\", \"MatchBlack\": \"qwen4\"}");
-        assert_eq!(same_pair.match_white, "qwen4");
-        assert_eq!(same_pair.match_black, "qwen4", "same-engine pair is preserved");
+            Settings::from_json("{\"MatchWhite\": \"qwen4basalt\", \"MatchBlack\": \"qwen4basalt\"}");
+        assert_eq!(same_pair.match_white, "qwen4basalt");
+        assert_eq!(same_pair.match_black, "qwen4basalt", "same-engine pair is preserved");
     }
 
     #[test]

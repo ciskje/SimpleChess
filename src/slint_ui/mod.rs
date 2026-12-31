@@ -928,7 +928,7 @@ impl UiState {
 
     /// Effective analysis/evaluation engine: `auto` follows the second
     /// match engine in Engine vs Engine mode, otherwise the first engine
-    /// of the active core-mode pool (qwen4sc by default, qwen4 when the
+    /// of the active core-mode pool (qwen4basaltsc by default, qwen4basalt when the
     /// multi-core filter is on).
     fn analysis_engine_id(&self) -> EngineId {
         if self.settings.analysis_engine == "auto" {

@@ -6,5 +6,4 @@ pub mod deepseekv41flash1214;
 pub mod glimmer;
 pub mod mistral5nanopyroclast;
 pub mod museember11;
-pub mod qwen4;
 pub mod qwen4basalt;

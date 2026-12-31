@@ -40,6 +40,43 @@ Release notes on GitHub mirror these sections in English.
   entries ending Glimmer -> Mistral 5 Nano Pyroclast -> Muse Ember
   -> Random, multi-core 6 entries with Pyroclast present; real
   settings md5 unchanged).
+- **qwen4-group dedup: only `qwen4basalt` stays** (owner decision
+  2026-12-30, LOT 31 — “the qwen4 has several engines, select the
+  most advanced”: the grouping criterion explicit in the owner
+  decision is PVS + transposition table + speed, prevailing over
+  feature-tag count): the three internal bases measure 5 tags
+  (`qwen4`), 11 tags (`qwen4basalt`, the only PVS+TT engine, 2.963M
+  aggregate nps multicore) and 13 tags (`qwen4mxfp8`, single-core
+  only, 0.357M aggregate nps); internal Jaccards 0.3333
+  (qwen4/basalt, agreement 2/2), 0.2857 (qwen4/mxfp8, 1/2) and
+  0.5000 (basalt/mxfp8, 1/2), with `--diag` nodes/scores startpos
+  9850/+0.50, 3689/−0.02, 6856/+0.30 and Kiwipete 436586/+0.80,
+  606790/+0.60, 175742/+0.57. Bases `qwen4` and `qwen4mxfp8` are
+  removed whole (3 files, 3 registry ids, 2 l10n desc rows);
+  mxfp8's unique LMR/ext/delta/mobility/ab techniques are lost —
+  accepted loss, recorded here. `DEFAULT_ENGINE` -> `qwen4basalt`;
+  settings defaults `OpponentEngine`/`MatchWhite` ->
+  `qwen4basaltsc`; saved settings citing the removed ids degrade
+  to the pool default. Registry 15 -> 12 ids; no new version
+  (0.16.0 already in development). Verified: release `cargo test`
+  319 passed, 0 failed, 1 ignored (320 running; the delta vs the
+  368-passed lot-28A baseline is the 49 test functions that lived
+  inside the three deleted engine files — no test function was
+  removed elsewhere; dummy fixtures renamed qwen4/qwen4sc ->
+  qwen4basalt/qwen4basaltsc in engine/match/slint_ui tests and the
+  About multi-core entry check now uses Glimmer), 0 warnings
+  (forced rebuild via `cargo clean -p simplechess --release`);
+  `--selfcheck` PASS on the 12-engine registry; `--diag` prints 11
+  non-random engines x 2 positions with `qwen4`/`qwen4mxfp8sc`
+  absent and basalt unchanged (3689 nodes/-0.02 startpos, 606790
+  nodes/+0.60 Kiwipete); gate ALL CHECKS OK (`version=0.16.0.405`);
+  GUI smoke 2026-12-30 (debug build, debug port, isolated APPDATA
+  profile preloaded with `OpponentEngine`=`qwen4sc`,
+  `MatchWhite`=`qwen4mxfp8sc`, `AnalysisEngine`=`qwen4`: startup
+  clean, normalized to `qwen4basaltsc`/`qwen4basaltsc`/`auto`; both
+  dropdowns show a single Qwen entry — single-core 7 entries headed
+  by Qwen4 Basalt, multi-core 5 entries headed by Qwen4 Basalt
+  (⚡); real settings md5 unchanged).
 
 ## v0.15.0.0 — 2026-12-30
 

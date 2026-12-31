@@ -7,19 +7,16 @@ pub mod multicore;
 pub mod singlecore;
 
 // No grouped imports: `multicore/` and `singlecore/` intentionally
-// share file base names (e.g. qwen4, glimmer), so the folder
+// share file base names (e.g. qwen4basalt, glimmer), so the folder
 // prefix is part of every path below.
 
 use crate::engine::{ChessEngine, EngineId, EngineInfo};
 
-pub const DEFAULT_ENGINE: EngineId = "qwen4";
+pub const DEFAULT_ENGINE: EngineId = "qwen4basalt";
 
 /// Every registered engine, in UI selector order.
 pub fn all_engines() -> Vec<EngineInfo> {
     vec![
-        multicore::qwen4::create().info(),
-        singlecore::qwen4::create().info(),
-        singlecore::qwen4mxfp8::create().info(),
         multicore::qwen4basalt::create().info(),
         singlecore::qwen4basaltsc::create().info(),
         multicore::deepseekv41flash1214::create().info(),
@@ -39,9 +36,6 @@ pub fn all_engines() -> Vec<EngineInfo> {
 /// forever: settings, CLI and match PGNs cite them).
 pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
     match id {
-        "qwen4" => Some(Box::new(multicore::qwen4::create())),
-        "qwen4sc" => Some(Box::new(singlecore::qwen4::create())),
-        "qwen4mxfp8sc" => Some(Box::new(singlecore::qwen4mxfp8::create())),
         "qwen4basalt" => Some(Box::new(multicore::qwen4basalt::create())),
         "qwen4basaltsc" => Some(Box::new(singlecore::qwen4basaltsc::create())),
         "deepseekv41flash1214" => {
@@ -89,7 +83,7 @@ pub fn normalize_engine_id(id: &str, multicore: bool) -> String {
         return id.to_string();
     }
     // Prefer the same engine's twin in the target pool over falling
-    // back to the pool's first engine (qwen4 <-> qwen4sc, glimmer <->
+    // back to the pool's first engine (qwen4basalt <-> qwen4basaltsc, glimmer <->
     // glimmersc, ...), so toggling Multi-core keeps a live pair distinct.
     let twin = if multicore {
         id.strip_suffix("sc").map(str::to_string)
@@ -127,12 +121,6 @@ pub fn display_name(info: &EngineInfo) -> String {
 pub fn feature_keys(info: &EngineInfo) -> Vec<&'static str> {
     let base = info.id.strip_suffix("sc").unwrap_or(info.id);
     let mut keys: Vec<&'static str> = match base {
-        "qwen4" => vec!["feat.id", "feat.ab", "feat.qs", "feat.checkq", "feat.pst"],
-        "qwen4mxfp8" => vec![
-            "feat.id", "feat.ab", "feat.qs", "feat.delta", "feat.mvv", "feat.order",
-            "feat.lmr", "feat.ext", "feat.tapered", "feat.pst", "feat.pawn",
-            "feat.mobility", "feat.king",
-        ],
         "qwen4basalt" => vec![
             "feat.id", "feat.pvs", "feat.qs", "feat.checkq", "feat.tt", "feat.mvv",
             "feat.order", "feat.tapered", "feat.pst", "feat.pawn", "feat.king",
@@ -200,17 +188,22 @@ mod tests {
         assert!(multi.iter().all(|i| i.multicore));
         assert!(single.iter().all(|i| !i.multicore));
         assert_eq!(multi.len() + single.len(), all_engines().len());
-        assert_eq!(normalize_engine_id("qwen4", true), "qwen4");
-        assert_eq!(normalize_engine_id("qwen4", false), "qwen4sc");
-        assert_eq!(normalize_engine_id("qwen4sc", true), "qwen4");
+        // Removed in LOT 31: the qwen4-group ids degrade to the
+        // first engine of the target pool (qwen4basalt / qwen4basaltsc).
+        assert_eq!(normalize_engine_id("qwen4", true), multi[0].id);
+        assert_eq!(normalize_engine_id("qwen4sc", false), single[0].id);
+        assert_eq!(normalize_engine_id("qwen4mxfp8sc", false), single[0].id);
+        assert_eq!(normalize_engine_id("qwen4", true), "qwen4basalt");
+        assert_eq!(normalize_engine_id("qwen4sc", false), "qwen4basaltsc");
+        assert_eq!(normalize_engine_id("qwen4mxfp8sc", false), "qwen4basaltsc");
         assert_eq!(normalize_engine_id("glimmer", false), "glimmersc");
         assert_eq!(normalize_engine_id("glimmersc", true), "glimmer");
-        // Removed in LOT 28 (scope A): the id now degrades to the
-        // first engine of the target pool (qwen4 / qwen4sc).
+        // Removed in LOT 28 (scope A) and LOT 31: the ids degrade
+        // to the first engine of the target pool.
         assert_eq!(normalize_engine_id("mistral5nano", false), single[0].id);
         assert_eq!(normalize_engine_id("mistral5nanosc", true), multi[0].id);
-        assert_eq!(normalize_engine_id("mistral5nano", false), "qwen4sc");
-        assert_eq!(normalize_engine_id("mistral5nanosc", true), "qwen4");
+        assert_eq!(normalize_engine_id("mistral5nano", false), "qwen4basaltsc");
+        assert_eq!(normalize_engine_id("mistral5nanosc", true), "qwen4basalt");
         assert_eq!(normalize_engine_id("museember11sc", true), "museember11");
         assert_eq!(normalize_engine_id("mistral5nanopyroclast", false), "mistral5nanopyroclastsc");
         assert_eq!(normalize_engine_id("mistral5nanopyroclastsc", true), "mistral5nanopyroclast");
@@ -255,7 +248,7 @@ mod tests {
         }
         // Single-core twins show the plain base name; ⚡ alone tells
         // them apart from their multi-core counterparts.
-        for (multi, single) in [("qwen4", "qwen4sc"), ("glimmer", "glimmersc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("qwen4basalt", "qwen4basaltsc")] {
+        for (multi, single) in [("glimmer", "glimmersc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("qwen4basalt", "qwen4basaltsc")] {
             assert!(by_id(multi).multicore && !by_id(single).multicore);
             assert_eq!(by_id(multi).name, by_id(single).name, "{multi}/{single} base names differ");
             assert_eq!(display_name(&by_id(single)), by_id(single).name);
@@ -275,7 +268,7 @@ mod tests {
                 );
             }
         }
-        for (multi, single) in [("qwen4", "qwen4sc"), ("qwen4basalt", "qwen4basaltsc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("glimmer", "glimmersc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc")] {
+        for (multi, single) in [("qwen4basalt", "qwen4basaltsc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("glimmer", "glimmersc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc")] {
             let m = feature_keys(&by_id(multi));
             let s = feature_keys(&by_id(single));
             assert_eq!(&m[..m.len() - 1], s.as_slice(), "{multi}/{single} base features differ");
@@ -285,7 +278,6 @@ mod tests {
         assert!(feature_keys(&by_id("qwen4basalt")).contains(&"feat.tt"));
         assert!(!feature_keys(&by_id("mistral5nanopyroclast")).contains(&"feat.pvs"));
         assert!(feature_keys(&by_id("mistral5nanopyroclast")).contains(&"feat.pawn"));
-        assert!(!feature_keys(&by_id("qwen4")).contains(&"feat.tt"));
         assert!(feature_keys(&by_id("random")).is_empty());
     }
 
@@ -332,8 +324,8 @@ mod tests {
         }
     }
 
-    // Owner Tournament game 31, ply 79 (deepseekv41flash1214sc vs
-    // qwen4mxfp8sc, BudgetTimeMs=250): the position where the fixed-time
+    // Owner Tournament game 31, ply 79 (BudgetTimeMs=250): the
+    // position where the fixed-time
     // deadline aborted before depth 1 and the engine returned None,
     // forfeiting with an empty move. Deadline expiry must now return a
     // complete legal ranking; only cancellation returns None.

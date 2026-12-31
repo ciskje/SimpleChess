@@ -108,7 +108,7 @@ contract.
 **From the command line** (headless, scriptable):
 
 ```sh
-./run.sh --match qwen4 glimmer --games 10 --depth 3
+./run.sh --match qwen4basalt glimmer --games 10 --depth 3
 ./run.sh --match qwen4basalt museember11 --games 10 --time-ms 500 --out match.pgn
 ./run.sh --match deepseekv41flash1214 deepseekv41flash1214sc --games 4 --depth 2
 ```
@@ -170,9 +170,6 @@ Rows in UI selector order:
 
 | id | Engine | Notes |
 |---|---|---|
-| `qwen4` | Qwen4 | Multi-core alpha-beta + quiescence + piece-square tables, written blind from [`ENGINE_SPEC.md`](ENGINE_SPEC.md) |
-| `qwen4sc` | Qwen4 | Single-core twin of `qwen4` (same name, no ⚡; sequential search) |
-| `qwen4mxfp8sc` | Qwen4-MXFP8 | Single-core engine: negamax + quiescence + killer/history ordering + late-move reduction, rich tapered positional evaluation |
 | `qwen4basalt` | Qwen4 Basalt | Multi-core PVS + quiescence + transposition table + tapered positional eval |
 | `qwen4basaltsc` | Qwen4 Basalt | Single-core twin of `qwen4basalt` |
 | `deepseekv41flash1214` | DeepSeek V4.1 Flash 1214 | Multi-core alpha-beta + quiescence + tapered positional eval |
@@ -186,8 +183,8 @@ Rows in UI selector order:
 | `museember11sc` | Muse Ember 1.1 | Single-core twin of `museember11` |
 | `random` | Random | Seeded random legal moves, for tests/smoke matches |
 
-Default engine (opponent/analysis): `qwen4`. Default match pair:
-`qwen4` vs `glimmer`. New AI-authored engines follow the two-file,
+Default engine (opponent/analysis): `qwen4basalt` (single-core pool:
+`qwen4basaltsc`). Default match pair: `qwen4basaltsc` vs `glimmersc`. New AI-authored engines follow the two-file,
 blind-spec path described above; the conformance loop picks them up
 automatically once registered.
 
@@ -227,8 +224,8 @@ every platform.
 ./run.sh --selfcheck                                  # spot checks + per-engine conformance
 ./run.sh --diag                                       # per-engine depth-3 bench
 ./run.sh --bench                                      # host CPU benchmark
-./run.sh --match qwen4 glimmer --games 4 --depth 3    # engine clash, standings + PGN
-./run.sh --match random qwen4 --games 1 --depth 1 --out match.pgn
+./run.sh --match qwen4basalt glimmer --games 4 --depth 3    # engine clash, standings + PGN
+./run.sh --match random qwen4basalt --games 1 --depth 1 --out match.pgn
 ```
 
 ## Inspecting a running session
@@ -246,7 +243,7 @@ While the window is open the program exposes its state locally only:
 - **Console** — `./run.sh --console` reads stdin commands and prints
   replies: `state`, `fen`, `board`, `moves`, `eval`, `engines`,
   `settings`, `log`, `new`, `undo`, `hint`, `mode vs`, `load <FEN>`,
-  `matchengines qwen4 random`, `startmatch`, `stopmatch`, `quit`.
+  `matchengines qwen4basalt random`, `startmatch`, `stopmatch`, `quit`.
 - **TCP command port** — GUI launches listen on `127.0.0.1:8765` by
   default (localhost only). LAN exposure is an explicit opt-in
   (`./run.sh --port 0.0.0.0:8765`); `./run.sh --port off` disables it.
