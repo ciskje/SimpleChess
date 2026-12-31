@@ -72,9 +72,10 @@ struct GpuVertex {
     /// metallic, roughness, overlay_alpha, reflectable (1 on the
     /// board base and tiles — the software reflection mask).
     params: [f32; 4],
-    /// LOT 22 glass: (Fresnel rim weight, specular scale) from the
-    /// material — identical constants to the software pass.
-    glass: [f32; 2],
+    /// LOT 22/27 glass: (Fresnel rim weight, specular scale,
+    /// analytic env-reflection factor) from the material —
+    /// identical constants to the software pass.
+    glass: [f32; 3],
 }
 
 const VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = [
@@ -106,7 +107,7 @@ const VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = [
     wgpu::VertexAttribute {
         offset: 64,
         shader_location: 5,
-        format: wgpu::VertexFormat::Float32x2,
+        format: wgpu::VertexFormat::Float32x3,
     },
 ];
 
@@ -180,7 +181,7 @@ struct VsIn {
   @location(2) color: vec3<f32>,
   @location(3) overlay_color: vec3<f32>,
   @location(4) params: vec4<f32>,
-  @location(5) glass: vec2<f32>,
+  @location(5) glass: vec3<f32>,
 }
 struct VsOut {
   @builtin(position) clip: vec4<f32>,
@@ -189,7 +190,7 @@ struct VsOut {
   @location(2) color: vec3<f32>,
   @location(3) overlay_color: vec3<f32>,
   @location(4) params: vec4<f32>,
-  @location(5) glass: vec2<f32>,
+  @location(5) glass: vec3<f32>,
 }
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
@@ -252,8 +253,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   // formulas and constants as the software rasterizer.
   let sp = in.glass.y * pow(max(dot(n, half_v), 0.0), shininess);
   col = col + f0 * sp * shadow;
-  let rim = in.glass.x * pow(1.0 - max(dot(n, view), 0.0), 3.0) * shadow;
+  let ndv = max(dot(n, view), 0.0);
+  let rim = in.glass.x * pow(1.0 - ndv, 3.0) * shadow;
   col = col + vec3<f32>(rim);
+  // LOT 27 analytic env reflection (identical constants/formula
+  // to the software pass): reflected view vector samples the
+  // sky/ground gradient plus a soft warm strip, weighted by the
+  // Schlick Fresnel (F0 = f0), the per-material env factor
+  // (in.glass.z; 1.0 pieces, 0 tiles/base) and the shadow factor.
+  if (in.glass.z > 0.0) {
+    let r = normalize(2.0 * ndv * n - view);
+    let t = clamp(r.z * 0.5 + 0.5, 0.0, 1.0);
+    var env_col = mix(vec3<f32>(0.22, 0.16, 0.11), vec3<f32>(0.45, 0.55, 0.70), t);
+    let strip = pow(max(dot(r, normalize(vec3<f32>(0.6, -0.5, 0.62))), 0.0), 6.0);
+    env_col = env_col + vec3<f32>(1.0, 0.82, 0.58) * strip;
+    let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndv, 5.0);
+    col = col + env_col * fres * in.glass.z * shadow;
+  }
   if (u.params.y > 0.5 && reflectable > 0.5 && n_geom.z > 0.9) {
     let rc = u.refl_view_proj * vec4<f32>(in.world, 1.0);
     if (rc.w > 1.0) {
@@ -289,7 +305,7 @@ struct VsIn {
   @location(2) color: vec3<f32>,
   @location(3) overlay_color: vec3<f32>,
   @location(4) params: vec4<f32>,
-  @location(5) glass: vec2<f32>,
+  @location(5) glass: vec3<f32>,
 }
 struct VsOut {
   @builtin(position) clip: vec4<f32>,
@@ -461,7 +477,7 @@ fn push_mesh(
             color: mesh.color_or(vi, mat.color),
             overlay_color,
             params: [mat.metallic, mat.roughness, overlay_alpha, reflectable],
-            glass: [mat.rim, mat.spec_scale],
+            glass: [mat.rim, mat.spec_scale, mat.env],
         });
     }
     for [a, b, c] in &mesh.tris {
@@ -519,6 +535,7 @@ fn assemble(r: &mut Renderer, params: &SceneParams<'_>) -> Assembled {
             roughness: 0.5,
             rim: 0.0,
             spec_scale: SPEC_SCALE,
+            env: 0.0,
         },
         None,
         1.0,
@@ -541,6 +558,7 @@ fn assemble(r: &mut Renderer, params: &SceneParams<'_>) -> Assembled {
                     roughness: 0.5,
                     rim: 0.0,
                     spec_scale: SPEC_SCALE,
+                    env: 0.0,
                 },
                 tile_overlay(sq, params),
                 1.0,

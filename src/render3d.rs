@@ -102,7 +102,7 @@
 //! sculpted bevel and flat faceted shading (see
 //! `knight_head_mesh` / `KNIGHT_PROFILE`): three rings along the
 //! lateral axis, full profile at the center and lateral faces
-//! scaled 0.82 about the profile vertex centroid (1.66, 30.0) at
+//! scaled 0.82 about the profile vertex centroid (1.34, 31.9) at
 //! x = +/-11 mm, concave-safe ear-clipped caps
 //! ([`triangulate_polygon`]). The silhouette carries the squared
 //! muzzle, the ear spike and the mane scallops itself — no
@@ -115,28 +115,35 @@
 //! (metallic/roughness/rim) still comes from the draw call.
 //! Whole-knight budget 400-1200 triangles (measured 578: turned
 //! base 192 + head 386; the LOT 26 loft was 2856), footprint
-//! |x| <= 20 mm, backward -20 mm (turned base), head forward
-//! +21.8 mm (nostril domes; muzzle vertex fwd 21), backward -17 mm,
-//! top z 59 (ear spike in the silhouette). Black is the exact
+//! |x| <= 17.5 mm (dia.-35 turned base), head forward +21.1 mm
+//! (nostril domes; muzzle face fwd 20.5), backward -17 mm, top
+//! z 62 (ear spike in the silhouette). Black is the exact
 //! y-mirror of White (positions negated per-index, triangle
 //! winding swapped, normals recomputed).
 //!
-//! LOT 22 — glossy-glass pieces (owner request 2026-12-30): the
-//! piece materials become near-dielectric glass (`WHITE_PIECE_MAT` /
-//! `BLACK_PIECE_MAT` below): low roughness (0.08 white / 0.06 black,
-//! so the unchanged shininess derivation clamps at 128 for narrow
-//! highlights), low metallic (0.18 / 0.15, so the F0 tint no longer
-//! mirrors the base color), an explicit per-material specular scale
-//! (1.30 vs the legacy 0.55) and a neutral-white Fresnel rim term
-//! `rim * (1 - NdotV)^3` (weight 0.35, shadow-multiplied like the
-//! specular) that lights up the silhouettes. This is purely a
-//! shading look: there is **no real transparency, refraction or
-//! transmission** (no transparent pass anywhere). Tiles, board base
-//! and the flat arrow overlay keep their previous materials;
-//! reflected pieces use the updated albedos through the existing
-//! Lambert-only reflection pass. The wgpu backend mirrors the same
-//! constants/formulas (rim + specular scale travel as an extra
-//! per-vertex attribute, see `render3d_gpu.rs`).
+//! LOT 22/27 — glossy-glass pieces (owner requests 2026-12-30):
+//! the piece materials are near-dielectric glass
+//! (`WHITE_PIECE_MAT` / `BLACK_PIECE_MAT` below): very low
+//! roughness (0.04 white / 0.035 black, so the unchanged shininess
+//! derivation clamps at 128 for narrow highlights), higher
+//! metallic (0.30 / 0.35, tinting the specular F0 and activating
+//! the env term below), explicit per-material specular scales
+//! (2.1 / 2.4 vs the legacy 0.55), a neutral-white Fresnel rim
+//! term `rim * (1 - NdotV)^3` (weight 0.65, shadow-multiplied like
+//! the specular) and the LOT 27 analytic env reflection: the view
+//! vector reflected about the normal samples [`env_reflection`]
+//! (sky/ground gradient + soft warm strip), weighted by the
+//! Schlick Fresnel (F0 from metallic, as for the specular) times
+//! the per-material `env` factor (pieces 1.0, tiles/base/arrows
+//! 0.0, so the planar tile reflections never double) and the
+//! shadow factor. This is purely a shading look: there is **no
+//! real transparency, refraction or transmission** (no transparent
+//! pass anywhere, no env texture). Tiles, board base and the flat
+//! arrow overlay keep their previous materials; reflected pieces
+//! use the albedos through the existing Lambert-only reflection
+//! pass (no env term there). The wgpu backend mirrors the same
+//! constants/formulas (rim + specular scale + env factor travel
+//! as an extra per-vertex attribute, see `render3d_gpu.rs`).
 
 #[path = "render3d_gpu.rs"]
 mod gpu;
@@ -200,17 +207,27 @@ fn light_dir() -> [f32; 3] {
 }
 
 /// Shading constants: Lambert ambient + diffuse, Blinn-Phong specular.
-/// LOT 22: `SPEC_SCALE` stays the legacy specular scale for the tiles,
-/// the board base and the arrows; the glass pieces carry their own
-/// stronger scale (`PIECE_SPEC_SCALE`) and Fresnel rim weight
-/// (`PIECE_RIM`) on the material itself — see `Material`.
+/// LOT 22/27: `SPEC_SCALE` stays the legacy specular scale for the
+/// tiles, the board base and the arrows; the glass pieces carry
+/// their own stronger scales (`WHITE_SPEC_SCALE` /
+/// `BLACK_SPEC_SCALE`), Fresnel rim weight (`PIECE_RIM`) and the
+/// analytic env-reflection factor (`Material::env`, 1.0 on pieces,
+/// 0 elsewhere) — see `Material` and `env_reflection`.
 const AMBIENT: f32 = 0.30;
 const DIFFUSE: f32 = 0.72;
 const SPEC_SCALE: f32 = 0.55;
-/// LOT 22 glass-piece specular scale and Fresnel rim weight
+/// LOT 27 glass-piece specular scales and Fresnel rim weight
 /// (`rim * (1 - NdotV)^3`, neutral white, shadow-multiplied).
-const PIECE_SPEC_SCALE: f32 = 1.30;
-const PIECE_RIM: f32 = 0.35;
+const WHITE_SPEC_SCALE: f32 = 2.1;
+const BLACK_SPEC_SCALE: f32 = 2.4;
+const PIECE_RIM: f32 = 0.65;
+/// LOT 27 analytic environment for the piece env term (identical
+/// constants in the wgpu WGSL): sky/ground gradient over the
+/// reflected view vector's z, plus a soft warm strip light.
+const ENV_SKY: [f32; 3] = [0.45, 0.55, 0.70];
+const ENV_GROUND: [f32; 3] = [0.22, 0.16, 0.11];
+const ENV_STRIP_DIR: [f32; 3] = [0.6, -0.5, 0.62];
+const ENV_STRIP_COLOR: [f32; 3] = [1.0, 0.82, 0.58];
 
 /// LOT 19 shadow-map texels per side. The fitted extent is ~720 mm
 /// across (see `build_shadow_map`), so one texel is ~0.7 mm — finer
@@ -501,9 +518,15 @@ struct Material {
     /// LOT 22 glass: Fresnel rim weight for the term
     /// `rim * (1 - NdotV)^3` (0 outside the pieces).
     rim: f32,
-    /// LOT 22 per-material Blinn-Phong specular scale (pieces 1.30,
-    /// legacy [`SPEC_SCALE`] elsewhere).
+    /// LOT 22 per-material Blinn-Phong specular scale (pieces
+    /// 2.1/2.4, legacy [`SPEC_SCALE`] elsewhere).
     spec_scale: f32,
+    /// LOT 27 analytic env-reflection factor: the env term
+    /// (`env_reflection` of the reflected view vector) is weighted
+    /// by the Schlick Fresnel and multiplied by this factor —
+    /// pieces 1.0, tiles/base/arrows 0.0 (their planar reflections
+    /// are a separate pass and must not double).
+    env: f32,
 }
 
 /// sRGB byte triple normalized to 0..1.
@@ -528,23 +551,26 @@ const BASE_WOOD: [f32; 3] = rgb(61, 36, 19);      // #3d2413
 const ARROW_GREEN: [f32; 3] = rgb(40, 180, 80);    // #28b450, 2D hint arrow
 const ARROW_YELLOW: [f32; 3] = rgb(234, 179, 8);   // #eab308, 2D thinking arrow
 
-/// LOT 22 glass pieces: near-dielectric metallic, very low
-/// roughness (the shininess derivation clamps at 128), explicit
-/// specular scale and Fresnel rim — see the module doc. No real
-/// transparency/refraction is involved.
+/// LOT 22/27 glass pieces: higher metallic (tints the specular
+/// F0 and activates the env reflections), very low roughness (the
+/// shininess derivation clamps at 128), explicit specular scale,
+/// Fresnel rim and the analytic env term (`env: 1.0`) — see the
+/// module doc. No real transparency/refraction is involved.
 const WHITE_PIECE_MAT: Material = Material {
     color: WHITE_PIECE,
-    metallic: 0.18,
-    roughness: 0.08,
+    metallic: 0.30,
+    roughness: 0.04,
     rim: PIECE_RIM,
-    spec_scale: PIECE_SPEC_SCALE,
+    spec_scale: WHITE_SPEC_SCALE,
+    env: 1.0,
 };
 const BLACK_PIECE_MAT: Material = Material {
     color: BLACK_PIECE,
-    metallic: 0.15,
-    roughness: 0.06,
+    metallic: 0.35,
+    roughness: 0.035,
     rim: PIECE_RIM,
-    spec_scale: PIECE_SPEC_SCALE,
+    spec_scale: BLACK_SPEC_SCALE,
+    env: 1.0,
 };
 const ARROW_GREEN_MAT: Material = Material {
     color: ARROW_GREEN,
@@ -552,6 +578,7 @@ const ARROW_GREEN_MAT: Material = Material {
     roughness: 0.35,
     rim: 0.0,
     spec_scale: SPEC_SCALE,
+    env: 0.0,
 };
 const ARROW_YELLOW_MAT: Material = Material {
     color: ARROW_YELLOW,
@@ -559,7 +586,25 @@ const ARROW_YELLOW_MAT: Material = Material {
     roughness: 0.35,
     rim: 0.0,
     spec_scale: SPEC_SCALE,
+    env: 0.0,
 };
+
+/// LOT 27 analytic environment color for a reflected view vector
+/// `r` (unit): a sky/ground gradient over `r.z` (warm dark ground
+/// below, blue-grey sky above) plus a soft warm strip light
+/// `pow(max(dot(r, stripDir), 0), 6)`. Identical constants and
+/// formula in the wgpu WGSL (`fs_main`); the caller weights the
+/// result by the Schlick Fresnel, the material `env` factor and
+/// the shadow factor.
+fn env_reflection(r: [f32; 3]) -> [f32; 3] {
+    let t = (r[2] * 0.5 + 0.5).clamp(0.0, 1.0);
+    let strip = dot(r, normalize(ENV_STRIP_DIR)).max(0.0).powi(6);
+    [
+        ENV_GROUND[0] * (1.0 - t) + ENV_SKY[0] * t + ENV_STRIP_COLOR[0] * strip,
+        ENV_GROUND[1] * (1.0 - t) + ENV_SKY[1] * t + ENV_STRIP_COLOR[1] * strip,
+        ENV_GROUND[2] * (1.0 - t) + ENV_SKY[2] * t + ENV_STRIP_COLOR[2] * strip,
+    ]
+}
 
 /// Blend `over` into `base` with alpha `a` (UI `blend` equivalent).
 fn blend(base: [f32; 3], over: [f32; 3], a: f32) -> [f32; 3] {
@@ -891,8 +936,8 @@ fn polygon_signed_area(poly: &[(f32, f32)]) -> f32 {
 
 /// Vertex-average centroid of a 2D polygon. LOT 27 alignment: the
 /// verified SolidCraft profile scales its bevel rings about the
-/// vertex-average centroid (1.66, 30.0) for the final 25-point
-/// profile — not the area centroid (0.23, 28.24), which differs for
+/// vertex-average centroid (1.34, 31.9) for the final v2 25-point
+/// profile — not the area centroid (0.10, 29.53), which differs for
 /// this silhouette — so the builder uses this average (documented
 /// choice, matching the SolidCraft scaling centre).
 fn polygon_vertex_centroid(poly: &[(f32, f32)]) -> [f32; 2] {
@@ -1102,47 +1147,49 @@ pub fn beveled_profile_mesh(
 }
 
 
-/// LOT 27 classic Staunton knight side profile (forward, z) in mm,
-/// White facing +Y, in perimeter order from the lower back of the
-/// neck up the long arched, mane-scalloped back edge, over the ear
-/// spike (tip (-1, 59), the highest point of the head), down the
-/// near-horizontal forehead to the squared muzzle (front vertex
-/// fwd 21 at z 28, mouth notch (18.5, 25), chin (20, 21.5)), along
-/// the full jaw underside to the throat notch (1, 18), then down
-/// the chest to the base. These are the exact points of the
-/// follow-up profile (2026-12-30) redrawn and verified in
-/// SolidCraft from the owner's black Staunton reference (head bbox
-/// forward +21, top z 59 local, zero interferences). Their
-/// vertex-average centroid is (1.66, 30.0), the bevel scaling
-/// center. Head extent: forward +21 (muzzle vertex; nostril domes
-/// reach 21.8), backward -17, top z 59 — inside the dia.-40 turned
-/// base footprint in every direction except the muzzle advance.
+/// LOT 27 classic Staunton knight side profile v2 (forward, z) in
+/// mm, White facing +Y, in perimeter order from the lower back of
+/// the neck up the long arched, mane-scalloped back edge (scallop
+/// alternation fwd -17/-13.5 from z 12 to z 48), over the contained
+/// ear spike (tip (-1.5, 62), the highest point of the head; ear
+/// base between (-5, 55) and (2, 54)), down the near-horizontal
+/// forehead to the squared muzzle (near-vertical front from fwd
+/// 20.5 at z 31 to fwd 20 at z 25, mouth notch (18, 28.5)), along
+/// the full jaw underside through (6, 22) to the throat notch
+/// (0, 21.5), then down the chest (8, 15) to the base. These are
+/// the exact points of the v2 profile (2026-12-30) redrawn and
+/// verified in SolidCraft from the owner's black Staunton
+/// reference (head bbox forward +20.5, backward -17.5 from the
+/// dia.-35 base, top z 62 local, zero real interferences). Their
+/// vertex-average centroid is (1.34, 31.9), the bevel scaling
+/// center. Head extent: forward +20.5 (muzzle face; nostril domes
+/// reach 21.1), backward -17, top z 62.
 const KNIGHT_PROFILE: &[(f32, f32)] = &[
-    (-13.0, 6.0),
-    (-17.0, 13.0),
-    (-13.5, 19.0),
-    (-17.0, 25.0),
-    (-14.0, 30.0),
+    (-12.0, 3.0),
+    (-17.0, 12.0),
+    (-13.5, 18.0),
+    (-17.0, 24.0),
+    (-13.5, 30.0),
     (-16.0, 36.0),
-    (-12.5, 41.0),
-    (-13.0, 47.0),
-    (-8.0, 52.0),
-    (-4.5, 53.0),
-    (-1.0, 59.0),
-    (2.5, 52.0),
-    (7.0, 50.0),
-    (12.0, 44.0),
-    (17.0, 38.0),
-    (20.0, 33.0),
-    (21.0, 28.0),
-    (18.5, 25.0),
-    (20.0, 21.5),
-    (13.0, 19.0),
-    (7.0, 18.5),
-    (1.0, 18.0),
-    (9.0, 13.0),
-    (12.0, 7.0),
-    (11.0, 2.0),
+    (-12.5, 42.0),
+    (-13.0, 48.0),
+    (-8.0, 53.0),
+    (-5.0, 55.0),
+    (-1.5, 62.0),
+    (2.0, 54.0),
+    (6.0, 52.0),
+    (12.0, 50.0),
+    (17.0, 44.0),
+    (20.0, 38.0),
+    (20.5, 31.0),
+    (18.0, 28.5),
+    (20.0, 25.0),
+    (12.0, 22.5),
+    (6.0, 22.0),
+    (0.0, 21.5),
+    (8.0, 15.0),
+    (11.0, 8.0),
+    (10.0, 3.0),
 ];
 
 
@@ -1173,7 +1220,7 @@ fn detail_sphere_mesh(center: [f32; 3], radius: f32) -> Mesh {
 /// Classic Staunton knight head (LOT 27, superseding the LOT 26
 /// anatomical loft): the [`KNIGHT_PROFILE`] silhouette extruded to
 /// 22 mm total thickness (half-thickness 11) with lateral faces
-/// scaled 0.82 about the profile vertex centroid (1.66, 30.0),
+/// scaled 0.82 about the profile vertex centroid (1.34, 31.9),
 /// faceted shading, plus subordinate dark details only. Counts:
 /// beveled profile 6*25 - 4 = 146 triangles, eyes 2 spheres
 /// (r1.9) x 60, nostrils 2 spheres (r1.5) x 60 — 386 triangles for
@@ -1199,10 +1246,10 @@ pub fn knight_head_mesh(white: bool) -> Mesh {
     }
 
     // Nostrils: dark spheres r1.5 on the front-side corners of the
-    // squared muzzle (forward extent 21.8; the profile muzzle
-    // vertex itself is at fwd 21).
+    // squared muzzle (forward extent 21.1; the profile muzzle face
+    // itself is at fwd 20.5).
     for sx in [-6.0f32, 6.0] {
-        let mut nose = detail_sphere_mesh([sx, 20.3, 28.0], 1.5);
+        let mut nose = detail_sphere_mesh([sx, 19.6, 28.0], 1.5);
         nose.vert_colors = vec![DARK_DETAIL_COLOR; nose.verts.len()];
         mesh.append(&nose);
     }
@@ -1304,12 +1351,14 @@ const KING_PROFILE: &[(f32, f32)] = &[
     (0.0, 80.0),
 ];
 
+/// Narrower dia.-35 turned knight base (SolidCraft v2, LOT 27
+/// follow-up): radius 17.5, same 192 triangles at 24 segments.
 const KNIGHT_BASE_PROFILE: &[(f32, f32)] = &[
     (0.0, 0.0),
-    (20.0, 0.0),
-    (20.0, 4.0),
-    (16.0, 7.0),
-    (14.0, 10.0),
+    (17.5, 0.0),
+    (17.5, 3.5),
+    (13.5, 6.5),
+    (12.0, 9.0),
     (0.0, 10.0),
 ];
 
@@ -2040,6 +2089,7 @@ impl Renderer {
                 roughness: 0.5,
                 rim: 0.0,
                 spec_scale: SPEC_SCALE,
+                env: 0.0,
             },
             [1.0, 1.0, 1.0],
             0.0,
@@ -2071,6 +2121,7 @@ impl Renderer {
                         roughness: 0.5,
                         rim: 0.0,
                         spec_scale: SPEC_SCALE,
+                        env: 0.0,
                     },
                     [1.0, 1.0, 1.0],
                     0.0,
@@ -2436,6 +2487,31 @@ impl Renderer {
                         col[0] += rim;
                         col[1] += rim;
                         col[2] += rim;
+                        // LOT 27 analytic env reflection: the view
+                        // reflected about the normal samples the
+                        // sky/ground gradient + warm strip
+                        // (`env_reflection`), weighted by the
+                        // Schlick Fresnel (F0 = f0c, the same tint
+                        // as the specular term), the per-material
+                        // env factor (0 on tiles/base/arrows) and
+                        // the shadow factor like spec/rim. Skipped
+                        // in the flat_lambert reflection pass, so
+                        // reflected pieces keep their Lambert-only
+                        // look and tiles never double-reflect.
+                        if mat.env > 0.0 {
+                            let ndv = dot(n, view).max(0.0f32);
+                            let r = normalize([
+                                2.0 * ndv * n[0] - view[0],
+                                2.0 * ndv * n[1] - view[1],
+                                2.0 * ndv * n[2] - view[2],
+                            ]);
+                            let env_col = env_reflection(r);
+                            let fres5 = (1.0 - ndv).powi(5);
+                            for c in 0..3 {
+                                let fres = f0c[c] + (1.0 - f0c[c]) * fres5;
+                                col[c] += env_col[c] * fres * mat.env * shadow;
+                            }
+                        }
                     }
                     // LOT 20A arrow overlay: flat material color (the
                     // arrow draw call passes no shadow/reflection, so
@@ -2720,9 +2796,9 @@ mod tests {
         assert!(!head_w.tris.is_empty() && finite(&head_w));
         assert!(!head_b.tris.is_empty() && finite(&head_b));
         // White knight head faces +Y (toward Black), Black faces -Y.
-        // LOT 27 follow-up assertion change: the squared muzzle
-        // vertex sits at forward 21 mm (nostril domes reach 21.8)
-        // and the silhouette ear spike tops out at z 59 (the LOT 26
+        // LOT 27 v2 assertion change: the squared muzzle front
+        // sits at forward 20.5 mm (nostril domes reach 21.1) and
+        // the silhouette ear spike tops out at z 62 (the LOT 26
         // loft had its muzzle in (18, 20.5] and cone ear tips at
         // z ~= 51.1).
         let fwd_max = head_w
@@ -2741,8 +2817,8 @@ mod tests {
             .map(|v| v[2])
             .fold(f32::MIN, f32::max);
         assert!(
-            z_max > 58.9 && z_max <= 59.1,
-            "ear spike should top out at z 59, got {z_max}"
+            z_max > 61.9 && z_max <= 62.1,
+            "ear spike should top out at z 62, got {z_max}"
         );
         let bx = box_mesh([1.0, 2.0, 3.0], [1.0, 1.0, 1.0]);
         assert_eq!(bx.tris.len(), 12);
@@ -2916,25 +2992,26 @@ mod tests {
         assert_eq!(piece_w.tris.len(), 578);
 
         // Silhouette: the highest head vertex is the ear spike in
-        // the profile (forward -1, z 59, on the center ring x = 0),
-        // unique at that height, and the squared muzzle front
-        // carries vertices at forward >= 20.5 between z 24 and 33
-        // (the center-ring muzzle vertex (fwd 21, z 28) plus the
-        // nostril domes reaching forward 21.8).
+        // the profile (forward -1.5, z 62, on the center ring
+        // x = 0), unique at that height, and the squared muzzle
+        // front carries vertices at forward >= 20 between z 25
+        // and 38 (the center-ring muzzle face points (fwd 20.5,
+        // z 31) and (fwd 20, z 25) plus the nostril domes reaching
+        // forward 21.1).
         let z_max = head_w
             .verts
             .iter()
             .map(|v| v[2])
             .fold(f32::MIN, f32::max);
         assert!(
-            z_max > 58.9 && z_max <= 59.1,
-            "ear spike height {z_max} outside [58.9, 59.1]"
+            z_max > 61.9 && z_max <= 62.1,
+            "ear spike height {z_max} outside [61.9, 62.1]"
         );
         assert!(
             head_w
                 .verts
                 .iter()
-                .any(|v| v[0] == 0.0 && v[1] == -1.0 && v[2] == z_max),
+                .any(|v| v[0] == 0.0 && (v[1] + 1.5).abs() < 1e-4 && v[2] == z_max),
             "highest vertex is not the silhouette ear spike"
         );
         let top_fwd: Vec<[f32; 3]> = head_w
@@ -2944,13 +3021,13 @@ mod tests {
             .map(|v| [v[1], v[2], v[0]])
             .collect();
         assert!(
-            top_fwd.iter().all(|v| (v[0] + 1.0).abs() < 1e-4),
+            top_fwd.iter().all(|v| (v[0] + 1.5).abs() < 1e-4),
             "ear tip is not the unique highest profile point"
         );
         // Distinct positions (faceted emission duplicates verts).
         let mut frontal_keys: Vec<(i32, i32)> = Vec::new();
         for v in &head_w.verts {
-            if v[1] >= 20.5 && (24.0..=33.0).contains(&v[2]) {
+            if v[1] >= 20.0 && (25.0..=38.0).contains(&v[2]) {
                 frontal_keys.push(((v[1] * 10.0) as i32, (v[2] * 10.0) as i32));
             }
         }
@@ -2965,19 +3042,21 @@ mod tests {
             head_w
                 .verts
                 .iter()
-                .any(|v| v[0].abs() < 1e-6 && (v[1] - 21.0).abs() < 1e-4 && (v[2] - 28.0).abs() < 1e-4),
-            "muzzle vertex at (fwd 21, z 28) missing"
+                .any(|v| v[0].abs() < 1e-6 && (v[1] - 20.5).abs() < 1e-4 && (v[2] - 31.0).abs() < 1e-4),
+            "muzzle face point at (fwd 20.5, z 31) missing"
         );
 
         // Footprint/height vs the 50 mm square, per color with the
         // forward axis applied: head (dark details included)
-        // forward in [20.5, 22] (muzzle vertex 21 + nostril domes
-        // 21.8), backward >= -18 (profile mane back -17), top z 59;
-        // whole piece |x| <= 20, forward in [20.5, 22] (the head
-        // dominates the base forward 20), backward -20 (turned base
-        // radius), top z 59. No startpos neighbour overlap: the
-        // closest opposing piece centre is 50 mm away and the head
-        // reaches at most 21.8 mm forward.
+        // forward in [20.5, 22] (muzzle face 20.5 + nostril domes
+        // 21.1), backward >= -18 (profile mane back -17), top z 62;
+        // whole piece |x| = 17.5 (dia.-35 base), forward in
+        // [20.5, 22] (the head dominates the base forward 17.5),
+        // backward -17.5 (dia.-35 base radius; the >= -20.5 bound
+        // is the documented limit, the measured value -17.5 is
+        // asserted tighter below), top z 62. No startpos neighbour
+        // overlap: the closest opposing piece centre is 50 mm away
+        // and the head reaches at most 21.1 mm forward.
         for (head, piece, fwd) in [
             (&head_w, &piece_w, 1.0f32),
             (&head_b, &piece_b, -1.0),
@@ -2997,16 +3076,24 @@ mod tests {
             assert!(hf >= 20.5, "head muzzle missing: forward {hf}");
             assert!(hb >= -18.0, "head backward {hb} < -18");
             assert!(hb <= -16.9, "head mane back missing: backward {hb}");
-            assert!(hz <= 59.1 && hz > 58.9, "head height {hz} outside [58.9, 59.1]");
+            assert!(hz <= 62.1 && hz > 61.9, "head height {hz} outside [61.9, 62.1]");
             let (mut x_max, pf, pb, pz) = {
                 let (f, b, z) = bounds(piece);
                 (piece.verts.iter().map(|v| v[0].abs()).fold(0.0f32, f32::max), f, b, z)
             };
             assert!(x_max <= 20.0, "piece |x| {x_max} > 20");
+            assert!(
+                (x_max - 17.5).abs() < 1e-3,
+                "piece |x| {x_max} should be the dia.-35 base radius 17.5"
+            );
             assert!(pf <= 22.0 && pf >= 20.5, "piece forward {pf} outside [20.5, 22]");
             assert!(pb >= -20.5, "piece backward {pb} < -20.5");
-            assert!(pz <= 59.1 && pz > 58.9, "piece height {pz} outside [58.9, 59.1]");
-            // No overlap at startpos: forward 21.8 < 50 mm square
+            assert!(
+                pb >= -17.6 && pb <= -17.0,
+                "piece backward {pb} should be the dia.-35 base -17.5"
+            );
+            assert!(pz <= 62.1 && pz > 61.9, "piece height {pz} outside [61.9, 62.1]");
+            // No overlap at startpos: forward 21.1 < 50 mm square
             // step is already covered by pf <= 22 above.
             assert!(hf < 25.0, "head must stay within its own square half");
             let _ = &mut x_max;
@@ -3014,7 +3101,7 @@ mod tests {
         // Head lateral extent: the beveled profile itself stays
         // within +/-11 (its ring planes); only the dark eye domes
         // protrude past the lateral faces (to 12.1), still well
-        // inside the dia.-40 base footprint.
+        // inside the dia.-35 base footprint (radius 17.5).
         let is_dark = |c: &[f32; 3]| c.iter().all(|x| x.is_finite());
         let mut profile_x_max = 0.0f32;
         let mut head_x_max = 0.0f32;
@@ -3054,7 +3141,7 @@ mod tests {
 
         // Dark details: eye-albedo vertices on both lateral faces
         // (eyes at forward 8, z 43, r1.9) and on the muzzle front
-        // (nostrils at forward 20.3, z 28, r1.5; forward > 18 as
+        // (nostrils at forward 19.6, z 28, r1.5; forward > 18 as
         // White) — both details present on both sides.
         let dark = |v: &[f32; 3], c: &[f32; 3]| {
             c.iter().all(|x| x.is_finite())
@@ -3954,41 +4041,56 @@ mod tests {
         // proves the look; the black material constants are asserted
         // directly because its albedo is too dark for a global pixel
         // threshold against the bright tiles).
-        for (name, mat) in [
-            ("white", &WHITE_PIECE_MAT),
-            ("black", &BLACK_PIECE_MAT),
+        // LOT 27 final glass constants (owner extension
+        // 2026-12-30): roughness 0.04/0.035, metallic 0.30/0.35,
+        // rim 0.65, spec scales 2.1/2.4, env factor 1.0 on pieces.
+        for (name, mat, metallic, spec) in [
+            ("white", &WHITE_PIECE_MAT, 0.30, WHITE_SPEC_SCALE),
+            ("black", &BLACK_PIECE_MAT, 0.35, BLACK_SPEC_SCALE),
         ] {
             assert!(
-                mat.roughness < 0.10,
-                "{name} roughness {} must stay below 0.10",
+                mat.roughness < 0.05,
+                "{name} roughness {} must stay below 0.05",
                 mat.roughness
             );
             assert!(
-                mat.metallic < 0.30,
-                "{name} metallic {} must stay dielectric-low",
+                (mat.metallic - metallic).abs() < 1e-6,
+                "{name} metallic {} != {metallic}",
                 mat.metallic
             );
             assert!(
-                mat.rim >= 0.30,
+                mat.rim >= 0.60,
                 "{name} rim {} must carry the Fresnel edge term",
                 mat.rim
             );
             assert!(
-                mat.spec_scale > SPEC_SCALE,
-                "{name} spec_scale {} must exceed the legacy {SPEC_SCALE}",
+                (mat.spec_scale - spec).abs() < 1e-6 && mat.spec_scale > SPEC_SCALE,
+                "{name} spec_scale {} must be {spec} (above legacy {SPEC_SCALE})",
                 mat.spec_scale
             );
+            assert!(
+                (mat.env - 1.0).abs() < 1e-6,
+                "{name} env factor {} must be 1.0 on pieces",
+                mat.env
+            );
         }
+        // Tiles/base/arrows carry env 0.0 (the arrow constants are
+        // the accessible representatives; the tile/base literals in
+        // the assembly paths set env: 0.0 likewise).
+        assert_eq!(ARROW_GREEN_MAT.env, 0.0);
+        assert_eq!(ARROW_YELLOW_MAT.env, 0.0);
         // Pixel evidence: an isolated white pawn (plus the corner
         // kings) at the default pose. The white diffuse maximum is
         // albedo * (AMBIENT + DIFFUSE * l.z) ~= (219, 210, 189), and
         // no tile/base fragment exceeds ~(214, 193, 150) diffuse +
         // legacy specular, so pixels at/above (232, 224, 205) — above
         // every diffuse-only fragment in the scene — can only come
-        // from the glass specular + rim terms. (Measured counts are
-        // printed; at the stricter (245, 240, 225) cut the same frame
-        // holds 5 near-white core pixels, i.e. the highlight is a
-        // tight core, as glass should be.)
+        // from the glass specular + rim + env terms. LOT 27
+        // measured counts with the final constants: 233 highlight
+        // pixels and 171 core pixels at the stricter
+        // (245, 240, 225) cut (LOT 22 measured 44/5 with spec 1.30
+        // and no env term); thresholds below keep a documented
+        // margin under the measured values.
         let board =
             Board::from_fen("7k/8/8/8/4P3/8/8/K7 w - - 0 1").expect("pawn FEN");
         let img = render_with_effects(&board, Camera::default(), 256, RenderEffects::ALL);
@@ -4004,10 +4106,49 @@ mod tests {
             "glass white-pawn highlight pixels (256px): {highlights} (core >=245/240/225: {core})"
         );
         assert!(
-            highlights >= 8,
-            "glass highlight pixels too few: {highlights}"
+            highlights >= 150,
+            "glass highlight pixels too few: {highlights} (measured 233)"
         );
-        assert!(core >= 2, "glass highlight core missing: {core}");
+        assert!(
+            core >= 80,
+            "glass highlight core missing: {core} (measured 171)"
+        );
+    }
+
+    #[test]
+    fn env_reflection_gradient_strip_and_material_factors() {
+        // LOT 27: the analytic env term `env_reflection(r)` —
+        // sky/ground gradient over r.z plus a soft warm strip —
+        // with the documented constants (identical in WGSL).
+        // Straight up: pure sky plus the small strip contribution
+        // (dot((0,0,1), stripDir) ~= 0.622, ^6 ~= 0.058).
+        let up = env_reflection([0.0, 0.0, 1.0]);
+        assert!(
+            (up[0] - 0.508).abs() < 0.02 && (up[1] - 0.597).abs() < 0.02 && (up[2] - 0.734).abs() < 0.02,
+            "env straight up {up:?} != sky+strip ~(0.508, 0.597, 0.734)"
+        );
+        // Straight down: pure warm-dark ground, no strip (dot < 0).
+        let down = env_reflection([0.0, 0.0, -1.0]);
+        assert!(
+            (down[0] - 0.22).abs() < 1e-6 && (down[1] - 0.16).abs() < 1e-6 && (down[2] - 0.11).abs() < 1e-6,
+            "env straight down {down:?} != ground (0.22, 0.16, 0.11)"
+        );
+        // Along the strip direction: gradient plus the full warm
+        // strip (dot == 1); opposite it: gradient only. The strip
+        // contribution must be large and warm (red-dominant boost).
+        let dir = normalize(ENV_STRIP_DIR);
+        let on_strip = env_reflection(dir);
+        let off_strip = env_reflection([-dir[0], -dir[1], -dir[2]]);
+        assert!(
+            on_strip[0] > 1.30 && on_strip[0] - off_strip[0] > 0.8,
+            "env strip boost missing: on {on_strip:?} vs off {off_strip:?}"
+        );
+        assert!(
+            on_strip[0] > on_strip[2],
+            "env strip must be warm (red > blue): {on_strip:?}"
+        );
+        // Sky must read blue-grey (blue > red) away from the strip.
+        assert!(up[2] > up[0], "env sky must be blue-grey: {up:?}");
     }
 
     #[test]

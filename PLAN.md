@@ -1529,31 +1529,56 @@ shown.
 **Classic squared Staunton 3D knight** (owner feedback 2026-12-30,
 LOT 27, superseding the LOT 26 anatomical loft below): the knight
 head is a classic chess-piece silhouette, not a naturalistic animal —
-the verified 25-point perimeter profile (follow-up 2026-12-30 from
-the owner's black Staunton reference, redrawn and verified in
-SolidCraft: long arched neck, mane scallops in the back edge down to
-the collar, near-horizontal head, squared muzzle at fwd 21 (z 28)
-with a mouth notch at (18.5, 25) and chin at (20, 21.5), ear spike
-in the silhouette at (-1, 59), throat notch at (1, 18)) extruded to
-22 mm total thickness in three rings scaled 0.82 / 1.0 / 0.82 about
-the profile vertex centroid (1.66, 30.0) at x = -11 / 0 / +11, with
-flat faceted shading (per-face normals: the piece must read
+the verified 25-point perimeter profile v2 (second follow-up
+2026-12-30 from the owner's black Staunton reference, redrawn and
+verified in SolidCraft with zero real interferences: long arched
+neck, mane scallops in the back edge from z 12 to z 48, ear spike
+contained in the silhouette with tip (-1.5, 62) and base between
+(-5, 55) and (2, 54), near-horizontal head, squared muzzle front
+near-vertical from fwd 20.5 at z 31 to fwd 20 at z 25 with a mouth
+notch at (18, 28.5), full jaw underside through (6, 22), throat
+notch at (0, 21.5), chest (8, 15)) extruded to 22 mm total thickness
+in three rings scaled 0.82 / 1.0 / 0.82 about the profile
+vertex-average centroid (1.34, 31.9) at x = -11 / 0 / +11, with flat
+faceted shading (per-face normals: the piece must read
 carved/square, never organic). No separate ear cones and no mane
 spheres — ear, mane and jaw are silhouette features. Subordinate
 details only: dark inset eyes (r1.9 at (+-10.2, fwd 8, z 43)) and
-nostrils (r1.5 at (+-6, fwd 20.3, z 28)) using the LOT 26
-per-vertex dark albedo on both backends. Limits from the mesh
-vertices: head forward +21.8 mm (nostril domes; muzzle vertex
-fwd 21), backward -17 mm, top z 59; whole piece forward +21.8 mm,
-backward -20 mm, |x| <= 20 mm (the back/base extents are from the
-dia.-40 turned base), so no overlap with neighbouring pieces on a
-50 mm square at startpos; whole knight 578 triangles
+nostrils (r1.5 at (+-6, fwd 19.6, z 28)) using the LOT 26
+per-vertex dark albedo on both backends. The turned base is the
+narrower dia.-35 profile of the SolidCraft v2 model. Limits from
+the mesh vertices: head forward +21.1 mm (nostril domes; muzzle
+vertex fwd 20.5), backward -17 mm, top z 62; whole piece forward
++21.1 mm, backward -17.5 mm (dia.-35 base), |x| <= 17.5 mm, so no
+overlap with neighbouring pieces on a 50 mm square at startpos;
+whole knight 578 triangles
 (400-1200 budget, far below the loft's 2856). Black is the exact
 y-mirror of White (positions negated per index, winding swapped).
 The concave profile caps are triangulated by ear-clipping with a
 test that the summed triangle area equals the polygon area within
 a documented tolerance — a centroid fan is not acceptable for this
 concave silhouette.
+
+**Glossy glass piece materials + analytic env reflections** (owner
+request 2026-12-30, LOT 27 extension): the piece materials become
+even more glass-like on both backends (software rasterizer and
+wgpu/WGSL, identical constants and shading formulas): roughness
+white 0.04 / black 0.035 (shininess still clamped at 128, so
+highlights are tighter), specular scale 2.1 (white) / 2.4 (black),
+metallic 0.30 (white) / 0.35 (black), Fresnel rim coefficient 0.65.
+On top of the existing specular + rim terms, pieces gain an
+analytic environment reflection (no texture): `env(R)` with
+R = the view vector reflected about the surface normal — a
+sky/ground gradient (warm dark ground to blue-grey sky over R.z)
+plus a soft warm strip light (`pow(max(dot(R, stripDir), 0), 6)`) —
+weighted by the Schlick Fresnel (F0 derived from metallic exactly
+as for the specular term) times a per-material `env` factor
+(pieces 1.0, tiles and board base 0.0, so the existing planar tile
+reflections are not doubled; arrows stay flat). Final constants
+are tuned against GUI screenshots: highlights must be sharp and
+present without blowing out to flat white, and the black pieces
+must stay shape-readable (readability wins over more reflections).
+There is still no real transparency, refraction or transmission.
 
 ### 6.4 Command bar and settings
 

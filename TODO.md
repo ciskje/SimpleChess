@@ -120,6 +120,95 @@ version + `Verified:` evidence and are deleted at each release
       throat recess — matching the verified SolidCraft measures);
       3D click-to-move b1 selected then c3 played (history
       [b1c3, g8f6]). Real settings md5 d943ae82… unchanged
+- [x] `ui`: LOT 27 glossy glass piece materials + analytic env term
+      — extension 2026-12-30 ("vorrei un materiale più lucido, con
+      più riflessi"): piece roughness white 0.08->0.04 / black
+      0.06->0.035 (shininess still clamps at 128), specular scale
+      1.30->2.1 (white) / 2.4 (black), metallic 0.18->0.30 (white) /
+      0.15->0.35 (black), Fresnel rim coefficient 0.35->0.65, plus a
+      new analytic environment-reflection term env(R) (sky/ground
+      gradient on R.z + soft warm strip light, Schlick Fresnel
+      weight x per-material `env` factor: pieces 1.0, tiles/base
+      0.0) implemented identically in the software rasterizer and
+      the wgpu WGSL. Shadows, planar reflections and arrows
+      unchanged. Final constants tuned against GUI screenshots
+      (black pieces must stay shape-readable; readability beats
+      more reflections). Intent in PLAN.md §6.3 before code — done
+      in 0.15.0: Verified: final constants kept as specified after
+      the screenshot check (no retune needed: whites glossy with
+      readable diffuse form shading, blacks still shape-readable
+      via rim/env edges — no flat-white blow-out): roughness
+      0.04/0.035, metallic 0.30/0.35, spec scales 2.1/2.4, rim
+      0.65, env 1.0 pieces / 0.0 tiles+base+arrows; env term
+      identical in software and WGSL (`glass` vertex attribute
+      extended to vec3). cargo test --release 371 passed (370 + 1
+      new `env_reflection_gradient_strip_and_material_factors`),
+      0 failed, 1 ignored, 0 warnings (forced release rebuild);
+      glass pixel counts measured 233 highlight / 171 core at
+      256px (thresholds re-banded to >=150/>=80 with the measured
+      values documented; LOT 22 measured 44/5); GPU/software
+      parity unchanged at 97.98% within ±8 (el20 99.05%), no
+      threshold recalibration needed. Bench 512px: software cold
+      32.7 ms / warm 16.5 ms / orbit 16.4 ms, wgpu warm 0.7 ms.
+      GUI check 2026-12-30 (debug port 8766, APPDATA isolated,
+      software forced, never ESC; C:/Temp/opencode/lot27c-shots):
+      before/after at the same default pose
+      (before-gloss-startpos.png -> after-gloss-startpos.png:
+      sharp highlights + env sheen on the white pieces, black
+      back rank still shape-readable), knight profile crops
+      before/after (before/after-knight-profile-crop5x.png),
+      orbital drag diff 56400 px with history unchanged (env
+      reflections move with the view), click-to-move regressions
+      in the knight row below. Shadows/planar reflections/arrows
+      unchanged (existing tests green). Real settings md5
+      d943ae82… unchanged, no residual process
+- [x] `ui`: LOT 27 reference-silhouette alignment (v2) — second
+      follow-up 2026-12-30: the owner reference (black Staunton,
+      long arched neck, mane scallops to the collar, near-horizontal
+      head, squared muzzle with mouth notch) redrawn and verified
+      in SolidCraft (head bbox forward +20.5, backward -17.5 from
+      the dia.-35 base, top z 62 local, zero real interferences):
+      install the exact v2 25-point perimeter (ear tip (-1.5, 62),
+      muzzle front 20.5@z31 -> 20@z25, mouth notch (18, 28.5),
+      throat notch (0, 21.5)) in `KNIGHT_PROFILE`, rings
+      0.82/1.0/0.82 about the vertex centroid (1.34, 31.9) at
+      x = -11/0/+11; narrower dia.-35 turned base
+      ([17.5,0],[17.5,3.5],[13.5,6.5],[12,9],[0,10]); eyes r1.9 at
+      (+-10.2, fwd 8, z 43), nostrils r1.5 at (+-6, fwd 19.6,
+      z 28); whole knight 578 triangles. Intent updated in
+      PLAN.md §6.3 before code — done in 0.15.0: Verified:
+      installed `KNIGHT_PROFILE` compared point-by-point against
+      the v2 list (25 pts exact match, script-checked) and the
+      dia.-35 base profile likewise; builder scales about the
+      vertex-average centroid, (1.34, 31.9) for this profile
+      (documented in `polygon_vertex_centroid`; unscaled center
+      ring verbatim), rings 0.82/1.0/0.82 at x = -11/0/+11.
+      Counts: head 386 tris (bevel 146 + eyes 2x60 r1.9 +
+      nostrils 2x60 r1.5), whole knight 578 (dia.-35 base still
+      192). Mesh-vertex measures: head forward +21.1 (muzzle
+      face 20.5 + nostril domes), backward -17, top z 62 with
+      ear tip (-1.5, 62) the unique highest point; whole piece
+      forward +21.1, backward -17.5 (measured dia.-35 base,
+      asserted within [-20.5, -17.0] band), |x| = 17.5; frontal
+      vertices at fwd >= 20 between z 25..38 present; earclip
+      area == polygon area (1417.1 mm^2) within relative 1e-3
+      (collinear jaw vertex handled); per-index y-mirror exact.
+      cargo test --release 371 passed, 0 failed, 1 ignored,
+      0 warnings (forced release rebuild); --selfcheck PASS;
+      check_release ALL CHECKS OK (version=0.15.0.387);
+      git diff --check clean; engines untouched. GUI check
+      2026-12-30 (debug port 8766, APPDATA isolated in
+      C:/Temp/opencode/lot27-profile, software forced, never
+      ESC; shots in C:/Temp/opencode/lot27c-shots): startpos
+      full 3D board with no neighbour overlap (muzzle +20.5 vs
+      pawn 50 mm away); white knight profile at a lateral low
+      orbit, muzzle right as in the reference
+      (after-knight-profile-crop5x.png: contained ear spike,
+      mane scallops to the collar, squared muzzle with mouth
+      notch, eye/nostril readable); orbital drag diff 56400 px
+      with history unchanged; 3D click-to-move b1 selected then
+      c3 played (history [b1c3, g8f6]). Real settings md5
+      d943ae82… unchanged, no residual process
 - [x] `ui`: LOT 26 detailed 3D knight — owner report 2026-12-30 ("il
       pezzo del cavallo è troppo stilizzato, lo vorrei più dettagliato"):
       replace the flat extruded knight head (prism, 16 mm thick, 236
