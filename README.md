@@ -10,14 +10,17 @@ so their work can be compared fairly.
 
 ![SimpleChess in the middle of a Tournament match](screenshots/main-window.png)
 
-*Screenshot: a Tournament match in progress — two AI-authored engines
-(Argon vs Qwen4-MXFP8), the right-column Standings, opening, material
-and live Engine thinking rows, and the cumulative score-by-game and
-evaluation charts at the bottom.*
+*Screenshot (older capture; the pictured engine pairing is no longer
+registered): a Tournament match in progress — two AI-authored engines,
+the right-column Standings, opening, material and live Engine thinking
+rows, and the cumulative score-by-game and evaluation charts in the
+fixed-height bottom charts bar under the board.*
 
 Everything runs locally in Rust/Slint (`shakmaty` for chess rules): no
 external engine binary, no internet, no downloads. The
-only socket is the optional local feedback command port described below.
+only sockets are the optional local feedback command port (8765) and,
+in debug builds only, the local debug UI command port (8766), described
+below.
 
 ## Why this repository exists
 
@@ -98,7 +101,8 @@ contract.
    budget — fixed depth or fixed time per move;
 4. press **Play**. Live thinking and the move list are below the
    board (Tournament mode also shows Standings at the top of the
-   panel), and the score/evaluation charts are at the bottom;
+   panel), and the score/evaluation charts sit in the fixed-height
+   (134px) bottom charts bar under the board/panel row;
    **Play**/**Pause** control a running match (there is no Stop button:
    the console `stopmatch` cancels a series, while New game and Load FEN
    stop any runner);
@@ -143,24 +147,168 @@ confirms contract compliance before trusting match results.
 
 ## What the app does
 
-- **Play vs engine** — header depth/time budget; click/tap or drag to move,
-  promotion picker, undo, board flip, FEN load, save/load games.
+- **Play vs engine** — header depth/time budget; click/tap to move
+  (click-to-move; in 3D, dragging orbits the camera), promotion picker,
+  undo, board flip, FEN load, save/load games.
 - **Engine vs engine matches** — pair selection (filtered by core
   mode), preset lengths 2–128 games, depth/time budgets, alternating
   colors, seeded opening book, live standings and score chart,
   evaluation trace, move list, PGN export.
-- **Study aids** — evaluation bar, top-3 lines, live engine thinking,
-  Hint arrow, automatic analysis, move classification coach
+- **Study aids** — evaluation bar, live engine thinking (best move,
+  score and PV), Hint arrow, automatic analysis, move classification coach
   (Best/Good/Inaccuracy/Mistake/Blunder), hanging pieces, opening name,
   material/captures summary.
 - **Analysis & two-player modes**, full menu bar with persisted
   checkable state, shortcuts (Cmd/Ctrl+N/O/S/Shift+S/Z, F1 About), and a
   five-language interface (English, Français, Italiano, Deutsch,
   Español) selectable live in View → Language.
-- **100% offline at runtime** — engines run in-process; the one allowed
-  socket is the optional local feedback port.
+- **100% offline at runtime** — engines run in-process; the allowed
+  sockets are the optional local feedback port and, in debug builds only,
+  the local debug UI port.
 - **Introspection for experiments** — state snapshot, log file, console
   and TCP feedback port (below).
+
+## User manual
+
+This section is a short tour of the program window, its menus and its
+modes. The normative references stay [`AGENTS.md`](AGENTS.md) (§Menus,
+§Persistence) and [`PLAN.md`](PLAN.md) (§6–§7); what follows is an
+operational summary for using the app.
+
+Contents: [Interface tour](#interface-tour) ·
+[Menus and shortcuts](#menus-and-shortcuts) ·
+[Playing modes and main functions](#playing-modes-and-main-functions) ·
+[Engines in the program](#engines-in-the-program) ·
+[Practical notes](#practical-notes)
+
+### Interface tour
+
+- **Command bar** (top): *New game* (with a colour menu: White, Black or
+  random colour), *Undo*, *Flip*, *Hint*, the *Play*/*Pause* transport
+  for engine-vs-engine and tournament runs, the *3D* toggle button
+  (green while the 3D board is on) and the theme button, which cycles
+  System → Light → Dark.
+- **Mode row**: five radio buttons — *Against engine*, *Engine vs
+  engine*, *Analysis*, *Two players*, *Tournament*. The choice is
+  remembered between runs.
+- **Player labels** above and below the board name the side sitting
+  there (an engine name, or *Human*); *Flip* swaps the orientation.
+- **2D board**: click a piece of the side to move to select it and see
+  its legal moves (dots, rings on captures), then click a highlighted
+  square to move — click-to-move, no dragging. Coordinates `a`–`h` /
+  `1`–`8` are printed on the border squares. The last move, the
+  selection, legal destinations (optionally tinted green/yellow/red by
+  *Destination colors*), a king in check, hanging pieces (small red
+  dot), the green Hint arrow and the dashed yellow engine-thinking
+  arrow are all drawn on the board. Promotion opens a `Q R B N`
+  picker.
+- **3D board** (View → *3D board* or the *3D* button): a rendered board
+  that fills the board column, wide windows included. Dragging orbits
+  the camera, the mouse wheel zooms, and clicking a square selects and
+  moves exactly like the 2D board. The 3D view has no coordinate
+  labels and no hanging-piece dots; everything else (promotion picker,
+  turn labels, history browsing) works as in 2D.
+- **Evaluation bar**: the vertical strip left of the board. The white
+  share follows the best candidate's score (White's perspective), with
+  graduated ticks and pawn-unit labels, plus the numeric score
+  (`+0.35`, `M3` for mate) and the reached depth. It follows the board
+  orientation in both views.
+- **Right panel**: a pinned header (Turn, Score and Depth on one line,
+  engine selectors, *Multi-core* filter and *Budget*) above a scroll
+  body whose sections depend on the mode: *Engine thinking* (engine,
+  depth, nodes, elapsed time, best move, score and PV), *Coach*,
+  *Opening*, *Material*, *Played moves* with history buttons to look
+  back at earlier positions, and — in match modes — *Match* and
+  *Standings*. Drag the splitter between board and panel to resize
+  the panel (double-click resets it).
+- **Bottom charts bar**: a fixed-height (134px) strip under the
+  board/panel row, full-width. The evaluation chart is always
+  there; in Tournament mode the cumulative score-by-game chart
+  shares the strip beside it.
+- **Status bar** (bottom): live status on the left (turn, engine
+  thinking, errors verbatim) and a short shortcut hint on the right.
+
+### Menus and shortcuts
+
+`Cmd` below is the platform primary modifier: Ctrl on Windows/Linux,
+⌘ on macOS. Shortcuts work anywhere in the window.
+
+| Menu | Main entries | Notes |
+|---|---|---|
+| **File** | New game as White (`Cmd+N`), as Black, random colour; Load position… (`Cmd+O`); Save game… (`Cmd+Shift+S`); Load game…; Copy FEN; Copy PGN… (`Cmd+S`); Exit (`Cmd+Q`) | Load position focuses the FEN field. Copy PGN opens the export dialog. |
+| **Game** | Hint (`H`); Undo move (`Cmd+Z`); Flip board; the five mode radios; engine submenus (*Opponent*, *White*/*Black*, *Analysis*) | The engine submenus shown depend on the mode and mirror the panel selectors. |
+| **View** | Automatic analysis, Coach, Visual hints, Destination colors, 3D board, Shadows, Reflections (all checkable); 3D renderer radio (Auto / GPU / CPU); Language; Theme (System / Light / Dark) | Checkable and radio states are persisted and apply immediately, no restart. |
+| **Help** | About SimpleChess… (`F1`); Show log / diagnostics… | About lists every engine with the techniques it implements. |
+
+The *Language* submenu lists the five interface languages by their own
+names — System default, English, Français, Italiano, Deutsch,
+Español — and switching applies live. *Theme* follows the operating
+system in System mode; Light and Dark override it.
+
+### Playing modes and main functions
+
+- **Against engine**: you play the colour chosen with *New game*
+  (White, Black or random) against the *Opponent* engine from the
+  panel or the Game menu. Strength is set by the header *Budget*:
+  fixed depth (1/2/4/8) or fixed time per move (0.25s up to 64s).
+  The opponent replies automatically; the Coach classifies your moves
+  (Best / Good / Inaccuracy / Mistake / Blunder) when enabled.
+- **Engine vs engine**: pick the *White* and *Black* engines and watch
+  one game, with the same Budget for both sides and an optional delay
+  between moves (*Speed*: Instant, Watch 500 ms, Calm 1500 ms).
+  *Play* starts a fresh game from the initial position or continues
+  the current one; *Pause* freezes the runner between moves. There is
+  no Stop button: *New game*, *Load FEN* and mode changes stop it.
+- **Tournament**: the same pairing played as a series — choose the
+  number of games (presets 2–128), colours alternate every game, and
+  the *Standings* section plus the cumulative score chart track the
+  pair. Switching to another mode pauses the series in the background
+  instead of losing it; return to Tournament and press *Play* to
+  resume.
+- **Analysis**: move pieces of both colours freely; the analysis
+  engine (Auto, or a specific engine from the Game menu or the panel
+  combo shown in this mode) keeps the evaluation bar, Engine thinking
+  and arrows up to date after every move. *Hint* works for both sides.
+- **Two players**: a local game for two people on the same machine,
+  with Opening, Material and the move list; automatic analysis stays
+  off unless you enable it.
+
+Common to all modes: *Hint* (`H`) runs an analysis search and draws
+the green arrow on its best move; *Undo* (`Cmd+Z`) takes moves back;
+*Flip* turns the board around; *Save game…* / *Load game…* store the
+current game (starting FEN plus move history) and restore it later;
+*Copy FEN* and the PGN export dialog (read-only text with *Copy* and
+*Close*) put the position or the game score in the clipboard. Every
+settings change is saved immediately, the window reopens at its
+previous size and position, and every launch starts a fresh game —
+disable automatic analysis, Coach or the board hints from the View
+menu when you only want the bare board.
+
+### Engines in the program
+
+Twelve engines are registered. Each authoring AI ships two variants:
+a multi-core one (⚡ in the selectors, using all CPU cores with a
+deterministic result) and a single-core twin with the same search —
+tick *Multi-core* in the panel to switch which pool the selectors
+list. Engines run entirely inside the program, offline; you select
+them from the Game-menu submenus and the panel selectors. The
+[Engines](#engines) table below lists every registered engine with a
+one-line description; the About dialog adds the techniques each one
+implements.
+
+### Practical notes
+
+- Pressing `H` asks for a hint. It is ignored while the FEN field has
+  focus (you may be typing a position) and never fires together with
+  Ctrl, Alt or Meta.
+- Turn the 3D board on with View → *3D board* or the *3D* command-bar
+  button. In 3D, drag to orbit around the board and use the wheel to
+  zoom; to move a piece, click its square and then the destination —
+  dragging never moves pieces.
+- The board itself has no tooltips and hovering it changes nothing;
+  every other control shows a short localized hint when pointed at.
+- Menu checkmarks always show the current setting: if an entry is
+  ticked, the feature is on, and unticking it applies at once.
 
 ## Engines
 

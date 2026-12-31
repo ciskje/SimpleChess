@@ -250,15 +250,21 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
                 2 if d.pressed => {
                     d.pressed = false;
                     if d.total < 6.0 {
-                        let size = ui.get_board_size();
-                        if size > 0.0 {
-                            let size_px = (size.round() as u32).max(1);
+                        // Rectangular 3D viewport: scale the pointer
+                        // per axis from the TouchArea size to the
+                        // rendered frame size.
+                        let w = ui.get_board_3d_width();
+                        let h = ui.get_board_3d_height();
+                        if w > 0.0 && h > 0.0 {
+                            let width_px = (w.round() as u32).max(1);
+                            let height_px = (h.round() as u32).max(1);
                             let cam = *s.camera3d.borrow();
                             picked = render3d::pick_square(
                                 cam,
-                                size_px,
-                                x * size_px as f32 / size,
-                                y * size_px as f32 / size,
+                                width_px,
+                                height_px,
+                                x * width_px as f32 / w,
+                                y * height_px as f32 / h,
                             );
                         }
                     }

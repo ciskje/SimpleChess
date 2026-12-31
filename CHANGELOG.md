@@ -5,8 +5,163 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
-## Unreleased — v0.16.0.0 in development
+## v0.16.0.0 — 2026-12-31
 
+- **Bottom statistics strip restored** (owner decision 2026-12-31,
+  superseding the board-enlargement entry below): the fixed-height
+  134px charts bar returns under the board/panel row, full-width,
+  with the exact pre-enlarge structure (20px title + 4px gap + 110px
+  plot per column, plot `min-width` 328px; evaluation chart always,
+  score chart only in Tournament), and the charts leave the right
+  panel's scroll viewport. The vertical budget outside the board
+  returns from 178px to 322px (root padding 24 + root spacing 30,
+  i.e. 3x10 + command row 38 + mode row 36 + bottom charts bar 134 +
+  board label rows/gaps 60; the +60px promotion reservation and the
+  250px minimum are unchanged), so the board is back to 718px at a
+  1650x1040 client (was 862px) and 498px at 1240x820; the rectangular
+  3D viewport follows the same height budget (1161x718 at 1650x1040,
+  751x498 at 1240x820, width unchanged). Everything else from the
+  intervening lots (left-aligned board group, rectangular 3D
+  viewport, 64s budget preset, knight LOT 32) is unchanged. Verified:
+  `cargo test` 326 passed, 0 failed, 1 ignored (the restored
+  `board_size_tracks_window_and_fixed_charts` pins 718 at 1650x1040,
+  498 at 1240x820, 598 at 1240x920, 856 for the 1400x1238 promotion
+  case and 318 at 900x640/default panel; the 3D viewport test pins
+  1161x718 and 751x498); release build 0 warnings; `--selfcheck`
+  PASS; `tools/check_release.py` ALL CHECKS OK (`version=0.16.0.414`).
+  GUI screenshots 2026-12-31 (debug port 8766, isolated profiles):
+  `C:/Temp/opencode/stats-strip-1650.png` (1666x1079 including the
+  window frame, 2D at 1650x1040) and
+  `C:/Temp/opencode/stats-strip-3d-1240.png` (1256x859 including the
+  frame, 3D at 1240x820, software renderer). Image review was not
+  available in this session, so no visual PASS is claimed.
+- **Documentation cleanup + README user manual** (audit 2026-12-31):
+  historical LOT paragraphs in PLAN §6.3 condensed to pointers (current
+  header/materials/camera/drag rules kept once), stale present-tense claims
+  fixed (Difficulty control, Analysis panel combo, budget presets to 64s,
+  §5.8 pointer to §5.1, §7/§11 residues), §6.4/§5.9/§7.1 deduped to pointers,
+  AGENTS egui/layout wording updated, README captions corrected, and a
+  `## User manual` section added (menus, interface, modes). Docs only.
+  Verified: `tools/check_release.py` ALL CHECKS OK; `git diff --check` clean.
+- **Time budget presets gain 32s and 64s** (owner request 2026-12-31:
+  "16 32 e 64 secondi"; 16s/16000ms was already present and is
+  unchanged): `MATCH_TIME_PRESETS_MS` grows to
+  [250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000], the
+  settings `BudgetTimeMs` load whitelist accepts the two new values,
+  and the shared selectors format them as `32s`/`64s` via the existing
+  `format_time_budget` (no formatter/search changes). Verified:
+  `cargo test` 326 passed, 0 failed, 1 ignored; release build
+  0 warnings; `--selfcheck` PASS; `tools/check_release.py` ALL CHECKS
+  OK (`version=0.16.0.412`). GUI 2026-12-31 (debug port 8766,
+  isolated profile `C:/Temp/opencode/sc-budget-presets-profile`,
+  Engine vs engine, Budget=Time): the budget dropdown scrolled to
+  show `16s`/`32s`/`64s`
+  (`C:/Temp/opencode/budget-presets-64s.png`, visually checked), and
+  clicking `64s` set `BudgetTimeMs: 64000` in the isolated profile's
+  settings.
+- **3D viewport fills a wide window** (owner request 2026-12-31:
+  "in 3d non fa molta differenza se si usa una finestra larga, e non
+  quadrata; libera la finestra e riempi lo spazio a disposizione
+  con la viewport 3d"): in 3D only, the viewport is now rectangular
+  — width and height budgets of `board_size_for` taken
+  independently (`board_3d_viewport_for`, each >=250px): 1161x862
+  at 1650x1040 and 751x642 at 1240x820 (default 372px panel),
+  replacing the square 862x862 / 642x642; a tall/narrow window gets
+  a taller-than-wide viewport. The 2D board stays square and
+  unchanged. `SceneParams`/`Renderer`/GPU textures/reflections are
+  rectangular end-to-end (square call sites keep width=height),
+  picking scales per axis, and the 3D cache keys on
+  (width_px, height_px). The LOT 18 single worst-case focal
+  (`FIT_HALF_WORST`, square canvas, no orbital breathing) is
+  replaced on owner request by a per-pose fit on the real aspect
+  (LOT 18 fit set, 0.98 margin): the whole board still fits at
+  zoom 1.0 at every pose and aspect and is visibly larger in wide
+  windows; orbiting may breathe slightly (accepted trade-off,
+  documented in PLAN.md §6.3). Wheel zoom [0.55, 3.0] unchanged.
+  Frame pixels: +34.7% at 1650x1040 (1,000,782 vs 743,044) and
+  +17.0% at 1240x820 (482,142 vs 412,164) — paid by the software
+  rasterizer when forced; the GPU path is ~unaffected. Verified:
+  `cargo test --release` 321 passed, 0 failed, 1 ignored (new
+  rectangular roundtrip over square/wide/tall aspects and pose
+  grid plus the viewport-size test; fit invariant re-pinned over
+  6 aspects; the retired constant-focal assertion replaced by the
+  per-pose-fit invariant); release build 0 warnings; `--selfcheck`
+  PASS; `tools/check_release.py` ALL CHECKS OK
+  (`version=0.16.0.412`); `git diff --check` clean. GUI screenshots
+  2026-12-31 (debug port 8766, isolated profile, `Board3D=true`,
+  renderer `auto` → log: `wgpu backend Vulkan AMD Radeon RX 9060
+  XT (DiscreteGpu)`): `C:/Temp/opencode/board3d-fill-1650.png` and
+  `C:/Temp/opencode/board3d-fill-1240.png` show the viewport
+  reaching the right panel with the whole, larger board, the eval
+  strip left-aligned at viewport height and no distortion.
+- **Board enlargement: charts moved into the right panel** (owner
+  request 2026-12-31): the fixed-height bottom charts strip (134px)
+  is removed from the root layout and the evaluation chart (score
+  chart in Tournament mode) is stacked in the right panel's scroll
+  viewport, each keeping its 20px title + 4px gap + 110px plot
+  (plot `min-width` 280px so the 344px minimum panel never forces
+  horizontal overflow). The board's vertical budget outside the
+  board drops from 322px to 178px (root padding 24 + root spacing
+  20 + command row 38 + mode row 36 + board label rows/gaps 60; the
+  134px charts row and one 10px root spacing are gone; the +60px
+  promotion picker reservation and the 250px minimum are unchanged),
+  so height-capped boards grow by 144px: 718px -> 862px at a
+  1650x1040 client (width allowance 1161px unchanged) and 498px ->
+  642px at 1240x820. No camera zoom (`FIT_HALF_WORST`), panel/splitter,
+  chess logic, engine or l10n changes. Note: the layout/code change
+  was already partially written in the working tree by a previous
+  worker before the owner's stop order; this entry records its
+  verification and completion. Verified: `cargo test` 324 passed,
+  0 failed, 1 ignored; release build 0 warnings; `--selfcheck` PASS
+  on the 12-engine registry; `tools/check_release.py` ALL CHECKS OK
+  (`version=0.16.0.410`); `git diff --check` clean. GUI smoke
+  2026-12-31 used the debug port 8766 with the isolated profile
+  `C:/Temp/opencode/sc-board-enlarge-current-profile` (Tournament
+  mode, 2D board): client sizes 1650x1040 and 1240x820 were set and
+  `C:/Temp/opencode/board-enlarge-1650.png` (1666x1101 including the
+  window frame) and `C:/Temp/opencode/board-enlarge-1240.png`
+  (1256x881 including frame) were captured before a clean quit.
+  Image review was not available in this session, so no visual PASS
+  is claimed; the synthetic wheel scrolled shots came out identical
+  in size to the initial ones, so in-panel chart visibility rests
+  on the layout/code inspection and unit tests, not on a scrolled
+  screenshot. Residual: in ultrawide windows the board stays
+  height-capped and the leftover width remains an empty band to the
+  right of the left-aligned board group (square-board geometry).
+  Superseded on 2026-12-31 by the bottom-statistics-strip restore at
+  the top of this section (owner decision); kept as the
+  history of the two-step working-tree change.
+- **LOT 32: embedded reference-STL 3D knight** (owner request
+  2026-12-31): replace only the procedural 3D knight with
+  `assets/knight3d.stl`, decimated directly from the owner-provided
+  227518-triangle source to exactly 1200 triangles. The std-only binary
+  STL parser is embedded with `include_bytes!`. The follow-up rotated
+  the embedded asset 180 degrees around Z (vertices and STL normals),
+  preserving triangle winding and volume; White uses the rotated mesh
+  unchanged and Black is its exact Y mirror with reversed winding and
+  recomputed flat normals. No 2D PNG, chess logic, engine or l10n
+  changes. Measured asset: 60084 bytes, 602 vertices after vertex
+  merging, bounds min `[-15.720079, -17.447622, 0]`, max
+  `[15.737213, 17.581587, 53]`, extents `31.457293 x 35.029209 x 53`
+  mm, `|x|max=15.737213`, positive volume `15961.086663 mm^3`. The
+  pinned max-Y muzzle vertex is `(-1.685807, 17.581587, 33.659435)` mm.
+  Merged topology is watertight with consistent winding, Euler 2 and
+  zero degenerate faces; the raw STL triangle soup reports not
+  watertight until vertices are merged, as expected. The 1200-triangle
+  simplification can lose fine source silhouette/detail; no separate
+  silhouette-deviation metric was measured. Verified: `cargo test`
+  324 passed, 0 failed, 1 ignored; release build 0 warnings;
+  `--selfcheck` PASS on the 12-engine registry; `tools/check_release.py`
+  ALL CHECKS OK (`version=0.16.0.407`); offscreen software renders at
+  900x900: start position 252081 nontransparent pixels and close-up FEN
+  `k7/8/8/4n3/4N3/8/8/4K3 w - - 0 1` at zoom 2.5 with 758700
+  nontransparent pixels. GUI smoke 2026-12-31 used isolated
+  `APPDATA=C:/Temp/opencode/sc-knight-followup-profile`, `Board3D=true`,
+  software renderer and debug port 8766: settings confirmed 3D/software,
+  the close-up FEN loaded, and `C:/Temp/opencode/sc-knight-followup-wide.png`
+  plus `C:/Temp/opencode/sc-knight-followup-close.png` were captured at
+  1216x840 before a clean quit. Image review was not available in this
+  session, so no visual PASS is claimed.
 - **Similar-engine removal: `mistral5nano` removed** (owner request
   2026-12-30, LOT 28 scope A — remove the one engine too similar to
   another, keeping the more advanced member of the pair): similarity

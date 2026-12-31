@@ -57,18 +57,23 @@ SimpleChess/
   .gitignore .gitattributes
   run.sh run.bat             // launchers (release build on SSD scratch)
   assets/pieces/             // embedded piece PNGs + preview.png contact sheet
+  assets/knight3d.stl        // embedded reference-STL 3D knight (LOT 32)
+  assets/icon.png            // app icon
   src/                       // code (Cargo idiomatic layout — deliberate
                              //   deviation from MandelF's source/, §below)
     main.rs                  // entry point + CLI (--selfcheck/--diag/--bench/--match/--console/--port)
     app.rs                   // UI-free helpers: saved games, snapshot, console dispatch
-    slint_ui.rs              // Slint window state, handlers, refresh
+    slint_ui/                // Slint window state, handlers, refresh
+      mod.rs wiring.rs refresh.rs tests.rs
+    ui/simplechess.slint     // Slint layout definition
+    render3d.rs render3d_gpu.rs // software 3D renderer + wgpu backend (PLAN §6.3)
     board.rs engine.rs       // per PLAN.md §3
     analysis.rs              // M4 coach/openings
     engines/                 // one module per AI author + mod.rs registry;
                              //   split by core mode (owner request 2026-12-18)
       mod.rs                 // registry (single registration point)
       multicore/             // multicore:true — glimmer mistral5nanopyroclast museember11 deepseekv41flash1214 qwen4basalt
-      singlecore/            // multicore:false — argon
+      singlecore/            // multicore:false — argon glimmersc (file glimmer.rs, like its twin)
                              //   mistral5nanopyroclastsc museember11sc deepseekv41flash1214sc qwen4basaltsc random (file
                              //   names match their multicore twins)
     match.rs                 // engine-vs-engine runner (pure, §6.6)
@@ -192,14 +197,14 @@ Normative details:
   In VsEngine a changed Opponent engine restarts a pending opponent
   search on the opponent's turn.
 - **Shortcuts are claims**: every shortcut shown in a menu must work
-  from anywhere in the window (egui `ctx.input` keyboard check each
-  frame, ignoring text-field focus for letters). A shortcut that only
+  from anywhere in the window (Slint keyboard handling, ignoring
+  text-field focus for letters). A shortcut that only
   works sometimes is a bug, not a deviation.
 - **Status bar** (bottom strip, MandelF §5.2 pattern): left = live
   status text (turn, "Engine thinking — depth 3…", verbatim errors);
   right = static gray hint, localized (`tip.hints`, e.g. "Click:
   select/move | Cmd+Z: undo | F1: About").
-- **Tooltips**: every interactive control (toolbar buttons, difficulty,
+- **Tooltips**: every interactive control (toolbar buttons,
   toggles, FEN buttons, hint button, history buttons) carries a
   localized tooltip (`tip.*` keys). The board is the standing
   exception (owner decision 2026-12-30): neither the 2D squares nor
@@ -207,10 +212,8 @@ Normative details:
   board permanently — and hovering a square sets no status text
   either. Exceptions, MandelF-style: top-level menu names, the
   Language submenu and its children.
-- **Export dialog**: egui has no native file dialog without a new crate;
-  PGN/FEN export is a dialog window with read-only monospace text +
-  Copy + Close buttons (recorded deviation, §below). No new dependency
-  for this in v1.
+- **Export dialog**: PGN/FEN export is a dialog window with read-only
+  monospace text + Copy + Close buttons (see §Deliberate deviations).
 - About dialog: `SimpleChess v{Display}` title line, one-line engine
   description (internal engine, offline), full `v{Full}` line, and the
   command list (click-to-move, promotion, shortcuts). Open via Help
@@ -241,8 +244,8 @@ languages — English, Français, Italiano, Deutsch, Español.
 - **Selection**: View → Language submenu. Entries are **autonyms**
   (always untranslated): System default, English, Français, Italiano,
   Deutsch, Español. Checkmark persisted in the `Language` setting
-  (`auto` default); applies **live** (egui re-renders every frame:
-  read the current code at lookup time, never cache translated strings
+  (`auto` default); applies **live** (Slint re-renders on property
+  changes: read the current code at lookup time, never cache translated strings
   in widgets/state).
 - **`auto` resolution**: follow the system UI language when it is one
   of the five (`LANG`/`LC_ALL`/`LANGUAGE` prefix, e.g. `it_IT.UTF-8` →
@@ -283,8 +286,9 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.16.0.0`** (in development; previous release
-  0.15.0.0, tag `simplechess-v0.15.0.349`, build `0.15.0.349`). Update this line in
+- **Current: `0.16.0.0`** (released 2026-12-31; tag
+  `simplechess-v0.16.0.414`, build `0.16.0.414`; previous release
+  0.15.0.0, tag `simplechess-v0.15.0.349`). Update this line in
   the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
@@ -296,7 +300,7 @@ MandelF lockstep semantics, single environment:
   (`DISPLAY`) must visibly move when functions land. (Per-version
   milestone stamps are recorded in `CHANGELOG.md`.)
 - **Engine versions are separate**: each registered engine carries its
-  own version in `EngineInfo` (e.g. `qwen4basalt 0.3.0`, `random 0.1.0`) and
+  own version in `EngineInfo` (e.g. `qwen4basalt 0.3.0`, `random 0.1.1`) and
   bumps it whenever its playing behavior changes. Changing an engine
   does not by itself bump the app version; adding/removing an engine
   from the registry changes the user-visible function set and **does**
@@ -417,7 +421,7 @@ appears in the file):
   `MatchWhite`/`MatchBlack` (`"qwen4basaltsc"`/`"glimmersc"`),
   `MatchGames` (2, presets 2–128), `MatchDelayMs` (0/500/1500),
   `BudgetTime` (false), `BudgetDepth` (2: 1/2/4/8), `BudgetTimeMs`
-  (1000: 250..16000 presets), `PanelWidth` (372: 344..520 logical px,
+  (1000: 250..64000 presets), `PanelWidth` (372: 344..520 logical px,
   right-panel width, LOT 30), `WindowWidth`/`WindowHeight`/`WindowX`/
   `WindowY` (0 = unset; logical px, written by the Slint UI only).
   Every settings change is saved immediately.
@@ -525,8 +529,8 @@ The running program exposes everything needed to analyze its behavior
   explicit opt-in via `--port 0.0.0.0:8765`. Connect (`nc <host> 8765`),
   send one command per line, read the reply followed by the
   `SimpleChess> ` prompt. Same command set as the console below;
-  commands run on the UI thread and the handler wakes egui via
-  `request_repaint`. Anyone who can reach the port can drive the app
+  commands run on the UI thread and the handler wakes the Slint UI
+  (event loop / repaint). Anyone who can reach the port can drive the app
   (`new`/`load`/`undo`/`quit` included) — never expose it beyond a
   trusted LAN. Client lines are capped (8 KiB) with a read timeout;
   a bind failure (port taken, e.g. second instance) is logged and

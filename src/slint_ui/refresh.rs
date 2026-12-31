@@ -118,10 +118,11 @@ pub(super) fn refresh(ui: &AppWindow, state: &UiState) {
 }
 
 pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
-    // Board scales with the resizable board row (owner request
-    // 2026-12-16): recomputed from the live client area on every
-    // refresh, so resizing the window resizes the board row and
-    // not the fixed-height bottom charts bar.
+    // Board scales with the resizable board row: recomputed from the
+    // live client area on every refresh. The bottom charts bar keeps
+    // its fixed 134px height, so resizing the window resizes the board
+    // row above it (owner decision 2026-12-31: restored after the
+    // board-enlarge experiment).
     let (client_w, client_h) = {
         let win = ui.window();
         let scale = win.scale_factor().max(0.25) as f32;
@@ -145,6 +146,18 @@ pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
         state.pending_promotion.is_some(),
         state.panel_width,
     ));
+    // 2026-12-31 fix: the rectangular 3D viewport size, published
+    // alongside the square 2D size (the .slint binds the 3D Image/
+    // TouchArea and, in 3D, the board container, labels and eval
+    // strip heights to these; the 2D board keeps `board-size`).
+    let (view3d_w, view3d_h) = board_3d_viewport_for(
+        client_w,
+        client_h,
+        state.pending_promotion.is_some(),
+        state.panel_width,
+    );
+    ui.set_board_3d_width(view3d_w);
+    ui.set_board_3d_height(view3d_h);
     // Squares in display order (row 0 = top of the window). The
     // signature covers every input of `squares`, and the square model
     // is rebuilt only when it changes: rebuilding on every 10 ms poll
@@ -259,11 +272,12 @@ pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
     // 0.5 deg and the wheel zoom to 0.01 in the signature so orbit
     // drags and wheel ticks do not re-render more than those steps.
     // The frame is rendered at the integer-
-    // rounded logical board size; the drag handler scales pointer
-    // coordinates back to that size for `pick_square`.
+    // rounded rectangular 3D viewport size; the drag handler scales
+    // pointer coordinates back per axis to that size for
+    // `pick_square`.
     if state.settings.board3d {
-        let size_f32 = ui.get_board_size();
-        let size_px = (size_f32.round() as u32).max(1);
+        let width_px = (ui.get_board_3d_width().round() as u32).max(1);
+        let height_px = (ui.get_board_3d_height().round() as u32).max(1);
         let camera = *state.camera3d.borrow();
         let selected = state.selected;
         let last = state.display_last_move();
@@ -352,7 +366,7 @@ pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
         let cam_el = (camera.elevation_deg * 2.0).round() / 2.0;
         let cam_zoom = (camera.zoom * 100.0).round() / 100.0;
         let sig = format!(
-            "{}|{cam_az}|{cam_el}|{cam_zoom}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{cam_az}|{cam_el}|{cam_zoom}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             fen3d,
             selected.map(|s| s.to_uci()).unwrap_or_default(),
             last
@@ -369,7 +383,8 @@ pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
                 .map(|a| format!("{}-{}", a.from.to_uci(), a.to.to_uci()))
                 .collect::<Vec<_>>()
                 .join(","),
-            size_px,
+            width_px,
+            height_px,
             // LOT 21: backend + effect flags force a re-render.
             // LOT 27: the preview flag too (release -> full quality).
             state.settings.board3d_renderer,
@@ -396,11 +411,11 @@ pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
             // z-buffer but not the stride, so a size change gets a fresh
             // Renderer (same-size frames keep the mesh cache).
             let mut rc = state.renderer3d.borrow_mut();
-            if rc.as_ref().map(|(w, _, _)| *w) != Some(size_px) {
+            if rc.as_ref().map(|(wh, _, _)| *wh) != Some((width_px, height_px)) {
                 *rc = Some((
-                    size_px,
-                    render3d::Renderer::new(size_px),
-                    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(size_px, size_px),
+                    (width_px, height_px),
+                    render3d::Renderer::new_rect(width_px, height_px),
+                    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width_px, height_px),
                 ));
             }
             let (_, renderer, framebuf) = rc.as_mut().expect("renderer set above");
@@ -412,7 +427,8 @@ pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
             ));
             let params = render3d::SceneParams {
                 board: disp_board,
-                size_px,
+                width_px,
+                height_px,
                 camera,
                 selected,
                 last_move: last,
@@ -791,7 +807,7 @@ fn refresh_charts(ui: &AppWindow, state: &UiState) {
         }
         *cached = sig;
     }
-    // Match charts (pinned block above the panel scroll area):
+    // Match charts (bottom charts bar under the board/panel row):
     // score series + per-ply eval trace.
     // Charts: score-by-game in match mode; the eval trace shows in
     // every mode (match trace in EngineMatch, per-ply analysis

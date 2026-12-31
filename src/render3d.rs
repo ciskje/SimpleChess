@@ -11,10 +11,9 @@
 //! - Board base slab: 480 x 480 x 18 (z 0..18).
 //! - Square tiles: 49.6 x 49.6 x 6 (z 18..24), 0.4 mm gap between tiles.
 //! - Pieces are turned (revolved) profiles around Z with 24 radial
-//!   segments, plus box merlons (rook), spheres (bishop/queen) and a
-//!   beveled extruded Staunton head (knight, LOT 27: classic side
-//!   profile, 22 mm thick, ear and mane scallops in the silhouette,
-//!   dark eyes/nostrils).
+//!   segments, plus box merlons (rook), spheres (bishop/queen) and an
+//!   embedded 1200-triangle Staunton knight mesh (LOT 32: owner-provided
+//!   reference STL, quadric-decimated, flat faceted shading).
 //!
 //! Rendering: triangle rasterizer with a reusable f32 z-buffer, Lambert +
 //! Blinn-Phong shading (shininess derived from roughness), no texture
@@ -95,35 +94,20 @@
 //! `SIMPLECHESS_3D_SOFTWARE=1` is set. Camera/zoom/picking math is
 //! CPU-only and shared by both backends.
 //!
-//! LOT 27 — classic squared Staunton knight (owner feedback
-//! 2026-12-30, superseding the LOT 26 anatomical loft): the head
-//! is a loft along the neck spine (follow-up 2026-12-30: two
-//! distinct ears and a thinner muzzle required; redrawn in
-//! SolidCraft from the owner's black Staunton reference) of
-//! chamfered-rectangle rings swept with flat faceted shading (see
-//! `knight_head_mesh` / `KNIGHT_SPINE` / [`rect_loft`]): eleven
-//! stations from the neck base over the poll to the muzzle tip,
-//! each ring a rectangle with 2.0 mm corner cuts in the frame
-//! (world X lateral, in-plane perpendicular B of the spine
-//! tangent). Two cone ears stand on the poll, four mane spheres
-//! sit inset along the crest at S0..S3, and only small dark inset
-//! eyes (r1.9 spheres) and nostrils (r1.3 flush discs since
-//! LOT 29, replacing spheres that floated off the muzzle) are
-//! appended beyond those. The
-//! details carry a per-vertex albedo override
-//! (`Mesh::vert_colors`, sentinel [`NO_VERT_COLOR`] = draw
-//! material) honored by both backends — the software rasterizer
-//! interpolates it per fragment, the wgpu `push_mesh` bakes it
-//! per vertex; the piece material (metallic/roughness/rim) still
-//! comes from the draw call. Whole-knight budget 400-1200
-//! triangles (measured 844: dia.-32 turned base 192 + head 652;
-//! the LOT 26 loft was 2856), footprint |x| <= 16 mm (dia.-32
-//! turned base), head forward ~+23 mm (diagonal ring corners at
-//! S8/S9; station tips reach fwd 20.5), backward ~-21 mm (lowest
-//! inset mane sphere), top z ~53 (cone ear tips). Black is the
-//! exact
-//! y-mirror of White (positions negated per-index, triangle
-//! winding swapped, normals recomputed).
+//! LOT 32 — embedded reference-STL knight (owner request 2026-12-31,
+//! superseding the LOT 27 procedural loft): `knight_mesh` reads the
+//! binary `assets/knight3d.stl` with `include_bytes!`, using a std-only
+//! parser. The owner-provided reference STL was quadric-decimated to
+//! 1200 triangles, uniformly scaled to 53.0 mm total height, rotated
+//! so the muzzle faces +Y for White, centred on the base axis in XY,
+//! and placed with zmin = 0. The measured footprint is within 36 mm
+//! per axis and |x| <= 18 mm. STL normals are ignored; normals are
+//! recomputed from the triangle winding. STL vertices are duplicated
+//! per triangle, so the result is flat faceted shading, consistent with
+//! the carved style. The complete piece is this mesh (no separate
+//! turned base or procedural details), within the 400-1200 triangle
+//! budget. Black is the exact y-mirror of White (positions negated
+//! per-index, triangle winding swapped, normals recomputed).
 //!
 //! LOT 22/27/29 — glossy-glass pieces (owner requests
 //! 2026-12-30): the piece materials are near-dielectric glass
@@ -185,21 +169,34 @@ const TILE_H: f32 = 6.0;
 const TARGET: [f32; 3] = [0.0, 0.0, BOARD_TOP];
 /// Camera orbit distance (mm), constant for all poses.
 const CAM_DIST: f32 = 1400.0;
-/// Worst-case fit half-height (mm at the target plane) behind the
-/// single fixed focal length at zoom 1.0 in [`viewport`].
+/// Legacy worst-case fit half-height (mm at the target plane) of
+/// the LOT 18 single fixed focal length.
 ///
-/// Derived once from the former per-pose fit (fraction 0.98 of the
-/// half-canvas, fit set = base corners, field corners and king tops
-/// on the corner squares) evaluated at the worst case — diagonal
-/// azimuth 45°, elevation 80° — which requires a half-height of
-/// 355.6 mm; rounded up to 360 mm (a dense azimuth/elevation grid
-/// worst case measures ~358 mm). Because this one constant is used
-/// for every pose, orbiting cannot "breathe": at zoom 1.0 the whole
-/// board fits the canvas at every allowed pose (azimuth 0..360,
-/// elevation 10..80), at the cost of the board occupying roughly
-/// three quarters of the canvas at square-on poses. Zoom > 1.0 is
-/// expected to crop at the edges.
+/// LOT 18 derived this once from the per-pose fit (fraction 0.98 of
+/// the half-canvas, fit set = base corners, field corners and king
+/// tops on the corner squares) at the worst case — diagonal azimuth
+/// 45°, elevation 80° — which requires a half-height of 355.6 mm;
+/// rounded up to 360 mm (a dense azimuth/elevation grid worst case
+/// measures ~358 mm). Because that one constant was used for every
+/// pose on a square canvas, orbiting could not "breathe": at zoom
+/// 1.0 the whole board fit every allowed pose, at the cost of the
+/// board occupying roughly three quarters of the canvas at
+/// square-on poses.
+///
+/// Superseded (owner request 2026-12-31): with a rectangular 3D
+/// viewport filling a wide window, the fit is now per pose on the
+/// real aspect (see [`fit_focal`] / [`FIT_FRACTION`]), so the board
+/// is visibly larger in wide windows and orbiting may breathe
+/// slightly; the board is still never cut at zoom 1.0. This constant
+/// survives only as the degenerate fallback in [`fit_focal`] (no
+/// usable fit constraint) and as the historical reference the
+/// updated fit tests compare against.
 const FIT_HALF_WORST: f32 = 360.0;
+/// Safety margin of the per-pose aspect fit: the fit set is kept
+/// inside 98% of each half-canvas dimension (the LOT 18 per-pose
+/// fraction), so at zoom 1.0 no fit point touches the canvas edge
+/// at any pose or aspect.
+const FIT_FRACTION: f32 = 0.98;
 /// Mouse-wheel zoom clamp: 1.0 is the fitted view above, 0.55 zooms
 /// out, 3.0 zooms in (LOT 18).
 const ZOOM_MIN: f32 = 0.55;
@@ -390,7 +387,8 @@ impl ShadowMap {
 #[derive(Clone, Copy)]
 struct ReflectionTex<'a> {
     img: &'a [u8],
-    size: usize,
+    width: usize,
+    height: usize,
 }
 
 impl ReflectionTex<'_> {
@@ -400,16 +398,15 @@ impl ReflectionTex<'_> {
     /// (0..1), or `None` where coverage is negligible. Coordinates
     /// clamp to the border texels.
     fn sample(&self, px: f32, py: f32) -> Option<([f32; 3], f32)> {
-        if self.size == 0 || self.img.is_empty() {
+        if self.width == 0 || self.height == 0 || self.img.is_empty() {
             return None;
         }
-        let max_c = self.size as f32 - 1.0;
-        let tx = (px - 0.5).clamp(0.0, max_c);
-        let ty = (py - 0.5).clamp(0.0, max_c);
+        let tx = (px - 0.5).clamp(0.0, self.width as f32 - 1.0);
+        let ty = (py - 0.5).clamp(0.0, self.height as f32 - 1.0);
         let x0 = tx.floor() as usize;
         let y0 = ty.floor() as usize;
-        let x1 = (x0 + 1).min(self.size - 1);
-        let y1 = (y0 + 1).min(self.size - 1);
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
         let fx = tx - x0 as f32;
         let fy = ty - y0 as f32;
         let mut rgb = [0.0f32; 3];
@@ -420,7 +417,7 @@ impl ReflectionTex<'_> {
             (x0, y1, (1.0 - fx) * fy),
             (x1, y1, fx * fy),
         ] {
-            let o = (y * self.size + x) * 4;
+            let o = (y * self.width + x) * 4;
             let a = self.img[o + 3] as f32 / 255.0;
             let w = wgt * a;
             cov += w;
@@ -714,18 +711,13 @@ fn square_center_mm(sq: Square) -> (f32, f32) {
 /// testable; mesh-finite checks only cover positions/normals.)
 pub const NO_VERT_COLOR: [f32; 3] = [f32::NAN, f32::NAN, f32::NAN];
 
-/// LOT 26 dark-detail albedo for knight eyes and nostrils
-/// (#0d0d10, SolidCraft-aligned), a glossy near-black readable on
-/// the white glass piece.
-const DARK_DETAIL_COLOR: [f32; 3] = rgb(13, 13, 16);
-
 /// Triangle mesh: positions, per-vertex normals, triangle indices.
 ///
 /// LOT 26: `vert_colors` is either empty (no overrides anywhere —
 /// the draw-call material color applies to every vertex) or parallel
 /// to `verts`, each entry being an albedo override or the
-/// [`NO_VERT_COLOR`] sentinel. Only the knight's dark details
-/// (eyes, nostrils) use overrides today.
+/// [`NO_VERT_COLOR`] sentinel. The embedded LOT 32 knight has no
+/// overrides and keeps this vector empty.
 #[derive(Clone, Default, Debug)]
 pub struct Mesh {
     pub verts: Vec<[f32; 3]>,
@@ -970,398 +962,65 @@ pub fn prism_mesh(poly: &[(f32, f32)], half_z: f32) -> Mesh {
     mesh
 }
 
-/// Append one flat-shaded triangle: three duplicated vertices with
-/// the geometric face normal (LOT 27 faceted look — the classic
-/// knight must read carved/square, never smooth-shaded organic).
-/// Zero-area facets (coincident vertices, e.g. the duplicate ring
-/// points where a loft station's semi-axis is smaller than the
-/// chamfer) are skipped instead of emitting a degenerate triangle.
-fn push_flat_tri(mesh: &mut Mesh, a: [f32; 3], b: [f32; 3], c: [f32; 3]) {
-    let cr = cross(sub(b, a), sub(c, a));
-    if cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2] < 1e-12 {
-        return;
-    }
-    let n = normalize(cr);
-    let base = mesh.verts.len() as u32;
-    mesh.verts.extend([a, b, c]);
-    mesh.normals.extend([n, n, n]);
-    mesh.tris.push([base, base + 1, base + 2]);
-}
+/// LOT 32 embedded knight asset. The binary STL is stored as triangle
+/// soup: each triangle owns three vertices, so recomputing normals from
+/// the winding gives one flat normal per facet rather than smoothing
+/// across shared positions.
+const KNIGHT_STL: &[u8] = include_bytes!("../assets/knight3d.stl");
 
-/// LOT 27 knight spine stations (follow-up 2026-12-30): centreline
-/// (forward, z) with semi-axes (a lateral, b along the in-plane
-/// perpendicular B = (-tz, tf) of the neighbouring-station
-/// tangent), in mm, White facing +Y. Redrawn and verified in
-/// SolidCraft from the owner's black Staunton reference (zero real
-/// interferences; head forward advance +21 at the station tips,
-/// top at the cone ear tips). The muzzle thins steadily from S5
-/// (a=8) to S10 (a=1.5).
-const KNIGHT_SPINE: &[(f32, f32, f32, f32)] = &[
-    // (forward, z, a lateral, b longitudinal)
-    (-9.0, 4.0, 9.5, 10.0),  // S0 neck base (inside the turned base)
-    (-8.0, 14.0, 9.0, 9.5),  // S1
-    (-5.0, 24.0, 8.0, 9.0),  // S2
-    (-1.0, 32.0, 9.5, 9.5),  // S3 jaw/cheek widest
-    (2.0, 39.0, 8.5, 9.0),   // S4 poll rising
-    (6.0, 43.0, 8.0, 8.5),   // S5 poll/forehead top
-    (11.0, 41.0, 7.0, 8.0),  // S6 forehead
-    (15.0, 37.0, 6.0, 7.0),  // S7 nasal bone
-    (18.0, 33.0, 5.2, 6.0),  // S8 thin muzzle (lateral width 10.4)
-    (19.5, 31.0, 3.5, 4.5),  // S9 muzzle front
-    (20.5, 30.0, 1.5, 2.0),  // S10 muzzle tip cap ring
-];
+/// Complete White knight in local game coordinates (muzzle +Y, bottom
+/// z = 0). Black is the exact Y mirror with reversed winding.
+fn knight_mesh(white: bool) -> Mesh {
+    let data = KNIGHT_STL;
+    assert!(data.len() >= 84, "embedded knight STL header is truncated");
+    let count = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
+    let vertex_count = count.checked_mul(3).expect("embedded knight STL vertex count overflow");
+    let records_len = count.checked_mul(50).expect("embedded knight STL records length overflow");
+    let expected_len = 84usize.checked_add(records_len).expect("embedded knight STL length overflow");
+    assert_eq!(data.len(), expected_len, "embedded knight STL length mismatch");
 
-/// Spine tangent (unit, in the (fwd, z) plane) at station `i`:
-/// central difference of the neighbouring stations, one-sided at
-/// the ends (SolidCraft frame definition).
-fn knight_spine_tangent(stations: &[(f32, f32, f32, f32)], i: usize) -> [f32; 2] {
-    let n = stations.len();
-    let (a, b) = if i == 0 {
-        (0, 1)
-    } else if i + 1 >= n {
-        (n - 2, n - 1)
-    } else {
-        (i - 1, i + 1)
-    };
-    let d = [
-        stations[b].0 - stations[a].0,
-        stations[b].1 - stations[a].1,
-    ];
-    let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-6);
-    [d[0] / l, d[1] / l]
-}
-
-/// LOT 27 chamfered-rectangle loft along a spine: each station
-/// (fwd, z, a, b) becomes an 8-point chamfered rectangle in the
-/// frame (world X lateral, B = (-tz, tf) in the (fwd, z) plane),
-/// corner cut `chamfer` mm: points (+-a, +-(b-c)) and
-/// (+-(a-c), +-b) in (lateral, along-B) order around the ring.
-/// Consecutive rings are stitched with faceted quad strips
-/// ([`push_flat_tri`], so the head reads carved/square, never
-/// organic); both ends are closed with centroid-fan caps (the
-/// last station is tiny, so its fan reads as the muzzle tip).
-/// Counts for R stations: strip tris 16*(R-1), cap tris 16,
-/// total 16R tris (176 for the 11 knight stations, minus the
-/// 4 zero-area facets skipped by [`push_flat_tri`] at S10,
-/// where a=1.5 < c makes the (+-(a-c), +-b) ring points
-/// coincide at lat 0 — 172 for the knight), verts 3*tris.
-/// Fewer than 2 stations
-/// yields an empty mesh.
-pub fn rect_loft(stations: &[(f32, f32, f32, f32)], chamfer: f32) -> Mesh {
     let mut mesh = Mesh::default();
-    let r_count = stations.len();
-    if r_count < 2 {
-        return mesh;
-    }
-    let mut rings: Vec<Vec<[f32; 3]>> = Vec::with_capacity(r_count);
-    for i in 0..r_count {
-        let (f, z, a, b) = (
-            stations[i].0,
-            stations[i].1,
-            stations[i].2,
-            stations[i].3,
-        );
-        let t = knight_spine_tangent(stations, i);
-        // B in 3D: (0, -tz, tf) — in the (fwd, z) plane.
-        let b_axis = [0.0, -t[1], t[0]];
-        let c = chamfer.min(a).min(b);
-        let ring2d: [(f32, f32); 8] = [
-            (a, b - c),
-            (a - c, b),
-            (-(a - c), b),
-            (-a, b - c),
-            (-a, -(b - c)),
-            (-(a - c), -b),
-            (a - c, -b),
-            (a, -(b - c)),
-        ];
-        let mut ring = Vec::with_capacity(8);
-        for (lat, along) in ring2d {
-            ring.push([
-                lat,
-                f + b_axis[1] * along,
-                z + b_axis[2] * along,
-            ]);
-        }
-        rings.push(ring);
-    }
-    // Faceted strips between consecutive rings.
-    for w in 0..r_count - 1 {
-        let (ra, rb) = (&rings[w], &rings[w + 1]);
-        for j in 0..8 {
-            let jn = (j + 1) % 8;
-            push_flat_tri(&mut mesh, ra[j], rb[j], rb[jn]);
-            push_flat_tri(&mut mesh, ra[j], rb[jn], ra[jn]);
-        }
-    }
-    // End caps: fan from the station centre (convex rings).
-    for (w, flip) in [(0usize, false), (r_count - 1, true)] {
-        let s = stations[w];
-        let center = [0.0, s.0, s.1];
-        let ring = &rings[w];
-        for j in 0..8 {
-            let jn = (j + 1) % 8;
-            if flip {
-                push_flat_tri(&mut mesh, center, ring[jn], ring[j]);
-            } else {
-                push_flat_tri(&mut mesh, center, ring[j], ring[jn]);
+    mesh.verts.reserve(vertex_count);
+    mesh.normals.reserve(vertex_count);
+    mesh.tris.reserve(count);
+    for triangle in 0..count {
+        let record = 84 + triangle * 50;
+        let base = mesh.verts.len() as u32;
+        // Skip the STL's 12-byte normal and the 2-byte attribute; only
+        // the three 12-byte vertex records are needed.
+        for corner in 0..3 {
+            let vertex = record + 12 + corner * 12;
+            let mut position = [0.0; 3];
+            for axis in 0..3 {
+                let at = vertex + axis * 4;
+                position[axis] = f32::from_le_bytes([
+                    data[at],
+                    data[at + 1],
+                    data[at + 2],
+                    data[at + 3],
+                ]);
             }
+            debug_assert!(position.iter().all(|x| x.is_finite()), "non-finite embedded STL vertex");
+            mesh.verts.push(position);
+            mesh.normals.push([0.0; 3]);
         }
+        mesh.tris.push([base, base + 1, base + 2]);
     }
-    mesh
-}
-
-/// LOT 26 cone, reintroduced faceted for the LOT 27 loft ears:
-/// pointed spike from a base disc at `base_center` (radius
-/// `radius`, in the plane perpendicular to the unit `dir`) to the
-/// apex `base_center + dir * height`. Flat-shaded via
-/// [`push_flat_tri`]; counts per cone: `2 * segments` triangles
-/// (side fan + base fan).
-pub fn cone_mesh(
-    base_center: [f32; 3],
-    dir: [f32; 3],
-    radius: f32,
-    height: f32,
-    segments: u32,
-) -> Mesh {
-    let segments = (segments as usize).max(3);
-    let dir = normalize(dir);
-    let helper = if dir[0].abs() < 0.9 {
-        [1.0, 0.0, 0.0]
-    } else {
-        [0.0, 1.0, 0.0]
-    };
-    let u = normalize(cross(dir, helper));
-    let w = cross(u, dir);
-    let apex = add(base_center, scale(dir, height));
-    let mut ring: Vec<[f32; 3]> = Vec::with_capacity(segments);
-    for j in 0..segments {
-        let a = std::f32::consts::TAU * j as f32 / segments as f32;
-        ring.push(add(
-            base_center,
-            add(scale(u, radius * a.cos()), scale(w, radius * a.sin())),
-        ));
-    }
-    let mut mesh = Mesh::default();
-    for j in 0..segments {
-        let jn = (j + 1) % segments;
-        push_flat_tri(&mut mesh, ring[j], ring[jn], apex);
-        push_flat_tri(&mut mesh, base_center, ring[jn], ring[j]);
-    }
-    mesh
-}
-
-
-/// Small low-poly sphere for the knight's dark details (eyes,
-/// nostrils): 10 segments x 4 rings = 60 triangles, radial normals.
-/// `sphere_mesh` (288 triangles) would inflate the knight budget
-/// for details that are only a few millimetres across.
-fn detail_sphere_mesh(center: [f32; 3], radius: f32) -> Mesh {
-    const RINGS: usize = 4;
-    const SEGMENTS: u32 = 10;
-    let mut profile: Vec<(f32, f32)> = Vec::with_capacity(RINGS + 1);
-    for i in 0..=RINGS {
-        let phi = std::f32::consts::PI * i as f32 / RINGS as f32;
-        profile.push((radius * phi.sin(), -radius * phi.cos()));
-    }
-    let mut mesh = turned(&profile, SEGMENTS);
-    for v in mesh.verts.iter_mut() {
-        v[0] += center[0];
-        v[1] += center[1];
-        v[2] += center[2];
-    }
-    for (v, norm) in mesh.verts.iter().zip(mesh.normals.iter_mut()) {
-        *norm = normalize(sub(*v, center));
-    }
-    mesh
-}
-
-/// LOT 29: one point of loft station `i`'s chamfered ring at
-/// (lateral, along-B) coordinates, using the same frame as
-/// [`rect_loft`] (tangent from neighbouring stations, B =
-/// (-tz, tf) in the (fwd, z) plane). Shared by the nostril
-/// placement below and its test so both read the shipped loft
-/// geometry, never hand-copied numbers.
-fn knight_ring_point(station: usize, lat: f32, along: f32) -> [f32; 3] {
-    let (f, z, _a, _b) = KNIGHT_SPINE[station];
-    let t = knight_spine_tangent(KNIGHT_SPINE, station);
-    let b_axis = [0.0, -t[1], t[0]];
-    [
-        lat,
-        f + b_axis[1] * along,
-        z + b_axis[2] * along,
-    ]
-}
-
-/// LOT 29 flush nostril placement (owner report 2026-12-30: two
-/// black balls detached from the knight's body): the old r1.4
-/// spheres at (±5, fwd 18.3, z 28) floated in air — their centres
-/// sit 2.17 mm from the nearest loft surface (S9 ring corner
-/// (±3.5, 17.58, 29.4)), a 0.77 mm gap past the sphere surface,
-/// because the loft has no surface at (±5, z 28) (S8 at x=±5.2
-/// spans z 30.6..35.4; S9 narrows to a=3.5). The discs instead
-/// lie on the real muzzle surface: the S9->S10 lateral quad
-/// (ring points 7/0 of both stations, chamfer 2.0 as built),
-/// centred at its bilinear centre — exactly (±2.5, 20.0, 30.5)
-/// for the shipped spine — with the axis along the quad's
-/// outward normal (±0.576, 0.533, -0.620). Returns
-/// (centre, outward normal) for the given side sign.
-fn knight_nostril_placement(side: f32) -> ([f32; 3], [f32; 3]) {
-    let s = if side < 0.0 { -1.0 } else { 1.0 };
-    // Ring points 7 = (a, -(b-c)) and 0 = (a, b-c) of S9/S10, with
-    // the builder's chamfer rule c = min(2.0, a, b).
-    let pt = |station: usize, plus: bool| {
-        let (_f, _z, a, b) = KNIGHT_SPINE[station];
-        let c = 2.0f32.min(a).min(b);
-        knight_ring_point(station, s * a, if plus { b - c } else { -(b - c) })
-    };
-    let a9 = pt(9, false);
-    let b9 = pt(9, true);
-    let b10 = pt(10, true);
-    let a10 = pt(10, false);
-    let centre = [
-        (a9[0] + b9[0] + b10[0] + a10[0]) / 4.0,
-        (a9[1] + b9[1] + b10[1] + a10[1]) / 4.0,
-        (a9[2] + b9[2] + b10[2] + a10[2]) / 4.0,
-    ];
-    // Quad diagonals crossed give the face normal; orient it to
-    // the placement side (+x for the right disc).
-    let d1 = sub(b10, a9);
-    let d2 = sub(a10, b9);
-    let mut n = cross(d1, d2);
-    if n[0] * s < 0.0 {
-        n = scale(n, -1.0);
-    }
-    (centre, normalize(n))
-}
-
-/// LOT 29 minimal orientable cylinder/disc for the flush
-/// nostrils: a flat disc of `radius` centred on `centre` (a point
-/// on the host surface), axis along `normal`, front face
-/// `front` mm proud of the surface along the normal, back face
-/// `back` mm embedded behind it. Faceted via [`push_flat_tri`]
-/// with outward windings (front fan normal = `normal`); counts
-/// per disc: `segments` front + `segments` back + `2*segments`
-/// side triangles (40 at 10 segments).
-fn disc_mesh(
-    centre: [f32; 3],
-    normal: [f32; 3],
-    radius: f32,
-    front: f32,
-    back: f32,
-    segments: u32,
-) -> Mesh {
-    let segments = (segments as usize).max(3);
-    let dir = normalize(normal);
-    let helper = if dir[2].abs() < 0.9 {
-        [0.0, 0.0, 1.0]
-    } else {
-        [1.0, 0.0, 0.0]
-    };
-    let u = normalize(cross(dir, helper));
-    let w = cross(u, dir);
-    let cf = add(centre, scale(dir, front));
-    let cb = add(centre, scale(dir, -back));
-    let rim = |depth: f32, j: usize| {
-        let a = std::f32::consts::TAU * j as f32 / segments as f32;
-        add(
-            centre,
-            add(
-                scale(dir, depth),
-                add(scale(u, radius * a.cos()), scale(w, radius * a.sin())),
-            ),
-        )
-    };
-    let mut mesh = Mesh::default();
-    for j in 0..segments {
-        let jn = (j + 1) % segments;
-        // Front fan (outward +dir), back fan (outward -dir) and
-        // the side strip (outward radial) — windings checked
-        // against (u, w, dir) with u x w = -dir.
-        push_flat_tri(&mut mesh, cf, rim(front, jn), rim(front, j));
-        push_flat_tri(&mut mesh, cb, rim(-back, j), rim(-back, jn));
-        push_flat_tri(&mut mesh, rim(front, j), rim(-back, jn), rim(-back, j));
-        push_flat_tri(&mut mesh, rim(front, j), rim(front, jn), rim(-back, jn));
-    }
-    mesh
-}
-
-/// Classic Staunton knight head (LOT 27 follow-up, loft design):
-/// [`KNIGHT_SPINE`] swept as chamfered-rectangle rings
-/// ([`rect_loft`], chamfer 2.0) plus two cone ears, four inset
-/// mane spheres and the dark eye/nostril details, in White
-/// orientation (muzzle toward +Y). Counts: loft 172 triangles
-/// (176 minus 4 zero-area facets at S10), ears 2 cones x 20
-/// (10 segments), mane 4 spheres (r3.6) x 60, eyes 2 spheres
-/// (r1.9) x 60, nostrils 2 flush discs (r1.3) x 40 (LOT 29) —
-/// 652 triangles for the head mesh (844 with the dia.-32 turned
-/// base). Black
-/// is the exact per-index y-mirror of White:
-/// positions negated, triangle winding swapped, normals
-/// recomputed (faceted body vertices belong to a single triangle
-/// each, so recompute preserves the per-face look).
-pub fn knight_head_mesh(white: bool) -> Mesh {
-    let mut mesh = rect_loft(KNIGHT_SPINE, 2.0);
-
-    // Ears: two distinct cones r3.6 x h9.5 on the poll, bases at
-    // (+-5.5, fwd -1, z 44), axis tilted back and outward
-    // (dir (+-0.18, -0.30, +1) normalized by cone_mesh); tips at
-    // z ~= 53.0 — the topmost points of the piece.
-    for sx in [-5.5f32, 5.5] {
-        let dir = normalize([if sx < 0.0 { -0.18 } else { 0.18 }, -0.30, 1.0]);
-        mesh.append(&cone_mesh([sx, -1.0, 44.0], dir, 3.6, 9.5, 10));
-    }
-
-    // Mane: r3.6 (non-dark detail) spheres centred on x = 0 along
-    // the crest at S0..S3, offset back by (b - 1.5) from each
-    // station centre so they sit inset in the dorsal surface —
-    // bumps in the crest line, not protruding beads. The lowest
-    // sphere reaches fwd -21.1, the backward extreme of the head.
-    for &(f, z, _a, b) in &KNIGHT_SPINE[..4] {
-        mesh.append(&detail_sphere_mesh([0.0, f - b + 1.5, z + 1.0], 3.6));
-    }
-
-    // Eyes: dark spheres r1.9 at x = +/-7.9 (LOT 29: sunk 0.5 mm
-    // from the LOT 27 +/-8.4 — the loft head at S5 has lateral
-    // semi-axis a=8, so the old centres sat 0.4 mm OUTSIDE the
-    // side plane and the spheres domed 2.3 mm proud, more than a
-    // hemisphere, reading as balls stuck on the head; centred
-    // 0.1 mm inside the plane they now protrude 1.8 mm as proper
-    // domes; lateral extent 9.8).
-    for sx in [-7.9f32, 7.9] {
-        let mut eye = detail_sphere_mesh([sx, 8.0, 43.0], 1.9);
-        eye.vert_colors = vec![DARK_DETAIL_COLOR; eye.verts.len()];
-        mesh.append(&eye);
-    }
-
-    // Nostrils (LOT 29): flush dark discs r1.3 on the S9->S10
-    // lateral muzzle quad — front face 0.3 mm proud of the
-    // surface along its normal (0.56 mm in pure forward
-    // components), back embedded 0.8 mm — replacing the r1.4
-    // spheres that floated 0.77 mm clear of the muzzle (see
-    // `knight_nostril_placement`). They read as dark spots on
-    // the muzzle's front-side corners, never as detached balls.
-    for sx in [-1.0f32, 1.0] {
-        let (centre, normal) = knight_nostril_placement(sx);
-        let mut nose = disc_mesh(centre, normal, 1.3, 0.3, 0.8, 10);
-        nose.vert_colors = vec![DARK_DETAIL_COLOR; nose.verts.len()];
-        mesh.append(&nose);
-    }
+    mesh.recompute_normals();
 
     if !white {
         // Exact mirror: negate y per index and swap winding so the
         // recomputed normals stay outward.
-        for v in mesh.verts.iter_mut() {
-            v[1] = -v[1];
+        for vertex in mesh.verts.iter_mut() {
+            vertex[1] = -vertex[1];
         }
-        for t in mesh.tris.iter_mut() {
-            t.swap(1, 2);
+        for triangle in mesh.tris.iter_mut() {
+            triangle.swap(1, 2);
         }
         mesh.recompute_normals();
     }
     mesh
 }
-
 
 // ---------------------------------------------------------------------------
 // Piece profiles and assembly (local space: origin at square center,
@@ -1445,17 +1104,6 @@ const KING_PROFILE: &[(f32, f32)] = &[
     (0.0, 80.0),
 ];
 
-/// Slimmer dia.-32 turned knight base (SolidCraft v3, LOT 27
-/// follow-up): radius 16, same 192 triangles at 24 segments.
-const KNIGHT_BASE_PROFILE: &[(f32, f32)] = &[
-    (0.0, 0.0),
-    (16.0, 0.0),
-    (16.0, 3.5),
-    (12.5, 6.5),
-    (11.0, 9.0),
-    (0.0, 10.0),
-];
-
 /// Radial segments for turned piece bodies (spec: 20..28).
 const PIECE_SEGMENTS: u32 = 24;
 
@@ -1506,11 +1154,7 @@ fn piece_mesh(kind: PieceKind, white: bool) -> Mesh {
             m.append(&box_mesh([0.0, 0.0, 89.0], [10.0, 3.5, 3.5]));
             m
         }
-        PieceKind::Knight => {
-            let mut m = turned(KNIGHT_BASE_PROFILE, PIECE_SEGMENTS);
-            m.append(&knight_head_mesh(white));
-            m
-        }
+        PieceKind::Knight => knight_mesh(white),
     };
     mesh
 }
@@ -1531,7 +1175,74 @@ struct Viewport {
     h: f32,
 }
 
-fn viewport(camera: Camera, size_px: u32) -> Viewport {
+/// The LOT 18 fit set: base corners (z 0 and base top), field
+/// corners on the square-top plane, and king tops (94 mm above the
+/// square top) on the four corner squares. At the fitted focal
+/// length every point of this set projects inside the canvas.
+fn fit_points() -> [[f32; 3]; 16] {
+    let mut pts = [[0.0f32; 3]; 16];
+    let mut i = 0;
+    for sx in [-1.0f32, 1.0] {
+        for sy in [-1.0f32, 1.0] {
+            for z in [0.0, BASE_H] {
+                pts[i] = [sx * BASE_HALF, sy * BASE_HALF, z];
+                i += 1;
+            }
+            pts[i] = [sx * HALF_FIELD, sy * HALF_FIELD, BOARD_TOP];
+            i += 1;
+            pts[i] = [
+                sx * (HALF_FIELD - SQ / 2.0),
+                sy * (HALF_FIELD - SQ / 2.0),
+                BOARD_TOP + 94.0,
+            ];
+            i += 1;
+        }
+    }
+    pts
+}
+
+/// Per-pose focal fit for a rectangular `w` x `h` canvas (owner
+/// request 2026-12-31, replacing the LOT 18 single worst-case focal
+/// [`FIT_HALF_WORST`] on a square canvas): the largest focal length
+/// keeping every fit-set point inside [`FIT_FRACTION`] of the
+/// half-canvas on both axes. A point at camera coordinates
+/// (xc, yc, zc) projects to `f * xc / zc` (resp. `f * yc / zc`) px
+/// from the center, so each point bounds `f` by
+/// `(w/2) * zc / |xc|` and `(h/2) * zc / |yc|`; the minimum bound
+/// wins. Points behind the near plane or with a vanishing component
+/// impose no bound on that axis. With no usable bound at all (never
+/// for a real pose) the legacy worst-case formula is the fallback.
+///
+/// Trade-off vs LOT 18: the focal length now follows the pose (and
+/// the aspect), so orbiting can breathe slightly and a wide canvas
+/// fills with a visibly larger board; the guarantee kept — and
+/// pinned by the fit tests — is that the whole board fits at zoom
+/// 1.0 at every allowed pose and aspect, never cut.
+fn fit_focal(pos: [f32; 3], right: [f32; 3], up: [f32; 3], fwd: [f32; 3], w: f32, h: f32) -> f32 {
+    let mut f = f32::MAX;
+    for &p in &fit_points() {
+        let v = sub(p, pos);
+        let zc = dot(v, fwd);
+        if zc < NEAR {
+            continue;
+        }
+        let xc = dot(v, right).abs();
+        let yc = dot(v, up).abs();
+        if xc > 1e-6 {
+            f = f.min((w / 2.0) * zc / xc);
+        }
+        if yc > 1e-6 {
+            f = f.min((h / 2.0) * zc / yc);
+        }
+    }
+    if f.is_finite() && f > 0.0 {
+        FIT_FRACTION * f
+    } else {
+        (h / 2.0) * CAM_DIST / FIT_HALF_WORST
+    }
+}
+
+fn viewport(camera: Camera, width_px: u32, height_px: u32) -> Viewport {
     let cam = camera.normalized();
     let az = cam.azimuth_deg.to_radians();
     let el = cam.elevation_deg.to_radians();
@@ -1543,28 +1254,25 @@ fn viewport(camera: Camera, size_px: u32) -> Viewport {
     let fwd = normalize(sub(TARGET, pos));
     let right = normalize(cross(fwd, [0.0, 0.0, 1.0]));
     let up = cross(right, fwd);
-    let size = size_px as f32;
-    // LOT 18 — one fixed focal length for every pose, times the wheel
-    // zoom. The base term is calibrated on the worst case (see
-    // [`FIT_HALF_WORST`]) and deliberately does NOT depend on azimuth
-    // or elevation: the previous per-pose fit zoomed out at diagonal
-    // azimuths, which read as the observer distance changing while
-    // orbiting. Together with the fixed orbit radius around
-    // [`TARGET`], the apparent distance now stays constant while
-    // rotating; only the wheel `zoom` changes the focal length. At
-    // zoom 1.0 the whole board fits every allowed pose; above 1.0
-    // edge cropping is the intended zoom behavior. Rendering,
-    // `project_square_center` and `pick_square` all share this
-    // viewport, so picking stays coherent at any zoom.
-    let f = (size / 2.0) * CAM_DIST / FIT_HALF_WORST * cam.zoom;
+    let w = width_px as f32;
+    let h = height_px as f32;
+    // Per-pose aspect fit (see `fit_focal`), times the wheel zoom.
+    // The orbit radius around [`TARGET`] stays constant; at zoom
+    // 1.0 the whole board fits every allowed pose at any aspect;
+    // above 1.0 edge cropping is the intended zoom behavior.
+    // Rendering, `project_square_center` and `pick_square` all share
+    // this viewport, so picking stays coherent at any zoom/aspect.
+    // Square call sites (width = height) get the same fit on both
+    // axes, exactly as the former square canvas.
+    let f = fit_focal(pos, right, up, fwd, w, h) * cam.zoom;
     Viewport {
         pos,
         right,
         up,
         fwd,
         f,
-        w: size,
-        h: size,
+        w,
+        h,
     }
 }
 
@@ -1577,21 +1285,26 @@ fn viewport(camera: Camera, size_px: u32) -> Viewport {
 /// straight line from fragment to piece as seen by the mirrored
 /// eye, so both project to the same texel of the reflection buffer.
 /// The focal length follows the reflection buffer size with the
-/// same worst-case fit constant as the main viewport.
-fn mirrored_viewport(real: &Viewport, refl_size_px: u32, zoom: f32) -> Viewport {
+/// same per-pose aspect fit as the main viewport, evaluated on the
+/// mirrored basis: pieces are rendered into the reflection buffer
+/// with this viewport and board fragments project into it with the
+/// same one, so the sampling coordinates match texel for texel at
+/// any main aspect (reflection buffer ~w/2 x h/2).
+fn mirrored_viewport(real: &Viewport, refl_width_px: u32, refl_height_px: u32, zoom: f32) -> Viewport {
     let pos = [real.pos[0], real.pos[1], 2.0 * BOARD_TOP - real.pos[2]];
     let fwd = normalize(sub(TARGET, pos));
     let right = normalize(cross(fwd, [0.0, 0.0, 1.0]));
     let up = cross(right, fwd);
-    let size = refl_size_px as f32;
+    let w = refl_width_px as f32;
+    let h = refl_height_px as f32;
     Viewport {
         pos,
         right,
         up,
         fwd,
-        f: (size / 2.0) * CAM_DIST / FIT_HALF_WORST * zoom,
-        w: size,
-        h: size,
+        f: fit_focal(pos, right, up, fwd, w, h) * zoom,
+        w,
+        h,
     }
 }
 
@@ -1617,8 +1330,13 @@ fn project(vp: &Viewport, p: [f32; 3]) -> Option<(f32, f32)> {
 // LOT 17B: used by tests and external GUI verification (projecting square
 // centers for synthetic clicks), not by the wired UI path yet.
 #[allow(dead_code)]
-pub fn project_square_center(camera: Camera, size_px: u32, sq: Square) -> Option<(f32, f32)> {
-    let vp = viewport(camera, size_px);
+pub fn project_square_center(
+    camera: Camera,
+    width_px: u32,
+    height_px: u32,
+    sq: Square,
+) -> Option<(f32, f32)> {
+    let vp = viewport(camera, width_px, height_px);
     let (cx, cy) = square_center_mm(sq);
     project(&vp, [cx, cy, BOARD_TOP])
 }
@@ -1628,8 +1346,14 @@ pub fn project_square_center(camera: Camera, size_px: u32, sq: Square) -> Option
 /// `None` outside the [-200, 200]^2 field or when the ray misses the
 /// plane. Pure math: pieces do not occlude the pick (documented choice —
 /// picking a square behind a tall piece still selects that square).
-pub fn pick_square(camera: Camera, size_px: u32, px: f32, py: f32) -> Option<Square> {
-    let vp = viewport(camera, size_px);
+pub fn pick_square(
+    camera: Camera,
+    width_px: u32,
+    height_px: u32,
+    px: f32,
+    py: f32,
+) -> Option<Square> {
+    let vp = viewport(camera, width_px, height_px);
     let a = (px - vp.w / 2.0) / vp.f;
     let b = -(py - vp.h / 2.0) / vp.f;
     let dir = normalize(add(vp.fwd, add(scale(vp.right, a), scale(vp.up, b))));
@@ -1811,8 +1535,11 @@ fn arrow_geometry(from: Square, to: Square, kind: ArrowKind) -> Option<ArrowGeom
 pub struct SceneParams<'a> {
     /// Position to draw (typically the UI display board).
     pub board: &'a Board,
-    /// Square image size in pixels (width = height).
-    pub size_px: u32,
+    /// Frame size in pixels: width and height independently
+    /// (square call sites pass width = height; the UI's 3D viewport
+    /// passes the rectangular board-column budget).
+    pub width_px: u32,
+    pub height_px: u32,
     pub camera: Camera,
     /// Currently selected square (highlighted).
     pub selected: Option<Square>,
@@ -1844,15 +1571,17 @@ pub struct SceneParams<'a> {
 }
 
 /// One-shot convenience render: allocates the image and returns RGBA
-/// bytes (size_px * size_px * 4), transparent background. For repeated
+/// bytes (width_px * height_px * 4), transparent background. For repeated
 /// frames use [`Renderer`] to reuse the z-buffer and mesh cache.
 // LOT 17B: the UI uses the reusable `Renderer::render_into` path; the
 // one-shot helper stays for tests and external tooling.
 #[allow(dead_code)]
 pub fn render(params: &SceneParams<'_>) -> Vec<u8> {
-    let n = (params.size_px as usize).saturating_mul(params.size_px as usize) * 4;
+    let n = (params.width_px as usize)
+        .saturating_mul(params.height_px as usize)
+        * 4;
     let mut out = vec![0u8; n];
-    let mut renderer = Renderer::new(params.size_px);
+    let mut renderer = Renderer::new_rect(params.width_px, params.height_px);
     renderer.render_into(params, &mut out);
     out
 }
@@ -1880,6 +1609,7 @@ pub enum BackendPref {
 
 pub struct Renderer {
     width: usize,
+    height: usize,
     zbuf: Vec<f32>,
     /// Board base slab mesh (cached; size-independent).
     board_mesh: Mesh,
@@ -1905,6 +1635,7 @@ pub struct Renderer {
     refl_zbuf: Vec<f32>,
     refl_img: Vec<u8>,
     refl_width: usize,
+    refl_height: usize,
     /// LOT 20B wgpu state: lazily initialized on the first GPU
     /// render; `gpu_failed` latches permanently (per Renderer) after
     /// the first init/readback failure, with `gpu_reason` kept as
@@ -1917,11 +1648,22 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Square convenience constructor (width = height = `size_px`);
+    /// the rectangular viewport uses [`Renderer::new_rect`].
+    // Only the tests use the square form now (the UI and `render`
+    // go through `new_rect`); kept for the square test call sites.
+    #[allow(dead_code)]
     pub fn new(size_px: u32) -> Renderer {
-        let w = size_px as usize;
+        Self::new_rect(size_px, size_px)
+    }
+
+    pub fn new_rect(width_px: u32, height_px: u32) -> Renderer {
+        let w = width_px as usize;
+        let h = height_px as usize;
         Renderer {
             width: w,
-            zbuf: vec![f32::MAX; w * w],
+            height: h,
+            zbuf: vec![f32::MAX; w * h],
             board_mesh: box_mesh([0.0, 0.0, BASE_H / 2.0], [BASE_HALF, BASE_HALF, BASE_H / 2.0]),
             tile_mesh: box_mesh([0.0, 0.0, 0.0], [TILE_HALF, TILE_HALF, TILE_H / 2.0]),
             arrow_shaft: box_mesh([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
@@ -1936,6 +1678,7 @@ impl Renderer {
             refl_zbuf: Vec::new(),
             refl_img: Vec::new(),
             refl_width: 0,
+            refl_height: 0,
             gpu_pref: BackendPref::Auto,
             gpu: None,
             gpu_key: None,
@@ -2098,12 +1841,16 @@ impl Renderer {
     /// Shading is Lambert-only with normals oriented toward the
     /// real eye, so reflected pieces keep their main-pass colors.
     fn generate_reflection(&mut self, board: &Board, real_vp: &Viewport, camera: Camera) {
-        let main_w = real_vp.w as usize;
-        let refl_w = (main_w / 2).max(1);
-        if self.refl_width != refl_w || self.refl_zbuf.len() != refl_w * refl_w {
+        let refl_w = ((real_vp.w as usize) / 2).max(1);
+        let refl_h = ((real_vp.h as usize) / 2).max(1);
+        if self.refl_width != refl_w
+            || self.refl_height != refl_h
+            || self.refl_zbuf.len() != refl_w * refl_h
+        {
             self.refl_width = refl_w;
-            self.refl_zbuf = vec![f32::MAX; refl_w * refl_w];
-            self.refl_img = vec![0u8; refl_w * refl_w * 4];
+            self.refl_height = refl_h;
+            self.refl_zbuf = vec![f32::MAX; refl_w * refl_h];
+            self.refl_img = vec![0u8; refl_w * refl_h * 4];
         } else {
             for z in self.refl_zbuf.iter_mut() {
                 *z = f32::MAX;
@@ -2113,7 +1860,7 @@ impl Renderer {
             }
         }
         let zoom = camera.normalized().zoom;
-        let vp = mirrored_viewport(real_vp, refl_w as u32, zoom);
+        let vp = mirrored_viewport(real_vp, refl_w as u32, refl_h as u32, zoom);
         let fx = RasterFx {
             shading_view_pos: Some(real_vp.pos),
             flat_lambert: true,
@@ -2129,6 +1876,7 @@ impl Renderer {
             Self::rasterize(
                 &mut self.refl_zbuf,
                 refl_w,
+                refl_h,
                 mesh,
                 &mat,
                 [1.0, 1.0, 1.0],
@@ -2142,8 +1890,9 @@ impl Renderer {
         self.reflection_generations += 1;
     }
 
-    /// Render into `out` (must hold `size_px^2 * 4` RGBA bytes). Reuses
-    /// the z-buffer and cached meshes across calls of the same size.
+    /// Render into `out` (must hold `width_px * height_px * 4` RGBA
+    /// bytes). Reuses the z-buffer and cached meshes across calls of
+    /// the same size.
     /// Since LOT 21 the effect switches come from `params` (the
     /// persisted View → Shadows / Reflections toggles): shadows off
     /// skips shadow sampling and shadow-map generation, reflections
@@ -2197,13 +1946,14 @@ impl Renderer {
         out: &mut [u8],
         effects: RenderEffects,
     ) {
-        let w = params.size_px as usize;
-        if w == 0 {
+        let w = params.width_px as usize;
+        let h = params.height_px as usize;
+        if w == 0 || h == 0 {
             return;
         }
-        debug_assert_eq!(out.len(), w * w * 4);
-        if self.zbuf.len() != w * w {
-            self.zbuf = vec![f32::MAX; w * w];
+        debug_assert_eq!(out.len(), w * h * 4);
+        if self.zbuf.len() != w * h {
+            self.zbuf = vec![f32::MAX; w * h];
         } else {
             for z in self.zbuf.iter_mut() {
                 *z = f32::MAX;
@@ -2212,11 +1962,12 @@ impl Renderer {
         for px in out.iter_mut() {
             *px = 0;
         }
-        let vp = viewport(params.camera, params.size_px);
+        let vp = viewport(params.camera, params.width_px, params.height_px);
         // Keep the stride in sync with the requested size (the UI
         // keys Renderers by size, but a plain `render_into` at a new
         // size must not stride by the construction size).
         self.width = w;
+        self.height = h;
 
         // LOT 19 shadow map: regenerate only when the displayed
         // position (FEN) changes; camera moves reuse the cache.
@@ -2232,7 +1983,12 @@ impl Renderer {
         // regenerated every frame (it depends on the camera).
         let refl_vp = if effects.reflections {
             self.generate_reflection(params.board, &vp, params.camera);
-            mirrored_viewport(&vp, (w / 2).max(1) as u32, params.camera.normalized().zoom)
+            mirrored_viewport(
+                &vp,
+                self.refl_width as u32,
+                self.refl_height as u32,
+                params.camera.normalized().zoom,
+            )
         } else {
             vp
         };
@@ -2246,7 +2002,8 @@ impl Renderer {
         };
         let refl_tex = ReflectionTex {
             img: &self.refl_img,
-            size: self.refl_width,
+            width: self.refl_width,
+            height: self.refl_height,
         };
         let board_fx = RasterFx {
             shadow: shadow_owned.as_ref(),
@@ -2268,6 +2025,7 @@ impl Renderer {
         Self::rasterize(
             &mut self.zbuf,
             self.width,
+            self.height,
             &self.board_mesh,
             &Material {
                 color: BASE_WOOD,
@@ -2301,6 +2059,7 @@ impl Renderer {
                 Self::rasterize(
                     &mut self.zbuf,
                     self.width,
+                    self.height,
                     &self.tile_mesh,
                     &Material {
                         color,
@@ -2333,6 +2092,7 @@ impl Renderer {
             Self::rasterize(
                 &mut self.zbuf,
                 self.width,
+                self.height,
                 mesh,
                 &mat,
                 [1.0, 1.0, 1.0],
@@ -2379,6 +2139,7 @@ impl Renderer {
                 Self::rasterize(
                     &mut self.zbuf,
                     self.width,
+                    self.height,
                     &self.arrow_shaft,
                     mat,
                     [half_len, 5.0, 2.0],
@@ -2394,6 +2155,7 @@ impl Renderer {
             Self::rasterize(
                 &mut self.zbuf,
                 self.width,
+                self.height,
                 &self.arrow_head,
                 mat,
                 [16.0, 11.0, 2.0],
@@ -2493,6 +2255,7 @@ impl Renderer {
     fn rasterize(
         zbuf: &mut [f32],
         width: usize,
+        height: usize,
         mesh: &Mesh,
         mat: &Material,
         scale: [f32; 3],
@@ -2527,15 +2290,15 @@ impl Renderer {
             0.04 * (1.0 - mat.metallic) + mat.color[1] * mat.metallic,
             0.04 * (1.0 - mat.metallic) + mat.color[2] * mat.metallic,
         ];
-        // LOT 26: per-vertex albedo overrides (knight dark details).
-        // When absent this is false and every use below collapses to
-        // the constant material color — shading is byte-identical to
-        // the pre-LOT-26 path for all other meshes.
+        // LOT 26: optional per-vertex albedo overrides. When absent
+        // this is false and every use below collapses to the constant
+        // material color — shading is byte-identical to the pre-LOT-26
+        // path for meshes without overrides.
         let has_vc = mesh.has_vert_colors();
         let shininess = (2.0 / (mat.roughness * mat.roughness) - 2.0).clamp(4.0, 128.0);
 
         let w = width;
-        let h = width; // square images
+        let h = height;
         for [i0, i1, i2] in &mesh.tris {
             // World-space vertices/normals and camera-space coordinates.
             let mut wv = [[0.0f32; 3]; 3];
@@ -2655,8 +2418,8 @@ impl Renderer {
                         let sp = mat.spec_scale
                             * dot(n, half_v).max(0.0f32).powf(shininess);
                         // With overrides the F0 tint follows the
-                        // interpolated albedo (dark eyes stay dark in
-                        // specular too); without, it is the constant.
+                        // interpolated albedo; without, it is the
+                        // constant material color.
                         let f0c = if has_vc {
                             [
                                 0.04 * (1.0 - mat.metallic) + alb[0] * mat.metallic,
@@ -2836,7 +2599,7 @@ mod tests {
     fn default_params<'a>(board: &'a Board) -> SceneParams<'a> {
         SceneParams {
             board,
-            size_px: 128,
+            width_px: 128, height_px: 128,
             camera: Camera::default(),
             selected: None,
             last_move: None,
@@ -2894,9 +2657,9 @@ mod tests {
                 zoom: 1.0,
             };
             for &s in &squares {
-                let (px, py) = project_square_center(cam, 512, s).expect("in front of camera");
+                let (px, py) = project_square_center(cam, 512, 512, s).expect("in front of camera");
                 assert_eq!(
-                    pick_square(cam, 512, px, py),
+                    pick_square(cam, 512, 512, px, py),
                     Some(s),
                     "roundtrip failed at az={az} el={el} square={}",
                     s.to_uci()
@@ -2908,12 +2671,12 @@ mod tests {
     #[test]
     fn pick_outside_field_is_none() {
         let cam = Camera::default();
-        assert_eq!(pick_square(cam, 512, 1.0, 1.0), None, "top-left corner");
-        assert_eq!(pick_square(cam, 512, 510.5, 1.0), None, "top-right corner");
-        assert_eq!(pick_square(cam, 512, 1.0, 510.5), None, "bottom-left corner");
-        assert_eq!(pick_square(cam, 512, 510.5, 510.5), None, "bottom-right corner");
+        assert_eq!(pick_square(cam, 512, 512, 1.0, 1.0), None, "top-left corner");
+        assert_eq!(pick_square(cam, 512, 512, 510.5, 1.0), None, "top-right corner");
+        assert_eq!(pick_square(cam, 512, 512, 1.0, 510.5), None, "bottom-left corner");
+        assert_eq!(pick_square(cam, 512, 512, 510.5, 510.5), None, "bottom-right corner");
         // Center of the canvas must hit some square.
-        assert!(pick_square(cam, 512, 256.0, 256.0).is_some());
+        assert!(pick_square(cam, 512, 512, 256.0, 256.0).is_some());
     }
 
     #[test]
@@ -2994,37 +2757,9 @@ mod tests {
         let knight = piece_mesh(PieceKind::Knight, false);
         assert!(!knight.tris.is_empty());
         assert!(finite(&knight));
-        let head_w = knight_head_mesh(true);
-        let head_b = knight_head_mesh(false);
-        assert!(!head_w.tris.is_empty() && finite(&head_w));
-        assert!(!head_b.tris.is_empty() && finite(&head_b));
-        // White knight head faces +Y (toward Black), Black faces -Y.
-        // LOT 27 loft assertion change: the lofted muzzle ring
-        // corners reach forward ~23.0 mm (diagonal b-axis at
-        // S8/S9; station tips reach fwd 20.5; LOT 29 nostril
-        // discs sit on the S9->S10 quad at fwd <= 21.3)
-        // and the two cone ear tips top out at z ~53.0 (the LOT 26
-        // loft had its muzzle in (18, 20.5] and cone ear tips at
-        // z ~= 51.1).
-        let fwd_max = head_w
-            .verts
-            .iter()
-            .map(|v| v[1])
-            .fold(f32::MIN, f32::max);
-        assert!(
-            fwd_max > 22.5 && fwd_max <= 23.2,
-            "loft muzzle ring corners should reach (22.5, 23.2], got {fwd_max}"
-        );
-        assert!(head_b.verts.iter().any(|v| v[1] < -15.0));
-        let z_max = head_w
-            .verts
-            .iter()
-            .map(|v| v[2])
-            .fold(f32::MIN, f32::max);
-        assert!(
-            z_max > 52.8 && z_max <= 53.2,
-            "cone ear tips should top out at z ~53, got {z_max}"
-        );
+        let knight_w = piece_mesh(PieceKind::Knight, true);
+        assert_eq!(knight_w.tris.len(), 1200);
+        assert!(finite(&knight_w));
         let bx = box_mesh([1.0, 2.0, 3.0], [1.0, 1.0, 1.0]);
         assert_eq!(bx.tris.len(), 12);
         assert!(finite(&bx));
@@ -3067,328 +2802,107 @@ mod tests {
     }
 
     #[test]
-    fn rect_loft_builder_counts_caps_and_facets() {
-        // LOT 27 loft follow-up: chamfered-rectangle rings swept
-        // along the spine. Documented counts for R=11 stations:
-        // strip tris 2*8*(R-1) = 160 + cap fans 16 = 176, minus
-        // 4 zero-area facets at S10 (a=1.5 < chamfer 2.0 makes
-        // the (+-(a-c), +-b) points coincide at lat 0; skipped by
-        // push_flat_tri) = 172 tris, faceted verts = 3 * tris.
-        // Both end caps are closed (S10 cap centre present, no
-        // degenerate facets emitted).
-        let m = rect_loft(KNIGHT_SPINE, 2.0);
-        assert_eq!(m.tris.len(), 172);
-        assert_eq!(m.verts.len(), 3 * m.tris.len());
-        assert!(
-            m.verts
-                .iter()
-                .chain(m.normals.iter())
-                .all(|v| v.iter().all(|x| x.is_finite()))
-        );
-        for [a, b, c] in &m.tris {
-            assert!((*a as usize) < m.verts.len());
-            assert!((*b as usize) < m.verts.len());
-            assert!((*c as usize) < m.verts.len());
-            let (p, q, r) = (m.verts[*a as usize], m.verts[*b as usize], m.verts[*c as usize]);
-            let n = cross(sub(q, p), sub(r, p));
-            let area2 = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            assert!(area2 > 1e-4, "degenerate loft facet at {p:?} {q:?} {r:?}");
+    fn embedded_knight_mesh_budget_bounds_volume_and_exact_mirror() {
+        let white = knight_mesh(true);
+        let black = knight_mesh(false);
+        assert_eq!(white.tris.len(), 1200, "embedded STL triangle count");
+        assert_eq!(white.verts.len(), 3600, "STL triangle-soup vertex count");
+        assert_eq!(white.normals.len(), white.verts.len());
+        assert!(white.vert_colors.is_empty(), "reference mesh has no albedo overrides");
+        assert_eq!(black.tris.len(), white.tris.len());
+        assert_eq!(black.verts.len(), white.verts.len());
+
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        let mut signed_volume = 0.0f64;
+        for (v, n) in white.verts.iter().zip(white.normals.iter()) {
+            assert!(v.iter().all(|x| x.is_finite()), "non-finite STL vertex");
+            assert!(n.iter().all(|x| x.is_finite()), "non-finite STL normal");
+            assert!((dot(*n, *n) - 1.0).abs() < 1e-4, "non-unit facet normal");
+            for axis in 0..3 {
+                min[axis] = min[axis].min(v[axis]);
+                max[axis] = max[axis].max(v[axis]);
+            }
         }
-        // S10 cap centre (station centre verbatim) is present.
-        assert!(
-            m.verts
-                .iter()
-                .any(|v| v[0].abs() < 1e-6 && (v[1] - 20.5).abs() < 1e-4 && (v[2] - 30.0).abs() < 1e-4),
-            "S10 cap centre missing"
-        );
-        // Loft-only extremes: top corner at S5 (z ~51.3) and the
-        // diagonal ring corners reaching fwd ~23.0 at S9.
-        let z_max = m.verts.iter().map(|v| v[2]).fold(f32::MIN, f32::max);
-        assert!(z_max > 51.1 && z_max < 51.5, "loft top {z_max} != ~51.3 (S5 corner)");
-        let f_max = m.verts.iter().map(|v| v[1]).fold(f32::MIN, f32::max);
-        assert!(f_max > 22.7 && f_max < 23.2, "loft forward {f_max} != ~23.0 (S9 corner)");
-        // Degenerate input yields an empty mesh (documented).
-        assert!(rect_loft(&KNIGHT_SPINE[..1], 2.0).tris.is_empty());
-    }
+        for [a, b, c] in &white.tris {
+            assert!((*a as usize) < white.verts.len());
+            assert!((*b as usize) < white.verts.len());
+            assert!((*c as usize) < white.verts.len());
+            let (p, q, r) = (
+                white.verts[*a as usize],
+                white.verts[*b as usize],
+                white.verts[*c as usize],
+            );
+            let cross2 = cross(sub(q, p), sub(r, p));
+            assert!(dot(cross2, cross2) > 1e-12, "degenerate STL facet");
+            let normal = normalize(cross2);
+            for index in [*a, *b, *c] {
+                let n = white.normals[index as usize];
+                assert!(
+                    (0..3).all(|axis| (n[axis] - normal[axis]).abs() < 1e-4),
+                    "STL facet is not flat shaded"
+                );
+            }
+            signed_volume += p[0] as f64
+                * (q[1] as f64 * r[2] as f64 - q[2] as f64 * r[1] as f64)
+                + p[1] as f64 * (q[2] as f64 * r[0] as f64 - q[0] as f64 * r[2] as f64)
+                + p[2] as f64 * (q[0] as f64 * r[1] as f64 - q[1] as f64 * r[0] as f64);
+        }
+        signed_volume /= 6.0;
+        assert!(signed_volume > 0.0, "STL winding must give positive volume");
 
-    #[test]
-    fn knight_head_loft_bbox_ears_mirror_and_dark_details() {
-        // LOT 27 loft knight: budget, ears, thin muzzle, exact
-        // mirror, dark eyes/nostrils. Whole piece incl. dia.-32
-        // turned base.
-        let head_w = knight_head_mesh(true);
-        let head_b = knight_head_mesh(false);
-        let piece_w = piece_mesh(PieceKind::Knight, true);
-        let piece_b = piece_mesh(PieceKind::Knight, false);
-
-        // Triangle budget (documented design count: base 192 +
-        // head 652 = 844; head = loft 172 + cones 2x20 + mane
-        // 4x60 + eyes 2x60 + nostrils 2x40 flush discs, LOT 29).
-        for (name, m) in [
-            ("head_w", &head_w),
-            ("head_b", &head_b),
-            ("piece_w", &piece_w),
-            ("piece_b", &piece_b),
-        ] {
-            let lo = if name.starts_with("head") { 500 } else { 700 };
+        // LOT 32 follow-up (owner screenshot 2026-12-31): the shipped
+        // asset is yaw-corrected by 180 degrees, so White's muzzle is +Y.
+        // Pin the rotated bounds and signed volume, then pin the muzzle
+        // height explicitly: a further 180-degree rotation moves the
+        // max-Y vertex to the rear mane and fails this direction check.
+        let expected_min = [-15.720079, -17.447622, 0.0];
+        let expected_max = [15.737213, 17.581587, 53.0];
+        for axis in 0..3 {
             assert!(
-                m.tris.len() >= lo && m.tris.len() <= 1200,
-                "{name}: {} triangles outside the LOT 27 budget",
-                m.tris.len()
+                (min[axis] - expected_min[axis]).abs() <= 1e-3,
+                "knight minimum bound mismatch on axis {axis}: got {}, expected {}",
+                min[axis],
+                expected_min[axis]
             );
             assert!(
-                m.verts
-                    .iter()
-                    .chain(m.normals.iter())
-                    .all(|v| v.iter().all(|x| x.is_finite())),
-                "{name}: non-finite vertex/normal"
+                (max[axis] - expected_max[axis]).abs() <= 1e-3,
+                "knight maximum bound mismatch on axis {axis}: got {}, expected {}",
+                max[axis],
+                expected_max[axis]
             );
         }
-        assert_eq!(head_w.tris.len(), 652);
-        assert_eq!(piece_w.tris.len(), head_w.tris.len() + 192);
-        assert_eq!(piece_w.tris.len(), 844);
-
-        // Two distinct cone ears: apex-region vertices above the
-        // poll on BOTH sides (apex at (+-7.11, fwd -3.69, z 52.97)),
-        // and they are the topmost points of the head.
-        let z_max = head_w
+        assert!(
+            (signed_volume - 15961.086663).abs() <= 1.0,
+            "knight signed volume mismatch: got {signed_volume}"
+        );
+        let muzzle = white
             .verts
             .iter()
-            .map(|v| v[2])
-            .fold(f32::MIN, f32::max);
+            .copied()
+            .reduce(|a, b| if b[1] > a[1] { b } else { a })
+            .expect("knight has vertices");
         assert!(
-            z_max > 52.8 && z_max <= 53.2,
-            "ear tips should top out at z ~53.0, got {z_max}"
-        );
-        for sign in [-1.0f32, 1.0] {
-            assert!(
-                head_w
-                    .verts
-                    .iter()
-                    .any(|v| v[2] > 52.0 && v[0] * sign >= 4.0),
-                "cone ear apex missing on side {sign}"
-            );
-        }
-
-        // Thin muzzle: every S8 ring point (recomputed with the
-        // builder's frame) is present in the head mesh, and the
-        // S8 lateral width 2*a = 10.4 <= 11 mm.
-        let (sf, sz, sa, sb) = KNIGHT_SPINE[8];
-        assert!(2.0 * sa <= 11.0, "S8 width {} > 11", 2.0 * sa);
-        let t = knight_spine_tangent(KNIGHT_SPINE, 8);
-        let (bf, bz) = (-t[1], t[0]);
-        let c = 2.0f32;
-        for (lat, along) in [
-            (sa, sb - c),
-            (sa - c, sb),
-            (-(sa - c), sb),
-            (-sa, sb - c),
-            (-sa, -(sb - c)),
-            (-(sa - c), -sb),
-            (sa - c, -sb),
-            (sa, -(sb - c)),
-        ] {
-            let want = [lat, sf + bf * along, sz + bz * along];
-            assert!(
-                head_w.verts.iter().any(|v| (0..3).all(|k| (v[k] - want[k]).abs() < 1e-3)),
-                "S8 ring point {want:?} missing from the loft head"
-            );
-        }
-
-        // Footprint/height vs the 50 mm square, per color with the
-        // forward axis applied. Bounds are the measured vertex
-        // extremes (documented deviations from the headline
-        // SolidCraft numbers in the comments):
-        // - forward head max ~22.96: the diagonal b-axis ring
-        //   CORNERS at S8/S9 (station tips reach fwd 20.5, ring
-        //   corners overshoot along B); bound asserted <=23.2.
-        // - backward head min ~-21.1: the lowest inset mane
-        //   sphere at S0 (centre fwd -17.5, r3.6); bound >= -22.
-        // - whole piece |x| = 16 (dia.-32 base radius).
-        for (head, piece, fwd) in [
-            (&head_w, &piece_w, 1.0f32),
-            (&head_b, &piece_b, -1.0),
-        ] {
-            let bounds = |m: &Mesh| {
-                let (mut f_max, mut b_min, mut z_top) =
-                    (f32::MIN, f32::MAX, f32::MIN);
-                for v in &m.verts {
-                    f_max = f_max.max(v[1] * fwd);
-                    b_min = b_min.min(v[1] * fwd);
-                    z_top = z_top.max(v[2]);
-                }
-                (f_max, b_min, z_top)
-            };
-            let (hf, hb, hz) = bounds(head);
-            assert!(hf <= 23.2 && hf > 22.5, "head forward {hf} outside (22.5, 23.2]");
-            assert!(hb >= -22.0 && hb <= -20.5, "head backward {hb} outside [-22, -20.5]");
-            assert!(hz <= 53.2 && hz > 52.8, "head height {hz} outside [52.8, 53.2]");
-            let (x_max, pf, pb, pz) = {
-                let (f, b, z) = bounds(piece);
-                (piece.verts.iter().map(|v| v[0].abs()).fold(0.0f32, f32::max), f, b, z)
-            };
-            assert!(x_max <= 16.5, "piece |x| {x_max} > 16.5");
-            assert!(
-                (x_max - 16.0).abs() < 1e-3,
-                "piece |x| {x_max} should be the dia.-32 base radius 16"
-            );
-            assert!(pf <= 23.2 && pf > 22.5, "piece forward {pf} outside (22.5, 23.2]");
-            assert!(pb >= -22.0 && pb <= -20.5, "piece backward {pb} outside [-22, -20.5]");
-            assert!(pz <= 53.2 && pz > 52.8, "piece height {pz} outside [52.8, 53.2]");
-            // No overlap at startpos: muzzle advance ~21-23 mm is
-            // well below the 50 mm square step to the pawn ahead.
-            assert!(hf < 25.0, "head must stay within its own square half");
-        }
-        // Head lateral extent: loft rings reach a=9.5 (S0/S3);
-        // the dark eye domes protrude to 9.8 (|x| = 7.9 + r1.9,
-        // LOT 29 sunk centres), still inside the dia.-32 base
-        // footprint.
-        let is_dark = |c: &[f32; 3]| c.iter().all(|x| x.is_finite());
-        let mut profile_x_max = 0.0f32;
-        let mut head_x_max = 0.0f32;
-        for (v, c) in head_w.verts.iter().zip(head_w.vert_colors.iter()) {
-            head_x_max = head_x_max.max(v[0].abs());
-            if !is_dark(c) {
-                profile_x_max = profile_x_max.max(v[0].abs());
-            }
-        }
-        assert!(
-            (profile_x_max - 9.5).abs() < 1e-3,
-            "loft max semi-axis {profile_x_max} != 9.5 (S0/S3)"
+            (muzzle[1] - 17.581587).abs() <= 1e-3,
+            "White muzzle must be the max-Y vertex: got {muzzle:?}"
         );
         assert!(
-            head_x_max > 9.5 && head_x_max <= 10.5,
-            "eye domes should protrude slightly past the rings, got {head_x_max}"
+            (muzzle[2] - 33.659435).abs() <= 1.0,
+            "White muzzle height mismatch: got {muzzle:?}"
         );
+        for axis in 0..2 {
+            assert!(max[axis] - min[axis] <= 36.0, "footprint exceeds 36 mm on axis {axis}");
+        }
+        assert!(white.verts.iter().all(|v| v[0].abs() <= 18.0), "knight |x| exceeds 18 mm");
 
-        // Exact mirror: black head = white head with y negated per
-        // index (f32 negation is exact; tolerance 0 documented by
-        // equality), triangle winding swapped, colors identical.
-        assert_eq!(head_b.verts.len(), head_w.verts.len());
-        assert_eq!(head_b.tris.len(), head_w.tris.len());
-        assert_eq!(head_b.vert_colors.len(), head_w.vert_colors.len());
-        for (vb, vw) in head_b.verts.iter().zip(head_w.verts.iter()) {
-            assert_eq!(*vb, [vw[0], -vw[1], vw[2]]);
+        for (vb, vw) in black.verts.iter().zip(white.verts.iter()) {
+            assert_eq!(*vb, [vw[0], -vw[1], vw[2]], "Black must be the exact Y mirror");
         }
-        for (tb, tw) in head_b.tris.iter().zip(head_w.tris.iter()) {
-            assert_eq!(*tb, [tw[0], tw[2], tw[1]]);
+        for (tb, tw) in black.tris.iter().zip(white.tris.iter()) {
+            assert_eq!(*tb, [tw[0], tw[2], tw[1]], "mirror must swap triangle winding");
         }
-        for (cb, cw) in head_b.vert_colors.iter().zip(head_w.vert_colors.iter()) {
-            // NaN sentinel entries compare unequal with ==; treat
-            // "both are the sentinel" as equality.
-            let both_none = cb.iter().all(|x| x.is_nan()) && cw.iter().all(|x| x.is_nan());
-            assert!(both_none || cb == cw, "mirrored color mismatch");
-        }
-
-        // Dark details at the LOT 29 positions: eyes (r1.9 at
-        // |x| 7.9, fwd 8, z 43 — sunk 0.5 mm so they dome 1.8 mm,
-        // not more than a hemisphere, past the S5 side plane) and
-        // nostrils (flush r1.3 discs on the S9->S10 muzzle quad,
-        // replacing the r1.4 spheres at (±5, 18.3, 28) that
-        // floated 0.77 mm clear of the loft), both sides, read
-        // off the dark albedo.
-        let dark = |v: &[f32; 3], c: &[f32; 3]| {
-            c.iter().all(|x| x.is_finite())
-                && (0..3).all(|k| (c[k] - DARK_DETAIL_COLOR[k]).abs() < 0.02)
-                && (v[2] > 0.0)
-        };
-        let mut eye_l = false;
-        let mut eye_r = false;
-        let mut nose_l = false;
-        let mut nose_r = false;
-        for (v, c) in head_w.verts.iter().zip(head_w.vert_colors.iter()) {
-            if !dark(v, c) {
-                continue;
-            }
-            if v[0].abs() > 6.5 && v[2] > 40.0 {
-                if v[0] < 0.0 {
-                    eye_l = true;
-                } else {
-                    eye_r = true;
-                }
-            }
-            if v[1] > 17.5 {
-                if v[0] < -1.0 {
-                    nose_l = true;
-                } else if v[0] > 1.0 {
-                    nose_r = true;
-                }
-            }
-        }
-        assert!(eye_l && eye_r, "dark eye vertices missing on a side");
-        assert!(nose_l && nose_r, "dark nostril vertices missing on a side");
-
-        // LOT 29 flush nostrils (owner report: two black balls
-        // detached from the body): the discs lie on the S9->S10
-        // lateral quad — centre (±2.5, 20.0, 30.5), outward
-        // normal (±0.576, 0.533, -0.620) — front face 0.3 mm
-        // proud along the normal (0.56 mm in pure forward
-        // components, inside the +0.6 mm forward tolerance
-        // against the quad plane), back embedded 0.8 mm. Every
-        // dark nostril vertex must sit within that slab and the
-        // r1.3 disc radius, and no dark vertex may remain near
-        // the old floating sphere centres (±5, 18.3, 28) (their
-        // centres were 2.17 mm from the loft surface, sphere
-        // radius 1.4: a 0.77 mm air gap).
-        for s in [-1.0f32, 1.0] {
-            let (centre, normal) = knight_nostril_placement(s);
-            assert!(
-                (centre[0] - 2.5 * s).abs() < 0.05
-                    && (centre[1] - 20.0).abs() < 0.05
-                    && (centre[2] - 30.5).abs() < 0.05,
-                "nostril centre {centre:?} != ({}, 20.0, 30.5)",
-                2.5 * s
-            );
-            assert!(
-                (normal[0] - 0.576 * s).abs() < 0.01
-                    && (normal[1] - 0.533).abs() < 0.01
-                    && (normal[2] + 0.620).abs() < 0.01,
-                "nostril normal {normal:?} != ({}, 0.533, -0.620)",
-                0.576 * s
-            );
-            let mut nostril_verts = 0usize;
-            for (v, c) in head_w.verts.iter().zip(head_w.vert_colors.iter()) {
-                if !dark(v, c) || v[1] <= 17.5 || v[2] > 40.0 || v[0] * s <= 0.0 {
-                    continue;
-                }
-                nostril_verts += 1;
-                let rel = sub(*v, centre);
-                let offset = dot(rel, normal);
-                assert!(
-                    (-0.85..=0.35).contains(&offset),
-                    "nostril vertex {v:?} offset {offset} outside [-0.85, 0.35] slab"
-                );
-                let radial = sub(rel, scale(normal, offset));
-                let radial_len = dot(radial, radial).sqrt();
-                assert!(
-                    radial_len <= 1.35,
-                    "nostril vertex {v:?} radial {radial_len} beyond disc r1.3"
-                );
-                let plane_y = centre[1]
-                    - (normal[0] * (v[0] - centre[0]) + normal[2] * (v[2] - centre[2]))
-                        / normal[1];
-                assert!(
-                    v[1] <= plane_y + 0.6 + 1e-4,
-                    "nostril vertex {v:?} fwd {} beyond quad plane {} + 0.6",
-                    v[1],
-                    plane_y
-                );
-            }
-            assert!(
-                nostril_verts >= 12,
-                "side {s}: only {nostril_verts} dark nostril vertices found"
-            );
-        }
-        for sx in [-5.0f32, 5.0] {
-            let old_centre = [sx, 18.3, 28.0];
-            assert!(
-                head_w
-                    .verts
-                    .iter()
-                    .zip(head_w.vert_colors.iter())
-                    .all(|(v, c)| !dark(v, c) || dot(sub(*v, old_centre), sub(*v, old_centre)) >= 1.4 * 1.4),
-                "dark vertices still sit at the old floating nostril sphere ({old_centre:?})"
-            );
+        for (nb, nw) in black.normals.iter().zip(white.normals.iter()) {
+            assert_eq!(*nb, [nw[0], -nw[1], nw[2]], "mirrored facet normal mismatch");
         }
     }
 
@@ -3433,7 +2947,7 @@ mod tests {
             // margin at most poses, less at az45/el80 by calibration).
             let img = render(&SceneParams {
                 board: &start,
-                size_px: size,
+                width_px: size, height_px: size,
                 camera: cam,
                 selected: None,
                 last_move: None,
@@ -3463,7 +2977,7 @@ mod tests {
             // squares excluded) must carry that tile's top shade.
             let img = render(&SceneParams {
                 board: &kings,
-                size_px: size,
+                width_px: size, height_px: size,
                 camera: cam,
                 selected: None,
                 last_move: None,
@@ -3474,7 +2988,7 @@ mod tests {
                 reflections: true,
                 preview: false,
             });
-            let vp = viewport(cam, size);
+            let vp = viewport(cam, size, size);
             let (mut ok, mut total) = (0u32, 0u32);
             for file in 0..8u8 {
                 for rank in 0..8u8 {
@@ -3522,13 +3036,18 @@ mod tests {
     }
 
     #[test]
-    fn orbit_distance_and_focal_are_constant_across_poses() {
-        // LOT 18 (owner request 2026-12-30): orbiting must not change
-        // the observer distance. The camera sits on a sphere of radius
-        // CAM_DIST around TARGET and the focal length is the single
-        // worst-case constant times zoom — identical for every pose.
+    fn orbit_distance_is_constant_and_focal_follows_per_pose_fit() {
+        // LOT 18 kept the observer distance constant while orbiting;
+        // the 2026-12-31 rectangular fix (owner request) replaces
+        // only the single worst-case focal with the per-pose aspect
+        // fit, so the distance stays on the CAM_DIST sphere but the
+        // focal length now follows the pose fit (slight breathing
+        // accepted; the board is never cut at zoom 1.0 — see
+        // `fit_at_zoom1_keeps_board_inside_canvas_at_every_pose`).
+        // The old assertion "f identical at every pose" is retired
+        // with the LOT 18 compromise it pinned.
         let size = 512u32;
-        let expected_f = (size as f32 / 2.0) * CAM_DIST / FIT_HALF_WORST;
+        let legacy_f = (size as f32 / 2.0) * CAM_DIST / FIT_HALF_WORST;
         for &az in &[0.0f32, 45.0, 90.0, 180.0, 270.0] {
             for &el in &[10.0f32, 38.0, 80.0] {
                 let cam = Camera {
@@ -3536,58 +3055,108 @@ mod tests {
                     elevation_deg: el,
                     zoom: 1.0,
                 };
-                let vp = viewport(cam, size);
+                let vp = viewport(cam, size, size);
                 let d = sub(vp.pos, TARGET);
                 let dist = dot(d, d).sqrt();
                 assert!(
                     ((dist - CAM_DIST) / CAM_DIST).abs() < 1e-3,
                     "camera-target distance changed at az={az} el={el}: {dist}"
                 );
+                let fitted =
+                    fit_focal(vp.pos, vp.right, vp.up, vp.fwd, vp.w, vp.h);
                 assert!(
-                    ((vp.f - expected_f) / expected_f).abs() < 1e-3,
-                    "focal length changed at az={az} el={el}: {} vs {expected_f}",
+                    ((vp.f - fitted) / fitted).abs() < 1e-3,
+                    "focal is not the per-pose fit at az={az} el={el}: {} vs {fitted}",
                     vp.f
                 );
+            }
+        }
+        // At the default pose the per-pose fit is tighter than the
+        // worst case, so the board renders visibly larger than the
+        // LOT 18 focal (this is the wide-window enlargement).
+        let vp = viewport(Camera::default(), size, size);
+        assert!(
+            vp.f > legacy_f * 1.05,
+            "default-pose focal {} not visibly above LOT 18 {}",
+            vp.f,
+            legacy_f
+        );
+    }
+
+    #[test]
+    fn fit_at_zoom1_keeps_board_inside_canvas_at_every_pose() {
+        // At zoom 1.0 the per-pose aspect fit (2026-12-31 fix,
+        // replacing the LOT 18 single worst-case focal) must keep
+        // the whole fit set (base corners, field corners and king
+        // tops on the corner squares, 94 mm above the square top)
+        // inside the canvas at every allowed pose of the grid, at
+        // square, wide (16:10 and the real 1650x1040 / 1240x820
+        // 3D viewports) and tall aspects alike.
+        let fit_points = fit_points();
+        for &(w, h) in &[
+            (512u32, 512u32),
+            (800, 500),
+            (500, 800),
+            (1161, 862),
+            (751, 642),
+            (642, 1161),
+        ] {
+            for &az in &[0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+                for &el in &[10.0f32, 38.0, 55.0, 80.0] {
+                    let cam = Camera {
+                        azimuth_deg: az,
+                        elevation_deg: el,
+                        zoom: 1.0,
+                    };
+                    let vp = viewport(cam, w, h);
+                    for &p in &fit_points {
+                        let (px, py) = project(&vp, p).unwrap_or_else(|| {
+                            panic!("fit point behind camera {w}x{h} az={az} el={el} {p:?}")
+                        });
+                        assert!(
+                            px >= 0.0 && px <= w as f32 && py >= 0.0 && py <= h as f32,
+                            "fit point outside {w}x{h} canvas at az={az} el={el}: {p:?} -> ({px},{py})"
+                        );
+                    }
+                }
             }
         }
     }
 
     #[test]
-    fn fit_at_zoom1_keeps_board_inside_canvas_at_every_pose() {
-        // LOT 18: at zoom 1.0 the single worst-case focal length must
-        // keep the whole board (base corners, field corners and king
-        // tops on the corner squares, 94 mm above the square top)
-        // inside the canvas at every allowed pose of the grid.
-        let size = 512u32;
-        let mut fit_points: Vec<[f32; 3]> = Vec::new();
-        for sx in [-1.0, 1.0] {
-            for sy in [-1.0, 1.0] {
-                for z in [0.0, BASE_H] {
-                    fit_points.push([sx * BASE_HALF, sy * BASE_HALF, z]);
-                }
-                fit_points.push([sx * HALF_FIELD, sy * HALF_FIELD, BOARD_TOP]);
-                fit_points.push([
-                    sx * (HALF_FIELD - SQ / 2.0),
-                    sy * (HALF_FIELD - SQ / 2.0),
-                    BOARD_TOP + 94.0,
-                ]);
-            }
-        }
-        for &az in &[0.0f32, 45.0, 90.0, 180.0, 270.0] {
-            for &el in &[10.0f32, 38.0, 80.0] {
-                let cam = Camera {
-                    azimuth_deg: az,
-                    elevation_deg: el,
-                    zoom: 1.0,
-                };
-                let vp = viewport(cam, size);
-                for &p in &fit_points {
-                    let (px, py) = project(&vp, p)
-                        .unwrap_or_else(|| panic!("fit point behind camera az={az} el={el} {p:?}"));
-                    assert!(
-                        px >= 0.0 && px <= size as f32 && py >= 0.0 && py <= size as f32,
-                        "fit point outside canvas at az={az} el={el}: {p:?} -> ({px},{py})"
-                    );
+    fn rectangular_pick_project_roundtrip_at_every_pose_and_aspect() {
+        // 2026-12-31 fix: at zoom 1.0 every square center projects
+        // inside the rectangular canvas and picks back to its own
+        // square, at square, wide (16:10, real app sizes) and tall
+        // (10:16) aspects over a pose grid.
+        for &(w, h) in &[(512u32, 512u32), (800, 500), (500, 800), (1161, 862)] {
+            for &az in &[0.0f32, 45.0, 90.0, 180.0, 270.0] {
+                for &el in &[10.0f32, 38.0, 80.0] {
+                    let cam = Camera {
+                        azimuth_deg: az,
+                        elevation_deg: el,
+                        zoom: 1.0,
+                    };
+                    for file in 0..8u8 {
+                        for rank in 0..8u8 {
+                            let s = Square::from_coords(file, rank);
+                            let (px, py) = project_square_center(cam, w, h, s)
+                                .unwrap_or_else(|| {
+                                    panic!("center behind camera {w}x{h} az={az} el={el} {s:?}")
+                                });
+                            assert!(
+                                px >= 0.0 && px < w as f32 && py >= 0.0 && py < h as f32,
+                                "center outside {w}x{h} at az={az} el={el} {}: ({px},{py})",
+                                s.to_uci()
+                            );
+                            assert_eq!(
+                                pick_square(cam, w, h, px, py),
+                                Some(s),
+                                "roundtrip {w}x{h} az={az} el={el} {}",
+                                s.to_uci()
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -3606,6 +3175,7 @@ mod tests {
                 zoom: 1.0,
             },
             512,
+            512,
         );
         for &zoom in &[0.7f32, 2.0] {
             let cam = Camera {
@@ -3616,7 +3186,7 @@ mod tests {
                     zoom: 1.0,
                 }
             };
-            let vp = viewport(cam, 512);
+            let vp = viewport(cam, 512, 512);
             assert!(
                 ((vp.f - base.f * zoom) / base.f).abs() < 1e-4,
                 "focal does not scale with zoom {zoom}: {} vs {}",
@@ -3625,9 +3195,9 @@ mod tests {
             );
             for &s in &squares {
                 let (px, py) =
-                    project_square_center(cam, 512, s).expect("in front of camera");
+                    project_square_center(cam, 512, 512, s).expect("in front of camera");
                 assert_eq!(
-                    pick_square(cam, 512, px, py),
+                    pick_square(cam, 512, 512, px, py),
                     Some(s),
                     "zoom {zoom} roundtrip failed for {}",
                     s.to_uci()
@@ -3646,7 +3216,8 @@ mod tests {
     ) -> SceneParams<'a> {
         SceneParams {
             board,
-            size_px,
+            width_px: size_px,
+            height_px: size_px,
             camera,
             selected: None,
             last_move: None,
@@ -3681,7 +3252,7 @@ mod tests {
         size_px: u32,
         points: &[[f32; 3]],
     ) -> (f64, f64, usize) {
-        let vp = viewport(camera, size_px);
+        let vp = viewport(camera, size_px, size_px);
         let s = size_px as usize;
         let (mut red, mut lum, mut n) = (0.0f64, 0.0f64, 0usize);
         for &p in points {
@@ -4201,7 +3772,7 @@ mod tests {
     ) -> (usize, usize) {
         // Sample the projected (z = 26.5) arrow axis; a sample hits
         // when a matching pixel lies within 2 px of it.
-        let vp = viewport(Camera::default(), size);
+        let vp = viewport(Camera::default(), size, size);
         let (ax, ay) = square_center_mm(from);
         let (bx, by) = square_center_mm(to);
         let (px0, py0) = project(&vp, [ax, ay, 26.5]).expect("from in front");
@@ -4251,7 +3822,7 @@ mod tests {
         let size = 512u32;
         let params = SceneParams {
             board: &board,
-            size_px: size,
+            width_px: size, height_px: size,
             arrows: &[Arrow {
                 from: sq("e2"),
                 to: sq("e4"),
@@ -4267,7 +3838,7 @@ mod tests {
         );
         // Tip ROI: green pixels within 4 px of the projected tip,
         // with the white pawn standing on e4.
-        let vp = viewport(Camera::default(), size);
+        let vp = viewport(Camera::default(), size, size);
         let (bx, by) = square_center_mm(sq("e4"));
         let (tx, ty) = project(&vp, [bx, by, 26.5]).expect("tip in front");
         let mut tip_green = 0usize;
@@ -4328,7 +3899,7 @@ mod tests {
         let size = 512u32;
         let params = SceneParams {
             board: &board,
-            size_px: size,
+            width_px: size, height_px: size,
             arrows: &[Arrow {
                 from: sq("b8"),
                 to: sq("c6"),
@@ -4357,7 +3928,12 @@ mod tests {
     fn thinking_arrow_is_dashed_at_pixels_hint_stays_solid() {
         let board = Board::from_fen("7k/8/8/8/4P3/8/4P3/K7 w - - 0 1")
             .expect("pawns on e2 and e4");
-        let size = 256u32;
+        // 512px (was 256px): the per-pose fit enlarges the default
+        // pose, and at 256px the dash boxes' top faces (4 mm above
+        // the sample plane) project >1px into the 7mm gaps, reaching
+        // the exact gap-center pixel. At 512px a gap spans ~4px of
+        // view-compressed axis and the center pixel is unambiguous.
+        let size = 512u32;
         let geom = arrow_geometry(sq("e2"), sq("e4"), ArrowKind::Thinking)
             .expect("thinking geometry");
         let dash_centers: Vec<f32> = geom
@@ -4373,7 +3949,7 @@ mod tests {
         assert_eq!(dash_centers.len(), 5, "e2e4 dash count");
         assert_eq!(gap_centers.len(), 4, "e2e4 gap count");
         let sample = |img: &[u8], offset: f32, yellow: bool| -> bool {
-            let vp = viewport(Camera::default(), size);
+            let vp = viewport(Camera::default(), size, size);
             let (ax, ay) = square_center_mm(sq("e2"));
             // e2 -> e4 is +Y: the along-dir offset is a Y displacement.
             let (px, py) = project(&vp, [ax, ay + offset, 26.5]).expect("sample in front");
@@ -4385,8 +3961,8 @@ mod tests {
                 }
             };
             // Exact projected center pixel only (floor: pixel
-            // (x, y) covers [x, x+1) x [y, y+1)): at 256 px a gap
-            // projects to ~2 px along the view-compressed axis, so
+            // (x, y) covers [x, x+1) x [y, y+1)): at 512 px a gap
+            // projects to ~4 px along the view-compressed axis, so
             // any neighborhood search would hit the adjacent dash.
             for dy in 0i64..=0 {
                 for dx in 0i64..=0 {
@@ -4404,7 +3980,7 @@ mod tests {
         };
         let thinking = SceneParams {
             board: &board,
-            size_px: size,
+            width_px: size, height_px: size,
             arrows: &[Arrow {
                 from: sq("e2"),
                 to: sq("e4"),
@@ -4665,7 +4241,7 @@ mod tests {
         let cam = Camera::default();
         let params = SceneParams {
             board: &board,
-            size_px: 256,
+            width_px: 256, height_px: 256,
             camera: cam,
             selected: None,
             last_move: None,
@@ -4697,8 +4273,8 @@ mod tests {
         // preview and full-quality params at sample points.
         for &(px, py) in &[(128.0f32, 128.0f32), (64.0, 180.0), (200.0, 90.0)] {
             assert_eq!(
-                pick_square(params.camera, 256, px, py),
-                pick_square(preview_params.camera, 256, px, py),
+                pick_square(params.camera, 256, 256, px, py),
+                pick_square(preview_params.camera, 256, 256, px, py),
                 "preview changed picking at ({px},{py})"
             );
         }
@@ -4712,7 +4288,7 @@ mod tests {
         let board = Board::startpos();
         let params = SceneParams {
             board: &board,
-            size_px: 512,
+            width_px: 512, height_px: 512,
             camera: Camera::default(),
             selected: None,
             last_move: None,
@@ -4862,7 +4438,7 @@ mod tests {
             let mut big = Renderer::new(768);
             big.gpu_pref = BackendPref::Software;
             let params768 = SceneParams {
-                size_px: 768,
+                width_px: 768, height_px: 768,
                 ..params
             };
             let mut out768 = vec![0u8; 768 * 768 * 4];
@@ -4997,7 +4573,7 @@ mod tests {
         // reuse only pays if this is measurable).
         for size in [512u32, 768, 900] {
             let psize = SceneParams {
-                size_px: size,
+                width_px: size, height_px: size,
                 ..params
             };
             let psize_preview = SceneParams {

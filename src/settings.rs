@@ -207,7 +207,7 @@ impl Settings {
             }
         }
         if let Some(v) = get_int(text, "BudgetTimeMs") {
-            if [250, 500, 1000, 2000, 4000, 8000, 16000].contains(&v) {
+            if [250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000].contains(&v) {
                 s.opp_time_ms = v as u64;
             }
         }
@@ -430,6 +430,12 @@ mod tests {
         assert!(back.opp_budget_time);
         assert_eq!(back.opp_depth, 8);
         assert_eq!(back.opp_time_ms, 4000);
+        for ms in [16000, 32000, 64000] {
+            let parsed = Settings::from_json(&format!("{{\"BudgetTimeMs\": {ms}}}"));
+            assert_eq!(parsed.opp_time_ms, ms, "BudgetTimeMs {ms} loads");
+        }
+        let bad = Settings::from_json("{\"BudgetTimeMs\": 48000}");
+        assert_eq!(bad.opp_time_ms, 1000, "off-preset BudgetTimeMs -> default");
         let fallback = Settings::default();
         assert_eq!(fallback.theme, "dark");
         assert!(fallback.move_colors, "destination colors on by default");

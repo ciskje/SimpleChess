@@ -33,9 +33,10 @@ pub const MATCH_GAME_PRESETS: [u32; 7] = [2, 4, 8, 16, 32, 64, 128];
 
 /// Preset match budgets in the Engine-vs-Engine panel: depth plies and
 /// time budgets in milliseconds (shown in seconds:
-/// 0.25s/0.5s/1s/2s/4s/8s/16s).
+/// 0.25s/0.5s/1s/2s/4s/8s/16s/32s/64s).
 pub const MATCH_DEPTH_PRESETS: [u32; 4] = [1, 2, 4, 8];
-pub const MATCH_TIME_PRESETS_MS: [u64; 7] = [250, 500, 1000, 2000, 4000, 8000, 16000];
+pub const MATCH_TIME_PRESETS_MS: [u64; 9] =
+    [250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000];
 
 pub(crate) fn games_dir() -> Option<std::path::PathBuf> {
     if let Ok(p) = std::env::var("SIMPLECHESS_GAMES_DIR") {
@@ -706,7 +707,15 @@ mod tests {
         assert_eq!(MATCH_DEPTH_PRESETS, [1, 2, 4, 8]);
         assert_eq!(
             MATCH_TIME_PRESETS_MS,
-            [250, 500, 1000, 2000, 4000, 8000, 16000]
+            [250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000]
+        );
+        assert_eq!(
+            crate::r#match::MatchBudget::FixedTimeMs(32000).label(),
+            "time 32s per move"
+        );
+        assert_eq!(
+            crate::r#match::MatchBudget::FixedTimeMs(64000).label(),
+            "time 64s per move"
         );
         assert_eq!(
             crate::r#match::MatchBudget::FixedTimeMs(500).label(),

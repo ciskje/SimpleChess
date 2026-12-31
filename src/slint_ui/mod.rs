@@ -256,8 +256,9 @@ struct UiState {
     /// frame pays no fresh `Vec` + `SharedPixelBuffer`
     /// allocation/copy per render (measured 0.85 ms/frame at
     /// 768px, over half the 0.8 ms wgpu frame time).
-    renderer3d:
-        RefCell<Option<(u32, render3d::Renderer, slint::SharedPixelBuffer<slint::Rgba8Pixel>)>>,
+    renderer3d: RefCell<
+        Option<((u32, u32), render3d::Renderer, slint::SharedPixelBuffer<slint::Rgba8Pixel>)>,
+    >,
     /// Signature of every input `refresh_charts` reads (scalars plus
     /// full-content FNV-1a hashes of the eval/material traces and of
     /// the pinned score series): the chart properties are rebuilt only
@@ -424,25 +425,50 @@ fn panel_width_after_drag(panel_width: f32, delta_x: f32) -> f32 {
     (panel_width - delta_x).clamp(min, max)
 }
 
-/// Board side in logical px for a Slint client area (owner request
-/// 2026-12-16): the bottom charts bar is fixed height and the
-/// board row takes the remaining height, so the board scales square
-/// to the row. Vertical budget outside the board: root padding 24
-/// + root spacing 30 + command row 38 + mode row 36 + charts bar
-/// 134 (20 title + 4 + 110 plot) + board label rows and gaps 60 =
-/// 322; the promotion picker adds 60. Horizontal budget:
-/// `width - (panel_width + 117)` — 117 = root padding 24 + column
-/// gap/splitter 12 + label-row overhang 81 (LOT 25: 55px left of
-/// the board — 18px eval-tick labels + 3px gap + 22px eval strip +
-/// 12px board spacing — plus the 26px spinner column), and
-/// `panel_width` is the LOT 30 splitter width (372 default, so at
-/// the default the historical 489px budget is unchanged).
-/// Minimum 250px.
+/// Board side in logical px for a Slint client area: the root holds
+/// command, mode, board/panel and the fixed-height bottom charts
+/// rows. The board row takes the remaining height, so the board scales
+/// square to the row. Vertical budget outside the board: root padding
+/// 24 + root spacing 30 (3x10: command/mode, mode/board-panel and
+/// board-panel/charts) + command row 38 + mode row 36 + bottom charts
+/// bar 134 + board label rows and gaps 60 = 322; the promotion picker
+/// adds 60. The charts bar is 20px title + 4px gap + 110px plot,
+/// full-width at the bottom of the window (owner decision 2026-12-31:
+/// restored after the board-enlarge experiment moved them into the
+/// right panel's scroll viewport).
+/// Horizontal budget: `width - (panel_width + 117)` — 117 = root padding
+/// 24 + column gap/splitter 12 + label-row overhang 81 (LOT 25: 55px left
+/// of the board — 18px eval-tick labels + 3px gap + 22px eval strip +
+/// 12px board spacing — plus the 26px spinner column), and `panel_width`
+/// is the LOT 30 splitter width (372 default, so at the default the
+/// historical 489px budget is unchanged). Minimum 250px.
 fn board_size_for(width: f32, height: f32, show_promotion: bool, panel_width: f32) -> f32 {
     let promotion = if show_promotion { 60.0 } else { 0.0 };
     let by_height = height - 322.0 - promotion;
     let by_width = width - (panel_width + 117.0);
     by_height.min(by_width).max(250.0)
+}
+
+/// Rectangular 3D viewport size (owner request 2026-12-31): in 3D
+/// only, the viewport fills the whole board column instead of the
+/// square 2D `board_size_for` size — width = the same by-width
+/// budget, height = the same by-height budget, each clamped to the
+/// same 250px floor independently (so at 1650x1040/372px panel the
+/// viewport is 1161x718 where the square board is 718x718, and in a
+/// tall/narrow window it is taller than wide). The 2D board keeps
+/// the square min() above, unchanged. The height budget is the same
+/// 322px as `board_size_for`, so the restored 134px bottom charts bar
+/// shortens the 3D viewport too (718px tall at 1650x1040, as expected).
+fn board_3d_viewport_for(
+    width: f32,
+    height: f32,
+    show_promotion: bool,
+    panel_width: f32,
+) -> (f32, f32) {
+    let promotion = if show_promotion { 60.0 } else { 0.0 };
+    let by_height = height - 322.0 - promotion;
+    let by_width = width - (panel_width + 117.0);
+    (by_width.max(250.0), by_height.max(250.0))
 }
 
 /// White share of the evaluation strip for a white-perspective

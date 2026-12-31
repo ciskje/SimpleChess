@@ -478,9 +478,10 @@ fn push_mesh(
     let base = verts.len() as u32;
     let (overlay_color, overlay_alpha) = overlay.unwrap_or(([0.0; 3], 0.0));
     let (cos_r, sin_r) = (rot.cos(), rot.sin());
-    // LOT 26: per-vertex albedo overrides (knight eyes/nostrils)
-    // bake into the same color attribute; vertices without an
-    // override keep `mat.color`, so every other mesh is unchanged.
+    // LOT 26: optional per-vertex albedo overrides bake into the same
+    // color attribute; vertices without an override keep `mat.color`.
+    // The infrastructure remains available although no current mesh
+    // produces overrides.
     for (vi, (v, n)) in mesh.verts.iter().zip(mesh.normals.iter()).enumerate() {
         verts.push(GpuVertex {
             pos: xform(*v, scale, cos_r, sin_r, t),
@@ -733,7 +734,7 @@ pub struct GpuContext {
     shadow_cmp: wgpu::Sampler,
     refl_sampler: wgpu::Sampler,
     // Per-size resources (recreated by `ensure_size`).
-    size: u32,
+    size: (u32, u32),
     main_tex: wgpu::Texture,
     main_depth: wgpu::Texture,
     refl_tex: wgpu::Texture,
@@ -814,7 +815,7 @@ fn padded_row_bytes(size: u32) -> u32 {
 }
 
 impl GpuContext {
-    fn init(size: u32) -> Result<GpuContext, String> {
+    fn init(size: (u32, u32)) -> Result<GpuContext, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let mut opts = wgpu::RequestAdapterOptions::default();
         opts.power_preference = wgpu::PowerPreference::HighPerformance;
@@ -1155,7 +1156,7 @@ impl GpuContext {
             shadow_bg,
             shadow_cmp,
             refl_sampler,
-            size: 0,
+            size: (0, 0),
             main_tex: depth_texture(&device, "render3d-placeholder", 1, 1),
             main_depth: depth_texture(&device, "render3d-placeholder-d", 1, 1),
             refl_tex: color_texture(
@@ -1191,29 +1192,31 @@ impl GpuContext {
     /// size changes (the UI keys Renderers by size, but a plain
     /// `render_into` at a new size must still work — same contract
     /// as the software z-buffer resize).
-    fn ensure_size(&mut self, size: u32) {
-        if size == self.size && size > 0 {
+    fn ensure_size(&mut self, size: (u32, u32)) {
+        if size == self.size && size.0 > 0 && size.1 > 0 {
             return;
         }
+        let (width, height) = size;
         let device = &self.device;
         self.main_tex = color_texture(
             device,
             "render3d-main",
-            size,
-            size,
+            width,
+            height,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
-        self.main_depth = depth_texture(device, "render3d-main-depth", size, size);
-        let refl = (size / 2).max(1);
+        self.main_depth = depth_texture(device, "render3d-main-depth", width, height);
+        let refl_w = (width / 2).max(1);
+        let refl_h = (height / 2).max(1);
         self.refl_tex = color_texture(
             device,
             "render3d-refl",
-            refl,
-            refl,
+            refl_w,
+            refl_h,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        self.refl_depth = depth_texture(device, "render3d-refl-depth", refl, refl);
-        let readback_size = padded_row_bytes(size) as u64 * size as u64;
+        self.refl_depth = depth_texture(device, "render3d-refl-depth", refl_w, refl_h);
+        let readback_size = padded_row_bytes(width) as u64 * height as u64;
         self.readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render3d-readback".into()),
             size: readback_size,
@@ -1304,8 +1307,8 @@ impl GpuContext {
 /// success; on any failure the Renderer latches to software (the
 /// caller then re-renders on CPU, fully overwriting `out`).
 pub fn try_render(r: &mut Renderer, params: &SceneParams<'_>, out: &mut [u8]) -> bool {
-    let size = params.size_px;
-    if size == 0 {
+    let size = (params.width_px, params.height_px);
+    if size.0 == 0 || size.1 == 0 {
         return true;
     }
     if r.gpu.is_none() {
@@ -1347,10 +1350,12 @@ fn render_frame(
     params: &SceneParams<'_>,
     out: &mut [u8],
 ) -> Result<(), String> {
-    let size = params.size_px;
+    let size = (params.width_px, params.height_px);
+    let (width, height) = size;
     ctx.ensure_size(size);
     // Keep the stride in sync, exactly like the software path.
-    r.width = size as usize;
+    r.width = width as usize;
+    r.height = height as usize;
     let fen = params.board.to_fen();
     // LOT 21: shadows off skips the shadow pass entirely — no
     // regeneration and `gpu_key` stays at the last generated FEN,
@@ -1359,9 +1364,11 @@ fn render_frame(
     let need_shadow = params.shadows && r.gpu_key.as_ref() != Some(&fen);
 
     let assembled = assemble(r, params);
-    let vp = viewport(params.camera, size);
-    let refl_size = ((size / 2).max(1)) as u32;
-    let refl_vp = mirrored_viewport(&vp, refl_size, params.camera.normalized().zoom);
+    let vp = viewport(params.camera, width, height);
+    let refl_w = (width / 2).max(1);
+    let refl_h = (height / 2).max(1);
+    let refl_vp =
+        mirrored_viewport(&vp, refl_w, refl_h, params.camera.normalized().zoom);
     let light = light_dir();
 
     // --- Shadow pass (only on a FEN change; the texture persists).
@@ -1608,13 +1615,13 @@ fn render_frame(
                 buffer: &ctx.readback,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(padded_row_bytes(size)),
-                    rows_per_image: Some(size),
+                    bytes_per_row: Some(padded_row_bytes(width)),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: size,
-                height: size,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -1637,19 +1644,19 @@ fn render_frame(
     rx.recv()
         .map_err(|_| "readback mapping channel closed".to_string())?
         .map_err(|e| format!("readback map failed: {e}"))?;
-    let padded = padded_row_bytes(size) as usize;
-    let row_bytes = size as usize * 4;
+    let padded = padded_row_bytes(width) as usize;
+    let row_bytes = width as usize * 4;
     {
         let view = ctx.readback.get_mapped_range(..).map_err(|e| format!("get_mapped_range failed: {e:?}"))?;
-        if out.len() < row_bytes * size as usize {
+        if out.len() < row_bytes * height as usize {
             ctx.readback.unmap();
             return Err(format!(
                 "output buffer too small: {} < {}",
                 out.len(),
-                row_bytes * size as usize
+                row_bytes * height as usize
             ));
         }
-        for y in 0..size as usize {
+        for y in 0..height as usize {
             let src = y * padded;
             out[y * row_bytes..(y + 1) * row_bytes]
                 .copy_from_slice(&view[src..src + row_bytes]);

@@ -357,6 +357,15 @@ export component AppWindow inherits Window {
     // size in Rust (`board_size_for` — a binding on root.height
     // here would loop into the window's implicit size).
     in property <length> board-size: 512px;
+    // 2026-12-31 fix: rectangular 3D viewport size, computed in Rust
+    // (`board_3d_viewport_for` — the width/height budgets of
+    // `board_size_for` taken independently, each >=250px). In 3D the
+    // viewport fills the board column (board-display-width/height);
+    // the 2D board stays square on board-size.
+    in property <length> board-3d-width: 512px;
+    in property <length> board-3d-height: 512px;
+    property <length> board-display-width: root.board-3d ? root.board-3d-width : root.board-size;
+    property <length> board-display-height: root.board-3d ? root.board-3d-height : root.board-size;
     // LOT 30: right-panel width in logical px, published by Rust
     // from the splitter drag state (default 372px, clamped
     // 344..520 in Rust; the column binding keeps a 344px floor).
@@ -368,15 +377,15 @@ export component AppWindow inherits Window {
     // board to the panel — keeps the splitter glued to the
     // panel's left edge at every window height, so a drag always
     // moves the panel edge 1:1 (in the height-capped regime the
-    // board column absorbs the leftover, the board itself stays
-    // height-sized and centered inside it).
+    // board column absorbs the leftover, while the board group stays
+    // height-sized and left-aligned inside it (owner request 2026-12-31).
     in property <length> board-column-width: 832px;
-    // LOT 30: when the board is height-capped, the board column
-    // has leftover width; half of it leads the board rows so the
-    // board group stays centered in the column instead of leaving
-    // the whole leftover as a blank between board and splitter
-    // (zero whenever the board is width-capped, the usual case).
-    property <length> board-center-offset: root.board-column-width > root.board-size + 81px ? (root.board-column-width - root.board-size - 81px) / 2 : 0px;
+    // Owner request 2026-12-31: the evaluation strip, board and label
+    // rows are left-aligned in the board column. The old LOT 30
+    // centering spacer is therefore always zero, including when the
+    // board is height-capped; board-column-width and the splitter are
+    // unchanged. Exposed read-only so the Rust UI test can pin offset 0.
+    out property <length> board-center-offset: 0px;
     property <length> board-cell: root.board-size / 8;
     // Software-rendered 3D board frame (Rust refresh_board, cached by
     // signature); empty/transparent while the 2D board is shown.
@@ -1170,14 +1179,14 @@ export component AppWindow inherits Window {
                     // label stays centred on the board (the board
                     // now starts after 18px tick labels + 3px gap
                     // + 22px eval strip + 12px spacing below).
-                    // LOT 30: plus the centering offset when the
-                    // board is height-capped (see the property).
+                    // Owner request 2026-12-31: no additional centering
+                    // offset; the group starts at the column's left edge.
                     Rectangle {
                         width: 55px + root.board-center-offset;
                         height: 0px;
                     }
                     Rectangle {
-                        width: root.board-size;
+                        width: root.board-display-width;
                         height: 26px;
                         border-width: root.top-turn ? 2px : 0px;
                         border-color: #ffcc00;
@@ -1204,14 +1213,10 @@ export component AppWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    // LOT 30: centering offset when height-capped
-                    // (the same leading shift as the label-row
-                    // spacers, so board, labels and eval strip
-                    // stay aligned; zero when width-capped). The
-                    // 12px row spacing after this zero-height
-                    // spacer is part of the shift only at offset
-                    // 0 — the offset is reduced by that 12px in
-                    // the width binding below to compensate.
+                    // Owner request 2026-12-31: the evaluation strip
+                    // starts at the left edge with the board and labels;
+                    // the legacy centering offset is always zero, so this
+                    // spacer contributes no width in height-capped layouts.
                     Rectangle {
                         width: root.board-center-offset > 12px ? root.board-center-offset - 12px : 0px;
                         height: 0px;
@@ -1234,12 +1239,12 @@ export component AppWindow inherits Window {
                         spacing: 3px;
                         Rectangle {
                             width: 18px;
-                            height: root.board-size;
+                            height: root.board-display-height;
                             for t in root.eval-ticks: Text {
                                 text: t.text;
                                 width: 18px;
                                 height: 12px;
-                                y: (root.board-flipped ? t.frac * root.board-size : (1.0 - t.frac) * root.board-size) - 6px;
+                                y: (root.board-flipped ? t.frac * root.board-display-height : (1.0 - t.frac) * root.board-display-height) - 6px;
                                 color: Palette.foreground;
                                 font-size: 9px;
                                 horizontal-alignment: right;
@@ -1248,23 +1253,23 @@ export component AppWindow inherits Window {
                         }
                         Rectangle {
                             width: 22px;
-                            height: root.board-size;
+                            height: root.board-display-height;
                             Rectangle {
                                 width: 22px;
-                                height: root.board-size * root.eval-white-share;
-                                y: root.board-flipped ? 0px : root.board-size - root.board-size * root.eval-white-share;
+                                height: root.board-display-height * root.eval-white-share;
+                                y: root.board-flipped ? 0px : root.board-display-height - root.board-display-height * root.eval-white-share;
                                 background: white;
                             }
                             Rectangle {
                                 width: 22px;
-                                height: root.board-size - root.board-size * root.eval-white-share;
-                                y: root.board-flipped ? root.board-size * root.eval-white-share : 0px;
+                                height: root.board-display-height - root.board-display-height * root.eval-white-share;
+                                y: root.board-flipped ? root.board-display-height * root.eval-white-share : 0px;
                                 background: #191919;
                             }
                             for t in root.eval-ticks: Rectangle {
                                 width: 22px;
                                 height: t.text == "0" ? 2px : 1px;
-                                y: root.board-flipped ? t.frac * root.board-size : (1.0 - t.frac) * root.board-size;
+                                y: root.board-flipped ? t.frac * root.board-display-height : (1.0 - t.frac) * root.board-display-height;
                                 background: #2ec6b6;
                             }
                         }
@@ -1275,8 +1280,8 @@ export component AppWindow inherits Window {
                 // highlights, coordinates) and the arrow strokes
                 // scale from the old 512px / 64px-cell baseline.
                 Rectangle {
-                    width: root.board-size;
-                    height: root.board-size;
+                    width: root.board-display-width;
+                    height: root.board-display-height;
                     for data[idx] in root.squares: Rectangle {
                         visible: !root.board-3d;
                         x: root.board-cell * Math.mod(idx, 8);
@@ -1389,14 +1394,14 @@ export component AppWindow inherits Window {
                     // destination tints are drawn into the frame itself.
                     Image {
                         visible: root.board-3d;
-                        width: root.board-size;
-                        height: root.board-size;
+                        width: root.board-3d-width;
+                        height: root.board-3d-height;
                         source: root.board-3d-image;
                     }
                     TouchArea {
                         visible: root.board-3d;
-                        width: root.board-size;
-                        height: root.board-size;
+                        width: root.board-3d-width;
+                        height: root.board-3d-height;
                         mouse-cursor: pointer;
                         pointer-event(event) => {
                             if (event.kind == PointerEventKind.down) {
@@ -1430,14 +1435,15 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 0px;
                     // LOT 25: 34→55px like the top row (centred on
-                    // the shifted board, see the eval strip).
-                    // LOT 30: plus the centering offset, as above.
+                    // the board, see the eval strip).
+                    // Owner request 2026-12-31: no centering offset;
+                    // board, labels and eval strip remain left-aligned.
                     Rectangle {
                         width: 55px + root.board-center-offset;
                         height: 0px;
                     }
                     Rectangle {
-                        width: root.board-size;
+                        width: root.board-display-width;
                         height: 26px;
                         border-width: root.bottom-turn ? 2px : 0px;
                         border-color: #ffcc00;

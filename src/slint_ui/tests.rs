@@ -748,23 +748,31 @@
 
     #[test]
     fn board_size_tracks_window_and_fixed_charts() {
-        // LOT 30: every assertion below passes the 372px default
-        // panel width, so each result is identical to the pre-LOT-30
-        // constant-489 budget (751 = 1240 - (372 + 117)).
+        // The charts are again the fixed-height (134px) bottom bar,
+        // full-width under the board/panel row (owner decision
+        // 2026-12-31, restoring the pre-board-enlarge layout). The
+        // root vertical budget is back to 322px (24 padding + 30
+        // spacing + 38 command + 36 mode + 134 charts + 60 board
+        // labels/gaps). Every assertion below passes the 372px
+        // default panel width; the width budget remains 489px
+        // (751 = 1240 - (372 + 117)).
+        // Owner evidence at 1650x1040: by_height=718, by_width=1161.
+        assert_eq!(board_size_for(1650.0, 1040.0, false, 372.0), 718.0);
         // Default 1240x820 client: height-limited 498px board.
         assert_eq!(board_size_for(1240.0, 820.0, false, 372.0), 498.0);
-        // +100px of window height all goes to the board row (the
-        // charts bar is fixed), never to the bottom charts.
+        // +100px of window height all goes to the board row; the
+        // fixed charts bar does not grow.
         assert_eq!(board_size_for(1240.0, 920.0, false, 372.0), 598.0);
         // Tall owner window 1240x1238: height allows 916 but the
-        // 372px panel (width budget 751 = 1240-489, LOT 25:
-        // 372 panel + 81 overhang) caps it.
+        // 372px panel (width budget 751 = 1240-489) caps it.
         assert_eq!(board_size_for(1240.0, 1238.0, false, 372.0), 751.0);
         // Width-capped: the promotion row reservation does not
         // shrink it further.
         assert_eq!(board_size_for(1240.0, 1238.0, true, 372.0), 751.0);
-        // Width-capped at 1400 too (911 < 916 height allowance);
-        // the promotion picker reserves its 60px when height-capped.
+        // At 1400x1238 without promotion the width budget (911)
+        // still caps below the 916 height allowance; with the
+        // promotion picker the 60px reservation makes it
+        // height-capped at 856.
         assert_eq!(board_size_for(1400.0, 1238.0, false, 372.0), 911.0);
         assert_eq!(board_size_for(1400.0, 1238.0, true, 372.0), 856.0);
         // Minimum clamp in a tiny client area.
@@ -784,12 +792,64 @@
         assert_eq!(board_size_for(1240.0, 1238.0, false, 450.0), 673.0);
         // Minimum 900px window at the widest panel: width allowance
         // 900 - 637 = 263 (above the 250 floor, below the 318
-        // height allowance at 640px height).
+        // height allowance at 640px height with the 322px budget).
         assert_eq!(board_size_for(900.0, 640.0, false, 520.0), 263.0);
-        // At the default panel the same window stays height-capped.
+        // At the default panel the same window is height-capped:
+        // height allowance 640 - 322 = 318, below the 411 width
+        // allowance (900 - (372 + 117)).
         assert_eq!(board_size_for(900.0, 640.0, false, 372.0), 318.0);
         // Floor still applies when the width allowance goes negative.
         assert_eq!(board_size_for(500.0, 500.0, false, 520.0), 250.0);
+    }
+
+    #[test]
+    fn board_3d_viewport_fills_the_board_column() {
+        // 2026-12-31 fix: in 3D the viewport takes the width and
+        // height budgets independently (1650x1040/372px panel:
+        // 1161x718, where the square 2D board is 718x718; 1240x820:
+        // 751x498 vs 498x498). The height budget is the same 322px
+        // as the square board, so the restored 134px bottom charts
+        // bar shortens the viewport height (width unchanged). A
+        // tall/narrow window is taller than wide instead of
+        // overflowing, and each side keeps the 250px floor. The
+        // promotion reservation hits height only.
+        assert_eq!(
+            board_3d_viewport_for(1650.0, 1040.0, false, 372.0),
+            (1161.0, 718.0)
+        );
+        assert_eq!(
+            board_3d_viewport_for(1240.0, 820.0, false, 372.0),
+            (751.0, 498.0)
+        );
+        assert_eq!(
+            board_3d_viewport_for(1240.0, 1238.0, false, 372.0),
+            (751.0, 916.0)
+        );
+        assert_eq!(
+            board_3d_viewport_for(1240.0, 1238.0, true, 372.0),
+            (751.0, 856.0)
+        );
+        assert_eq!(
+            board_3d_viewport_for(500.0, 500.0, false, 372.0),
+            (250.0, 250.0)
+        );
+        assert_eq!(
+            board_3d_viewport_for(1240.0, 820.0, false, 472.0),
+            (651.0, 498.0)
+        );
+    }
+
+    #[test]
+    fn height_capped_board_group_is_left_aligned() {
+        // Owner request 2026-12-31: a wide, height-capped column must not
+        // insert the old LOT 30 centering spacer. The right-panel width
+        // and splitter inputs remain independent of this zero offset.
+        let ui = AppWindow::new().expect("create board layout test window");
+        ui.set_board_column_width(832.0);
+        ui.set_board_size(498.0);
+        assert_eq!(ui.get_board_center_offset(), 0.0, "height-capped group offset");
+        assert_eq!(ui.get_board_column_width(), 832.0, "LOT 30 column width");
+        assert_eq!(ui.get_board_size(), 498.0, "height-capped board size");
     }
 
     #[test]

@@ -129,13 +129,18 @@ SimpleChess/
 ├── PLAN.md                  ← this file (owner edits intents here)
 ├── AGENTS.md                 ← development rules (menus/languages/versioning/tests)
 ├── assets/pieces/            ← embedded piece PNGs (tools/make_pieces.py)
+├── assets/knight3d.stl        ← embedded reference-STL 3D knight (LOT 32)
+├── assets/icon.png            ← app icon
 ├── run.sh / run.bat          ← launchers (release build on SSD scratch)
 └── src/
     ├── main.rs               ← entry point: Slint window or CLI
     │                           (--selfcheck / --diag / --bench / --match / --console / --port, §5.9)
     ├── app.rs                ← UI-free helpers: saved games, snapshot JSON,
     │                           console dispatch, presets
-    ├── slint_ui.rs           ← Slint window state, handlers, view refresh
+    ├── slint_ui/             ← Slint window state, handlers, refresh
+    │   ├── mod.rs wiring.rs refresh.rs tests.rs
+    ├── ui/simplechess.slint    ← Slint layout definition
+    ├── render3d.rs render3d_gpu.rs ← software 3D renderer + wgpu backend (§6.3)
     ├── board.rs              ← the ONLY file talking to shakmaty (§4.1)
     ├── engine.rs             ← ChessEngine trait, shared types, configurable
     │                           alpha-beta baseline, PRNG (§5)
@@ -148,7 +153,7 @@ SimpleChess/
     │   │   │                     deepseekv41flash1214.rs qwen4basalt.rs
     │   └── singlecore/       ← sequential engines (multicore: false):
     │       │                     argon.rs
-    │       │                     mistral5nanopyroclastsc.rs
+    │       │                     mistral5nanopyroclastsc.rs glimmer.rs (id glimmersc)
     │       │                     museember11sc.rs deepseekv41flash1214sc.rs
     │       │                     qwen4basaltsc.rs
     │       └── random.rs     ← Random engine (match/CLI smoke tests only)
@@ -164,7 +169,8 @@ SimpleChess/
 
 Rules:
 
-- `slint_ui.rs` holds the Slint UI and state; it uses `board.rs` for
+- `slint_ui/` (`mod`/`wiring`/`refresh`/`tests`) with
+  `ui/simplechess.slint` holds the Slint UI and state; it uses `board.rs` for
   anything chess-related, never `shakmaty` directly. `app.rs` holds the
   UI-free shared helpers (saved games, snapshot JSON, console dispatch).
 - `engine.rs` knows nothing about the UI: it receives FEN + parameters,
@@ -550,7 +556,7 @@ one frame, search runs on a dedicated thread.
 | Opponent level 3 (Medium) | 3 | 600 | 1 |
 | Opponent level 4 (Hard) | 3 | 800 | 1 |
 | Opponent level 5 (Advanced) | 4 | 1500 | 1 |
-| Continuous analysis (bar/top-3/coach) | 4 | 1200 | 3 |
+| Continuous analysis (bar/coach) | 4 | 1200 | 3 |
 | Hint button | 4 | 1500 | 3 |
 | Match (fixed-depth budget) | N (for both) | 10_000 (safety ceiling) | 1 |
 | Match (fixed-time budget) | 64 (time wins) | M ms for both | 1 |
@@ -561,7 +567,7 @@ VsEngine's searches on the position are:
 - **Same engine for opponent and analysis** (the common case): **one
   single** search with `purpose = Opponent{level}` but Analysis
   parameters (multipv 3, depth 4, 1200 ms): the `Info`/`Done`
-  candidates feed bar, top-3 and coach, **and** the opponent's move
+  candidates feed bar and coach, **and** the opponent's move
   is chosen from `Done` by applying the level rule (§5.7) to the
   complete root-move list of the last completed depth (not just the
   exposed top-3).
@@ -869,20 +875,10 @@ that engine can find.
 
 ### 5.8 Thread and lifecycle (operational summary)
 
-1. `app.rs` creates the two `mpsc` channels and the
-   `Arc<AtomicBool>`, spawns the thread: `while let Ok(cmd) = rx.recv()` loop.
-2. `Search(req)`: `cancel.store(false)`; if `req.request_id` differs
-   from the last seen, proceed; create the engine from `req.engine_id`,
-   run the search (§5.3 root for the baseline); send `Info` at every
-   completed depth and `Done` at the end.
-2bis. `StartMatch(req)`: run `match::run_match` (§6.6) translating
-   progress into `Match*` events; honor `cancel` between moves and
-   inside every search (via `SearchContext`).
-3. `Quit`: drain, exit the loop, terminate the thread.
-4. The UI, every frame, `try_recv`s all available events and applies
-   those with the current `request_id` (§4.3).
-5. The FEN arrives as a string and is reloaded into a `Board` in the
-   thread: no `Board` sharing across threads, no locks.
+Superseded: the former single-shared-cancel summary in this section is
+obsolete. Thread lifecycle, per-request cancel tokens (the engine thread
+only reads its token and never resets it) and stale-event discarding are
+defined in §5.1, which is normative here.
 
 ### 5.9 Engine registry, configurations and headless CLI
 
@@ -911,27 +907,12 @@ Registration
 history (which app version stamped which engine) is in
 `CHANGELOG.md`.
 
-Adding another AI's engine = this checklist, nothing else:
-
-1. Two files with `info()` (id/name/author/struct/file names derived
-   from the writing AI model's name) and
-   `search()` honoring `SearchContext::tick()`:
-   `src/engines/multicore/<id>.rs` (id `<id>`, `multicore: true`,
-   parallel across all available CPU cores with a deterministic merge,
-   ENGINE_SPEC.md §3.11) and the mandatory single-core twin
-   `src/engines/singlecore/<id>sc.rs` (id `<id>sc`,
-   `multicore: false`, same search/evaluation sequentially; owner
-   request 2026-12-22 — both versions are required).
-2. Two registration lines in `engines/mod.rs::all_engines` +
-   `create_engine` (one per variant). Lowercase id without spaces,
-   never renamed later.
-3. `cargo test` green: the §9 conformance test loops over **all**
-   registered engines (mate in 1, free queen, always-legal chosen
-   move, complete valid ranking on a tiny deadline) with no changes
-   needed.
-4. `TODO.md` row closed with `Verified:` and a `CHANGELOG.md` note
-   (id, author, engine version). Bump the *engine* metadata version
-   on every playing-behavior change.
+Adding another AI's engine follows the landing checklist in
+`AGENTS.md` §Engine modules (two files + registration, `cargo test`
+conformance loop covering the new engine automatically, TODO row closed
+with `Verified:` and a `CHANGELOG.md` entry with id/author/version, engine
+version bumped on every playing-behavior change). The match fairness
+invariants below are normative here and unchanged.
 
 Headless CLI (`main.rs` parses args **before** opening the window;
 diagnostic surface in English, never localized):
@@ -1010,7 +991,6 @@ window bounds persist in settings (AGENTS.md §Persistence). Layout:
 │ [New game ▾ color] [Undo] [Flip] [Hint]                      │  command bar
 │  Mode: ● Against engine ○ Engine vs Engine ○ Analysis        │
 │        ○ Two players ○ Tournament                            │
-│  Difficulty: [Beginner|Easy|Medium|Hard|Advanced]            │
 │  Opponent engine: [Qwen4 ▾]   Analysis engine: [Qwen4 ▾]     │
 ├──────────┬───────────────────────────────────┬───────────────┤
 │          │                                   │  Status:       │
@@ -1101,10 +1081,18 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
   "Human" for a human-driven one (both sides in Analysis/Two players;
   in Engine vs Engine and Tournament the current game's assignment, or
   the selected pair before the first game starts).
-- Slint window layout (owner request, 2026-12-16): the bottom
-  charts strip has a fixed height (20px titles + 4px + 110px plots)
-  and the board row is the resizable band — the board scales square
-  to the board row's height, clamped (250px minimum) by the window
+- Slint window layout (owner request, 2026-12-16; restored by owner
+  decision 2026-12-31 after the board-enlargement experiment): a
+  fixed-height bottom charts bar (134px: 20px title + 4px + 110px
+  plot per column; the score chart column only in Tournament mode,
+  the evaluation chart full-width otherwise) sits under the board/
+  panel row, and the board row is the resizable band — the board
+  scales square to the board row's height. The vertical budget
+  outside the board is 322px (root padding 24 + root spacing 30,
+  i.e. 3x10 + command row 38 + mode row 36 + bottom charts bar 134 +
+  board label rows/gaps 60; the promotion picker still adds 60px),
+  clamped
+  (250px minimum) by the window
   width less the right panel's width (372px by default: 12px column
   padding + 360px content — the single-line header row of LOT 25
   §6.3: 54+68+74px per-label chips + 5×4px spacing + 144px values;
@@ -1208,9 +1196,10 @@ ew-resize cursor). The board column takes the rest of the client
 width explicitly (horizontal stretch alone would hand the
 leftover of a height-capped board to the panel, freezing the
 splitter), so the panel edge tracks the drag 1:1 at every window
-height — when height-capped the board stays its height size,
-centered in the wider board column (half the leftover leads the
-board rows), and only the panel moves.
+height — when height-capped the board stays its height size and the
+board group remains left-aligned in the wider board column (owner
+follow-up 2026-12-31; the old centering spacer is zero), and only the
+panel moves.
 Dragging it resizes the right panel between
 344px and 520px (372px default; the column keeps a 344px
 layout safety floor); the window's right edge is fixed, so
@@ -1243,44 +1232,9 @@ live game/search state (standings, match, thinking) first, then the
 interpretative coach, then the stable position facts (opening,
 material), with the history at the bottom.
 
-**Compact pinned header (owner request 2026-12-30, LOT 22)**:
-the pinned header above the pre-Multi-core divider is vertically
-optimized so the scroll viewport below shows more (target: at least
-60 px less from the title to that divider at equal window size, with
-no loss of readability and no truncated label/value at the 344 px
-column minimum in any of the five languages). The chosen layout is
-two rows — the composed status sentence on its own row, then Score
-and Depth side by side — because the single-row variant (status text
-plus both rows on one line) cannot be kept truncation-free: the
-status sentence legitimately varies in length (check, mate and
-forfeit texts wrap in the full-width box) and must never be split.
-Concretely: the title drops from 20 px to 18 px; the header elements
-(title, status box, Score/Depth row) form one group with 3 px
-internal spacing; the pinned column spacing drops from 8 px to 6 px;
-the status box keeps its full width and its soft panel look but its
-vertical padding drops from 6 px to 2 px (horizontal padding 8 px),
-so ordinary one-line statuses ("Turn: White" and its EFIGS variants)
-occupy one line and only long check/forfeit texts grow the box by
-wrapping, exactly as before. Score and Depth share one row as two
-chip+value groups (`HorizontalLayout`, 8 px between the groups,
-6 px between a chip and its value): the 88 px chip width is
-unchanged, and at the 332 px usable header width (344 px column
-minus 12 px outer padding) the row is
-`88 + 6 + value + 8 + 88 + 6 + value`, leaving two 68 px value
-slots — ample for the short numeric values (signed centipawns,
-`M12`-style mates, one-digit depths) while the longest header chip
-labels (es *Profundidad*/*Puntuación*, fr *Profondeur*, it
-*Profondità*/*Punteggio*: fitted in the same 88 px chip since LOT 12)
-keep fitting with the lot-12 paddings. Header chips are 28 px tall
-instead of the standard 32 px control height (a `LabelChip`
-property, default 32 px everywhere else); the value texts stay
-14 px/600, right-aligned in their slot and wrapping rather than
-truncating, so a hypothetical long value grows the row instead of
-clipping. When the score is hidden (`show-score` off) the whole
-Score/Depth row is absent, as before. The 14 px scrollbar gutter
-stays reserved only inside the scrollable body, the 344 px column
-minimum and every scroll-section layout are untouched: the saved
-pinned height goes entirely to the scroll viewport.
+**Compact pinned header (LOT 22)** — superseded by LOT 25 (see
+CHANGELOG/git history): the single-line Turn+Score+Depth header paragraph
+below (LOT 25) is normative.
 
 **Turn InfoRow, conditional message row, no board tooltip and the
 VsEngine opponent selector (owner request 2026-12-30, LOT 23)**:
@@ -1321,28 +1275,13 @@ existing `app.engine` label rather than the full `app.opponent_engine`
 menu title: at the fixed 88 px chip width the full title clips
 (measured on the GUI 2026-12-30 — EN shows "Opponent engi", FR/IT
 worse), while the Game-menu title keeps the whole wording. The
-Analysis engine remains
-selectable from the Game menu only (no panel combo, standing
-decision — superseded for Analysis mode by LOT 24 below).
+Analysis engine selector in Analysis mode is defined by LOT 24 below
+(and kept by LOT 25).
 
-**Single-row Turn+Score+Depth measured infeasible; Analysis-mode
-engine combo (owner requests 2026-12-30, LOT 24)**: (1) The request
-"Turn, Score and Depth on the same row" was measured before coding
-(PIL lot-12 method, 12 px semibold labels / 14 px semibold values,
-calibrated against the rendered GUI within 1–2 px at the 344 px
-column minimum, 332 px usable). Per-field chip minima (longest of the
-five languages + 14 px chip padding/border): Turn 60 px (fr *Trait
-aux*, 46 px), Score 74 px (es *Puntuación*, 60 px), Depth 80 px (es
-*Profundidad*, 66 px). With the row spacing already reduced 6→4 px
-(the only admitted compromise) the values have 98 px: the turn colour
-alone takes 51 px in de (*Schwarz*, measured on the GUI), 45 px in es
-(*Blancas*), before score ("+0.40", 37 px; bounded "+12.34", 43 px)
-and depth ("64", 16 px) — the DE normal-state total is 338 px > 332,
-and the check state (turn value + localized `app.check` suffix, de
-"Schwarz — Schach!" 121 px measured) totals 389–408 px in every
-language. Truncating labels/values or splitting the layout by
-language is not acceptable, so the LOT 23 layout stays exactly as it
-is: Turn row (88 px chip), conditional message row, Score+Depth row.
+**Single-row Turn+Score+Depth measured infeasible (LOT 24)** —
+superseded by LOT 25 (see CHANGELOG/git history): the 372px column and
+single-line header below (LOT 25) are normative.
+
 (2) "In Analysis the engine selection is missing too": in Analysis
 (mode 2) the pinned header gains a combo row right after Multi-core
 (where Opponent sits in mode 0): an 88 px chip carrying the existing
@@ -1393,110 +1332,38 @@ with the LOT 25 tick-label overhang of §6.2); at the 900px minimum
 window the board remains height-capped at 318px (640px height),
 above the 250px floor, and the 372px column is never eclipsed.
 
-**Glossy-glass 3D pieces (owner request 2026-12-30, LOT 22)**:
-both the software rasterizer and the wgpu backend shade the pieces
-as glossy glass — sharp, brilliant speculars with a bright Fresnel
-rim at the silhouettes — without any real transparency or
-refraction (no transparent pass, no transmission: the look is
-purely the specular/Fresnel terms below). Piece materials become:
-white pieces `#f6ecd4` (246, 236, 212), metallic 0.18, roughness
-0.08; black pieces `#17171d` (23, 23, 29), metallic 0.15,
-roughness 0.06 — near-dielectric values (the F0 tint formula
-`0.04*(1-metallic) + albedo*metallic` is unchanged, so the base
-color is no longer mirrored into the specular like the old
-0.55/0.70 metallics did). The Blinn-Phong specular keeps its
-shininess derivation `2/r² − 2` clamped to [4, 128] (both piece
-roughnesses now hit the 128 cap, giving narrow highlights) and
-gains an explicit per-material specular scale: 1.30 for the pieces
-(the legacy 0.55 everywhere else) plus a Fresnel rim term
-`rim * (1 − N·V)³` with rim weight 0.35 for both piece colors
-(0 on tiles, base and arrows), added neutral-white and multiplied
-by the shadow factor like the other specular term, so piece edges
-glow against dark squares without flattening the base color and
-shadowed piece parts keep the LOT 19 ambient residual. Tiles, the
-board base and the flat arrow overlay keep their exact previous
-materials and shading; planar reflections on the board tops are
-unchanged (the reflected pieces use the same updated albedos
-through the existing Lambert-only reflection pass). The rim and
-specular-scale values travel as one extra per-vertex attribute on
-the GPU path, so the WGSL and software formulas and constants stay
-identical by construction.
+**Glossy-glass 3D piece materials (current values; supersedes LOT 22/27,
+see CHANGELOG/git history)**: both backends (software rasterizer and wgpu)
+shade the pieces as glossy glass with no real transparency, refraction or
+transmission. White pieces `#f6ecd4`, metallic 0.30, roughness 0.04,
+specular scale 2.1; black pieces `#17171d`, metallic 0.35, roughness 0.035,
+specular scale 2.4 (the Blinn-Phong shininess `2/r² − 2` clamps at 128).
+Both piece colors carry a Fresnel rim term `rim * (1 − N·V)³` — `WHITE_RIM`
+0.45 / `BLACK_RIM` 0.40 in `src/render3d.rs` — plus the analytic env term:
+sky [0.20, 0.25, 0.34] / ground [0.10, 0.08, 0.06] gradient over the reflected
+view vector plus a warm strip, weighted by the per-material env factor
+0.55 (white) / 0.45 (black) and tinted by `0.35 + 0.65*albedo`. Tiles, the
+board base and the arrows keep rim 0 and env 0.0 (legacy specular scale
+0.55 elsewhere); planar board-top reflections are unchanged.
 
-**White halo reduction around the 3D pieces (owner report
-2026-12-30, LOT 29)**: the LOT 27 env term plus the 0.65 Fresnel
-rim read as a bright halo sewn onto every piece silhouette — at
-grazing pixels (NdotV→0) the Schlick Fresnel tends to 1 and the
-env contribution (≈0.35–0.5 luminance from the sky
-[0.45, 0.55, 0.70] / ground [0.22, 0.16, 0.11] / warm strip) is
-added regardless of the dark background behind the piece,
-worst on the black pieces. Retune (no redesign): ENV_SKY darkens
-to [0.20, 0.25, 0.34], ENV_GROUND to [0.10, 0.08, 0.06], the strip
-color scales ×0.55 to [0.55, 0.451, 0.319]; the per-material env
-factor becomes 0.55 (white pieces) / 0.45 (black pieces);
-the Fresnel rim drops 0.65→0.45 (white) / 0.40 (black) — split
-per material because the GUI measures showed a shared 0.45
-left the black contour-band excess at −40% (short of the
-target below) while a shared 0.40 dropped the white highlight
-count to 43.8% of LOT 27, and the rim is already a
-per-material/per-vertex field on both backends; and the env
-term is tinted by the base albedo through the per-channel
-factor `0.35 + 0.65*albedo` (identical formula in the software
-rasterizer and the WGSL), so reflections on the black pieces
-darken with their base instead of staying white. Specular
-scales (2.1/2.4) and roughnesses (0.04/0.035) are unchanged —
-the sharp highlights stay — and tiles/base/arrows keep env
-0.0. Target: the black pieces' contour-band excess luminance
-over their interior at the default pose down ≥45% against the
-pre-LOT-29 GUI measure (band 52.23, interior 29.58, excess
-22.65 before), with the white specular highlight pixel counts
-≥50% of the LOT 27/28 measured values (118 of 233 after).
+**White halo reduction (LOT 29)** — the retune rationale and GUI targets
+are in CHANGELOG/git history; the current rim/env values it set are in the
+merged materials paragraph above.
 
-**Flush knight nostrils and sunk eyes (owner report 2026-12-30,
-LOT 29 extension)**: the dark nostril spheres (r1.4 at
-(±5, fwd 18.3, z 28)) float detached below the loft muzzle —
-the loft has no surface at (±5, z 28) (the S8 ring at x=±5.2
-spans z≈30.5–35.5; the muzzle narrows to a=3.5 at S9), so the
-spheres hang in air beside/below the tip and read as two black
-balls. They are replaced by flat dark discs (r1.3) lying flush
-on the real muzzle surface: centred on the S9→S10 lateral quad
-of the loft (bilinear centre of the ring points
-(±3.5, 17.58, 29.4) / (±3.5, 21.42, 32.6) / (±1.5, 20.85, 30.35) /
-(±1.5, 20.15, 29.65) — centre (±2.5, 20.0, 30.5), outward normal
-(±0.576, 0.533, −0.620)), axis along
-that quad's outward normal (the flush direction on the loft
-tip; the earlier bevel-prism framing does not apply to the
-shipped loft), front face +0.3 mm along the normal from the
-surface, back embedded −0.8 mm inside the head. The eyes
-(r1.9 spheres centred 0.4 mm outside the S5 side plane, more
-than a hemisphere proud) are sunk 0.5 mm (centres |x| 8.4→7.9)
-under the same check. Head/whole-knight triangle counts drop
-accordingly (discs 2×40 replace spheres 2×60).
+**Flush knight nostrils and sunk eyes (LOT 29 extension)** — superseded
+by LOT 32 (see CHANGELOG/git history): the procedural loft knight is
+replaced by the embedded reference-STL knight defined below (*Classic
+squared Staunton 3D knight*); the loft construction is no longer shipped.
 
-**3D drag performance (owner report 2026-12-30, LOT 29
-extension)**: orbiting felt very slow. Measured first (release
-bench, min-of-3 warm frames): software full/preview frames are
-17.7/12.8 ms at 512px, 33.8/25.2 ms at 768px (the ~751px board
-at a 1240px window), 44.4/33.3 ms at 900px; wgpu is 0.7–0.9 ms
-at every size. The per-frame host upload (fresh `Vec` +
-`SharedPixelBuffer` + copy) measured 0.85 ms at 768px (1.14 ms
-at 900px) — over half the wgpu frame time. Two fixes, both
-drag-path only with the settled frame untouched: (1) an orbit
-pointer-move (and a 3D wheel tick) now refreshes the board
-branch alone (`refresh_board`) instead of the full 9-group
-`refresh()` it ran on every pointer-move event; press/release/
-cancel and the 10 ms poll keep the full path, so the settled
-frame after release is unchanged. (2) The 3D frame slot keeps
-a persistent pixel buffer keyed by size and renders straight
-into it (the UI image's clone is dropped first so the buffer
-storage is reused in place, no copy-on-write); the preview
-quality during drags (no reflection pass, 1-tap shadows,
-LOT 27) is unchanged, and since the 768px preview frame
-measures 25.2 ms — under the ~33 ms budget — the env term
-stays on in preview and no reduced-resolution drag pass is
-added. The command bar also carries a "3D" toggle button
-(mirroring View → *3D board* through the same `root.board-3d`
-property and `toggle-board-3d` callback; accent-green pressed
-look while 3D is on).
+**3D drag performance (current behavior)**: while an orbit drag is in
+flight, frames render in preview quality (no planar-reflection pass,
+single-tap shadows) throttled to at most one per 16 ms (see *Drag preview
+rendering* below); an orbit pointer-move or wheel tick refreshes the board
+branch alone, and the frame slot reuses a persistent pixel buffer. The
+settled frame after release always renders at full quality. The command
+bar also carries a "3D" toggle button mirroring View → *3D board* through
+the same `root.board-3d` property and `toggle-board-3d` callback, with an
+accent-green pressed look while 3D is on.
 
 **Pinned header**: the controls above the scroll body keep their
 order; *Multi-core*, the engine combos (*Opponent* in VsEngine, LOT
@@ -1549,12 +1416,27 @@ the 3D board zooms (zoom factor clamped to [0.55, 3.0], 1.0 = the
 fitted view; cropping at the canvas edges above 1.0 is expected).
 Orbiting keeps a constant angular distance from the observer: the
 camera pivots around the board center (0, 0, square-top plane) at a
-fixed orbit distance, and the focal length is fixed for every pose at
-zoom 1.0 — calibrated once on the worst case (diagonal azimuth 45°,
-elevation 80°, king crowns on the corner squares included) so the
-whole board fits the canvas at every allowed pose without per-pose
-focal breathing while rotating. Zoom is session state only and is not
-persisted. In 3D the board has
+fixed orbit distance.
+In 3D only, the viewport now fills the whole board column:
+rectangular, with width = the `board_size_for` width budget
+(`width - (panel_width + 117)`) and height = its height budget
+(`height - 322 - promotion`), each clamped to >= 250px (at the
+default 372px panel: ~1161x718 at a 1650x1040 client and ~751x498 at
+1240x820, replacing the square 718x718 / 498x498; the restored
+134px bottom charts bar shortens the viewport height, width
+unchanged; a tall/narrow
+window gets a taller-than-wide viewport instead). The 2D board is
+unchanged and stays square. The focal length at zoom 1.0 is now fit
+per pose on the real aspect: the minimum over the LOT 18 fit set
+(base corners, field corners, king tops on the corner squares) of
+the width/height constraints, with a 0.98 margin, times the wheel
+zoom — so the entire board fits the rectangular viewport at every
+allowed pose (azimuth 0..360, elevation 10..80), never cut at
+zoom 1.0, and visibly larger in wide windows (and at the default
+pose generally). Trade-off, accepted on owner request: orbiting
+may breathe slightly (the focal length follows the pose fit), the
+LOT 18 constant-focal guarantee is retired. Zoom is session state
+only and is not persisted. In 3D the board has
 no file/rank coordinate labels and no hanging-piece dots (declared v1
 limitation); the promotion picker, turn labels and history browsing
 work unchanged.
@@ -1643,60 +1525,28 @@ reflection pass on either backend and a zero reflection blend
 on the board tops. The settings are inert while the 2D board is
 shown.
 
-**Classic squared Staunton 3D knight** (owner feedback 2026-12-30,
-LOT 27, superseding the LOT 26 anatomical loft below): the knight
-head is a classic chess-piece silhouette, not a naturalistic animal —
-a loft along the neck spine (owner follow-up 2026-12-30: two
-distinct ears and a thinner muzzle; redrawn and verified in
-SolidCraft with zero real interferences): eleven stations S0..S10
-along the centreline curve from the base up over the poll and down
-the face to the muzzle (centres (fwd,z) from (-9, 4) to (20.5, 30),
-semi-axes a lateral / b along the in-plane perpendicular
-B=(-tz,tf) from the neighbouring-station tangent), each ring a
-chamfered rectangle (corner cut c=2.0, 8 points) swept with flat
-faceted shading so the head reads carved/square, never organic.
-Two distinct cone ears (r3.6, h9.5) stand on the poll (bases at
-(+-5.5, fwd -1, z 44), axis tilted back and outward); four mane
-spheres (r3.6) sit inset along the crest at S0..S3 (centres offset
-back by b-1.5 from each station, not protruding beads). Subordinate
-details: dark inset eyes (r1.9 at (+-8.4, fwd 8, z 43) — on the
-narrower loft head, hence closer in than the v2 prism's +-10.2) and
-nostrils (r1.4 at (+-5, fwd 18.3, z 28)) using the LOT 26
-per-vertex dark albedo on both backends. The turned base is the
-dia.-32 profile. Limits from the mesh vertices: head forward
-~+23 mm (the diagonal b-axis ring corners at S8/S9; station tips
-reach fwd 20.5), backward ~-21 mm (lowest inset mane sphere),
-top z ~53 (cone ear tips, the highest points); whole piece
-|x| <= 16 mm (dia.-32 base), so no overlap with neighbouring
-pieces on a 50 mm square at startpos (muzzle advance ~21 mm vs a
-pawn 50 mm away); whole knight 884 triangles
-(400-1200 budget, far below the loft's 2856). Black is the exact
-y-mirror of White (positions negated per index, winding swapped).
-The concave profile caps are triangulated by ear-clipping with a
-test that the summed triangle area equals the polygon area within
-a documented tolerance — a centroid fan is not acceptable for this
-concave silhouette.
+**Classic squared Staunton 3D knight** (owner request 2026-12-31,
+LOT 32, superseding the LOT 27 procedural loft): the complete knight
+is an embedded binary STL asset derived from an owner-provided
+reference STL and quadric-decimated to 1200 triangles. The source
+mesh is uniformly scaled to 53.0 mm total height, rotated so the
+muzzle faces +Y for White, centred on the base axis in XY, and placed
+with zmin = 0. Follow-up owner screenshot 2026-12-31: asset yaw corrected
+180 degrees; the pinned max-Y/muzzle-height assertion checks the direction,
+while visual confirmation remains pending. The total footprint stays within
+36 mm per axis and
+|x| <= 18 mm, so neighbouring pieces on a 50 mm square do not overlap.
+White uses the loaded mesh unchanged; Black is its exact Y mirror
+(positions negated per index, winding swapped, normals recomputed).
+The STL triangle soup uses flat faceted shading, with no separate
+turned base or procedural ears, mane, eyes and nostrils. The mesh
+budget remains 400-1200 triangles; the previous procedural knight
+was 844 triangles. No 2D piece PNG, chess logic, engine or l10n
+behavior changes.
 
-**Glossy glass piece materials + analytic env reflections** (owner
-request 2026-12-30, LOT 27 extension): the piece materials become
-even more glass-like on both backends (software rasterizer and
-wgpu/WGSL, identical constants and shading formulas): roughness
-white 0.04 / black 0.035 (shininess still clamped at 128, so
-highlights are tighter), specular scale 2.1 (white) / 2.4 (black),
-metallic 0.30 (white) / 0.35 (black), Fresnel rim coefficient 0.65.
-On top of the existing specular + rim terms, pieces gain an
-analytic environment reflection (no texture): `env(R)` with
-R = the view vector reflected about the surface normal — a
-sky/ground gradient (warm dark ground to blue-grey sky over R.z)
-plus a soft warm strip light (`pow(max(dot(R, stripDir), 0), 6)`) —
-weighted by the Schlick Fresnel (F0 derived from metallic exactly
-as for the specular term) times a per-material `env` factor
-(pieces 1.0, tiles and board base 0.0, so the existing planar tile
-reflections are not doubled; arrows stay flat). Final constants
-are tuned against GUI screenshots: highlights must be sharp and
-present without blowing out to flat white, and the black pieces
-must stay shape-readable (readability wins over more reflections).
-There is still no real transparency, refraction or transmission.
+**Glossy-glass materials + env reflections (LOT 27)** — superseded:
+the current piece material values (LOT 29 rim/env) are defined once in the
+merged materials paragraph in §6.3 above (supersedes LOT 22/27).
 
 **Drag preview rendering** (owner report 2026-12-30, LOT 27 perf
 extension: "è diventato estremamente lento il rendering" during
@@ -1708,10 +1558,8 @@ math unchanged); destination tints are cached by (display FEN,
 selected, move-colors) instead of recomputed per tick. The frame
 signature carries the preview flag, so the settled frame after
 release always renders at full quality (shadows, reflections,
-PCF); outside a drag nothing changes. Measured at 768px software:
-full-quality warm frame 32.4 ms vs preview warm 24.0 ms (no
-reflection pass run), so no reduced-resolution drag pass was
-needed. The shadow-map FEN cache, picking, camera/zoom math, the
+PCF); outside a drag nothing changes. The shadow-map FEN cache,
+picking, camera/zoom math, the
 glass materials and the 2D path are untouched.
 
 ### 6.4 Command bar and settings
@@ -1722,8 +1570,9 @@ Buttons: *New game* (color menu: White/Black/Random),
 *Flip*, *Hint* (forces an Analysis search and draws the arrow on the
 best move, §7.1).
 
-Difficulty: 5 radio buttons or a 1–5 slider:
-`Beginner · Easy · Medium · Hard · Advanced` (§5.2/§5.7). Default: Medium (3).
+There is no Difficulty control (removed 2026-12-28): opponent strength
+is set by the header *Budget*. The internal 5-level opponent contract
+remains an engine mechanism only (§5.2/§5.7), not user-visible UI.
 
 Toggles (checkboxes): *Automatic analysis*, *Coach*,
 *Visual hints* and *Destination colors* are `View` menu items, all
@@ -1740,9 +1589,10 @@ settings): *Opponent engine* for VsEngine (default `qwen4basaltsc`) and
 *Analysis engine* for analysis/coach/hint (§5.2), default `auto`:
 in *Engine vs Engine* and *Tournament* modes `auto` follows the second
 match engine (`match_black`), otherwise the first engine of the active
-core pool (`qwen4basaltsc` by default with multi-core off). The analysis engine
-is selected only from the Game menu (menu item *Auto* + engines); the
-panel has no analysis dropdown. The Game menu shows only the engine
+core pool (`qwen4basaltsc` by default with multi-core off). The analysis
+engine is selected from the Game menu (*Auto* + engines) and, in Analysis
+mode, from the mirrored pinned-header panel combo (§6.3, LOT 24). The Game
+menu shows only the engine
 selectors of the active mode: *Opponent engine ▸* (radio) in VsEngine;
 *White engine ▸* and *Black engine ▸* radio submenus in *Engine vs
 Engine* and *Tournament*, mirroring the panel *White* / *Black* combos;
@@ -1758,54 +1608,18 @@ reductions, tapered evaluation, …). Right-column sections are separated by ful
 full-width `TurquoiseDivider`s in the pinned header.
 
 **Match controls** (visible in *Engine vs Engine* and *Tournament*
-modes): *White* [selector], *Black* [selector],
-*Budget* [Fixed depth 1/2/4/8 | Fixed time
-0.5s/1s/2s/4s/8s/16s per move, shown in seconds], *Speed*
-[Instant|Watch 500 ms|Calm 1500 ms], *Play* / *Pause* transport with
-Pause visible in every mode. *Games* [2|4|8|16|32|64|128], the
-`Game x/N` progress line and the cumulative score-by-game chart exist
-only in *Tournament*; *Engine vs Engine* runs a single game (its right panel
-has no Standings section: standings composition is shown in
-*Tournament* only). There is no Stop button in any mode: the transport
-is Play/Pause only; *New game*, *Load FEN*, the console `stopmatch`
-command and mode changes stop or pause runners internally per the
-rules below. Switching away from *Engine vs
-Engine* while its single game is running stops the single-game runner
-at the current position (board and move list are preserved, `fen_stack`
-stays aligned so Undo and further moves work immediately in the human
-modes); pressing Play again continues from the current board. Leaving
-*Tournament* while its series is running only pauses the runner in the
-background (the series is never lost behind human modes and resumes or
-stops when returning to *Tournament*; while it is paused there the
-board stays frozen). Play is enabled when no background-frozen
-Tournament runner owns the board and no match is running unpaused
-(`!match_background_frozen() && (!match_running || match_paused)`): in
-*Engine vs Engine* it starts one fresh game from startpos
-at startpos/terminal or continues the current position keeping its move
-list, in *Tournament* it starts a fresh series (or resumes a paused
-one), and pressing Play from *VsEngine*, *Analysis* or *Two players*
-switches to *Engine vs Engine* and runs the single-game/continue logic;
-resuming a paused Tournament runner returns to *Tournament*. In
-*Tournament* the right panel shows the Standings section (points per
-engine and finished games' results); *Engine vs Engine* shows no
-Standings section; the board is read-only (clicks ignored, message in
-the status bar) and *Undo* is disabled.
-
-**Engine changes apply immediately while playing**: selecting a
-different *White engine* or *Black engine* while a match owns the
-current mode restarts it with the new pairing — a fresh single game
-from startpos in *Engine vs Engine*, a fresh series (standings reset,
-configured *Games*, new engine ids in PGNs) in *Tournament*; a
-background-paused *Tournament* series in another mode is not
-restarted. In *VsEngine* changing *Opponent engine* while the opponent
-is to move cancels the pending opponent search and restarts it with
-the new engine. Toggling *Multi-core* maps each selected engine to its
-single/multi-core twin when one exists (qwen4basalt <-> qwen4basaltsc), otherwise
-to the first engine of the active pool. Changing *Analysis engine*
-(explicit or `auto`) or the *Multi-core* pool while a match runs
-updates the live runner's evaluator so the next evaluated move uses
-the new engine; `auto` follows the runner's actual Black engine even
-while a background-paused Tournament is frozen in another mode. The
+modes): *White* / *Black* selectors, *Budget* (depth 1/2/4/8 or time
+0.25s–64s per move, presets in `src/app.rs`), *Speed*
+[Instant|Watch 500 ms|Calm 1500 ms], and the *Play* / *Pause* transport
+(Pause visible in every mode; there is no Stop button). *Games*
+[2|4|8|16|32|64|128], the `Game x/N` progress line, the cumulative
+score-by-game chart and the Standings section exist only in *Tournament*;
+*Engine vs Engine* runs a single game and shows no Standings. The board
+is read-only while a match owns it (clicks ignored) and *Undo* is disabled.
+Transport behavior (Play/Pause semantics, stop on New game / Load FEN /
+`stopmatch` / mode change, background-paused Tournament), immediate
+engine/budget changes while a runner is live, and the live-budget pause
+on Budget change are defined once in §6.6 and are normative there. The
 §5.9 fairness invariants (equal budgets, alternating colors, fresh
 instances) are unchanged.
 
@@ -1830,7 +1644,8 @@ game never breaks.
    a search on the new position per rule 1. It is the only search per
    position (§5.2).
 3. On every `Info`/`Done` with the current `request_id`: update bar,
-   top-3, `search_depth`, and (if the search was on the position just
+   `search_depth` (best move + PV in Engine thinking, §6.3), and (if the
+   search was on the position just
    played by the user) the coach sentence. On `Done`: if we are in
    VsEngine **and** it is now the engine's turn (opponent color),
    play `chosen_uci` with `play_uci` (push FEN onto the stack
@@ -1884,9 +1699,12 @@ In *Tournament*, the match panel shows the per-game White/Black
 assignment, the standings, and a cumulative score-by-game chart (one
 line per engine, updated live as games end and final at match end).
 The per-ply evaluation chart (pinned in matches, also shown in
-human modes, and in the Slint UI always visible — an empty axes
-frame before the first recorded evaluation, owner request
-2026-12-14) traces two White-perspective centipawn series on one
+human modes, and in the Slint UI in the bottom charts bar under the
+board/panel row, full-width when the score chart is absent — an
+empty axes frame before the first recorded evaluation, owner
+request 2026-12-14; bottom-bar placement restored by owner
+decision 2026-12-31) traces two
+White-perspective centipawn series on one
 shared scale: the designated engine's evaluation (green) and the
 material balance (§7.6 values, red, with a legend carrying the current
 material value), point-aligned ply by ply (recorded at the same points
@@ -1945,7 +1763,7 @@ pub enum MatchBudget { FixedDepth(u32), FixedTimeMs(u64) }
 pub struct MatchRequest {
     pub match_id: u64,
     pub engine_a: EngineId, pub engine_b: EngineId,  // "a" is White in game 1
-    pub games: u32,                                  // UI: 2|4|8|16
+    pub games: u32,                                  // UI presets: 2|4|8|16|32|64|128
     pub start_fen: String,                           // same for every game
     pub budget: Arc<Mutex<MatchBudget>>,             // identical for both (§5.9); live-updated by the GUI at the budget-change pause
     pub max_plies: u32,                              // default 200
@@ -2064,12 +1882,9 @@ The *Hint* button (visible on the user's turn or in Analysis) sets
 draw the green arrow on candidate 1 and show its PV in the "line"
 row (§6.3). If `analysis_on` is already active you may reuse the
 latest candidates without a new search: pick the simpler path and
-document it with a comment. The keyboard shortcut `H` triggers the
-same action (owner decision 2026-12-30): bare `h` and `shift+h` (`H`)
-both work, and the Game menu shows the `H` suffix. It is ignored while
-the FEN text field has focus (the field lives in a separate window, so
-the main window never sees those keypresses — structural), and
-Ctrl/Alt/Meta+H never trigger it.
+document it with a comment. The `H` keyboard shortcut (bare/shift+`h`,
+menu suffix, FEN-field focus exception, never with Ctrl/Alt/Meta) is
+canonical in `AGENTS.md` §Menus.
 
 ### 7.2 Coach — classification of the user's move
 
@@ -2119,8 +1934,8 @@ Examples: *"Blunder: you left the queen on d1. Best was Nf3."*,
 with facts as arguments (AGENTS.md §Languages), the English strings
 above being the source row.
 
-Exception: if the played move is the current candidate no. 1
-(clicked in "Best moves"), class = Best regardless. If
+Exception: if the played move is the current candidate no. 1 of the
+latest search, class = Best regardless. If
 `score_before` is unknown (first search not yet arrived), the coach
 stays silent for that move.
 
@@ -2128,9 +1943,9 @@ stays silent for that move.
 
 Using `board.rs::attacked_by`, for each non-king piece of the side to
 move: it is hanging if attacked by the enemy **and** (not defended,
-**or** the weakest attacker is worth less than the piece). Warnings:
-red dot on the square (§6.1) + list entry ("Knight on f3 attacked by
-a pawn and undefended"). Values: `material_value()`; "weakest
+**or** the weakest attacker is worth less than the piece). Warning: red
+dot on the square (§6.1) in the 2D view; there is no hanging-pieces
+list section (removed 2026-12-11, §6.3). Values: `material_value()`; "weakest
 attacker" = the minimum value among enemy pieces attacking that
 square — computing it needs *which* pieces attack, not just squares:
 `board.attackers_of(sq) -> Vec<(Color, PieceKind)>` in `board.rs`
@@ -2246,8 +2061,9 @@ remain:
       `search_depth` shown in the UI rises while thinking.
 - [ ] **Interchangeable engines**: opponent and analysis engines are
       selectable (any registered engine); the choice survives a restart
-      (settings); an unknown engine id in settings falls back to
-      `qwen4basalt` (`DEFAULT_ENGINE`) without crashing.
+      (settings); an unknown engine id in settings falls back to the
+      active core pool's default engine (`qwen4basaltsc` single-core /
+      `qwen4basalt` multi-core) without crashing.
 - [ ] **Engine-vs-engine match**: a 2-game match with swapped colors
       plays itself on the board, standings and exported PGN agree
       (headers with id+version, seed, budget, results); stopping
@@ -2262,12 +2078,14 @@ remain:
       the fault in the record/PGN header, and against a human opens the
       "Illegal move by engine" dialog naming engine, move and reason —
       never a silent discard.
-- [ ] Full game against the engine at all 5 levels (Beginner plays
-      badly for real, Advanced at depth 4); starting color chosen,
-      *Flip* and *Undo* correct (also while the engine "thinks": no
-      phantom moves).
-- [ ] Click or drag (mouse and trackpad) a piece → legal moves shown
-      on press; promotion popup; check in red; mate/stalemate/draw
+- [ ] Full game against the engine (strength is set by the header
+      Budget; the internal 5-level contract of §5.2/§5.7 is an engine
+      mechanism only — no Difficulty control since 2026-12-28); starting
+      color chosen, *Flip* and *Undo* correct (also while the engine
+      "thinks": no phantom moves).
+- [ ] Click a piece (click-to-move in 2D; in 3D a click selects/moves
+      and a drag orbits) → legal moves shown; promotion popup; check in
+      red; mate/stalemate/draw
       announced. Right panel shows the SAN game history (auto-scroll)
       and the live engine thinking (engine, depth, nodes, elapsed,
       best-so-far line) while a search runs.
@@ -2284,12 +2102,13 @@ remain:
       open it; never exposed beyond localhost unless explicitly opted
       in); on Windows these debug UI commands run directly on the debug
       connection thread so they work while a native menu is open.
-- [ ] Evaluation bar and top-3 update after every move; `Mate` shown
-      as `M3` etc.
+- [ ] Evaluation bar updates after every move; `Mate` shown as `M3` etc.
+      (no top-3/Best-moves section — removed 2026-12-11, §6.3).
 - [ ] *Hint* draws the arrow on the best move (depth 4, multipv 3).
 - [ ] Coach: normal move → Good/Best; gifted queen → Blunder naming
       the best move.
-- [ ] Hanging piece highlighted and listed (clickable).
+- [ ] Hanging piece highlighted on the board (red dot in 2D; no
+      hanging-pieces list section — removed 2026-12-11, §6.3).
 - [ ] Correct opening name for Ruy López / Sicilian.
 - [ ] FEN: loads a valid position, rejects a broken one without
       crashing; *Copy FEN* and *Copy PGN* paste to the clipboard.
@@ -2297,10 +2116,10 @@ remain:
       loading it back (possibly after restart) restores board, history
       and undo stack; a corrupted save file opens the error dialog and
       leaves the current board untouched.
-- [ ] Timings: in steady state, no perceptible wait beyond ~1.5 s per
-      Advanced opponent move; the UI stays fluid during search.
-- [ ] Resizable window: the board stays square and readable (use
-      `available_size`, min of central panel width/height).
+- [ ] Timings: opponent replies respect the selected Budget; the UI
+      stays fluid during search.
+- [ ] Resizable window: the 2D board stays square and readable; the 3D
+      viewport fills the board column (§6.3).
 
 ---
 
