@@ -1425,7 +1425,11 @@ board* (persisted setting `Board3D`, default off) replaces the 2D
 board area with a software-rendered 3D board (same piece profiles as
 the 2D sprites, rendered from the same state the 2D view uses:
 displayed position, selection, destination tints, last move, check
-square, hint/thinking arrows drawn on the board plane). Mouse drag
+square, hint/thinking arrows drawn on the board plane — the green
+hint arrow solid and the yellow thinking arrow dashed exactly as in
+2D (solid dashes alternating with gaps along the shaft, anchored to
+the board plane and not to the camera, head solid), both as an
+overlay without a scene depth test as in LOT 20A). Mouse drag
 orbits the camera (azimuth + elevation); a click without drag selects
 / moves exactly like the 2D click-click path (same handler logic,
 square picked by screen-to-board intersection). The mouse wheel over
@@ -1492,8 +1496,9 @@ the software image: Lambert + Blinn-Phong shading, the same cached
 residual in shadow), planar reflections on horizontal tops only
 (half-resolution mirrored-camera pieces texture, Schlick Fresnel),
 square overlay tints blended over the shaded result, and the flat
-green_hint/yellow_thinking arrow overlay drawn without a scene
-depth test. The software rasterizer remains the fallback: used in
+arrow overlay (solid green hint, dashed yellow thinking, solid
+heads) drawn without a scene depth test. The software rasterizer
+remains the fallback: used in
 tests, when no GPU adapter/device is available (logged once), and
 whenever `SIMPLECHESS_3D_SOFTWARE=1` is set; it also stays the
 default until the GPU image is verified at parity. Costs measured

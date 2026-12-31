@@ -603,7 +603,7 @@ fn assemble(r: &mut Renderer, params: &SceneParams<'_>) -> Assembled {
     let n_arrows = params.arrows.len().min(2);
     for idx in (0..n_arrows).rev() {
         let arrow = params.arrows[idx];
-        let Some(geom) = arrow_geometry(arrow.from, arrow.to) else {
+        let Some(geom) = arrow_geometry(arrow.from, arrow.to, arrow.kind) else {
             continue;
         };
         let mat = match arrow.kind {
@@ -611,8 +611,17 @@ fn assemble(r: &mut Renderer, params: &SceneParams<'_>) -> Assembled {
             ArrowKind::Thinking => ARROW_YELLOW_MAT,
         };
         let rot = geom.dir[1].atan2(geom.dir[0]);
-        if geom.shaft_half_len > 0.5 {
-            let start = indices.len() as u32;
+        // LOT 28: same shared segmentation as the software path —
+        // one continuous segment for Hint, dashed segments for
+        // Thinking (gaps simply not pushed); one arrow range covers
+        // every shaft segment of this arrow.
+        let shaft_start = indices.len() as u32;
+        let mut drew_shaft = false;
+        for &segment in &geom.shaft_segments {
+            let (center, half_len) = geom.shaft_segment_pose(segment);
+            if half_len <= 0.05 {
+                continue;
+            }
             push_mesh(
                 &mut verts,
                 &mut indices,
@@ -620,11 +629,14 @@ fn assemble(r: &mut Renderer, params: &SceneParams<'_>) -> Assembled {
                 &mat,
                 None,
                 0.0,
-                [geom.shaft_half_len, 5.0, 2.0],
+                [half_len, 5.0, 2.0],
                 rot,
-                geom.shaft_center,
+                center,
             );
-            arrow_ranges.push((start, indices.len() as u32 - start));
+            drew_shaft = true;
+        }
+        if drew_shaft {
+            arrow_ranges.push((shaft_start, indices.len() as u32 - shaft_start));
         }
         let start = indices.len() as u32;
         push_mesh(

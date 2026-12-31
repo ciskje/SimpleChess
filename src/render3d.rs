@@ -34,8 +34,10 @@
 //!   `analysis::DestTint::{Safe, Attacked, Illegal}`): green (40, 170, 80)
 //!   a=80/255, yellow (250, 200, 20) a=165/255, red (230, 40, 40) a=1.0;
 //! - analysis arrows (at most 2): the Hint/match arrow in the 2D green
-//!   (`#28b450`) and the thinking arrow in the 2D yellow (`#eab308`),
-//!   drawn as a shaft box + triangular head prism floating just above
+//!   (`#28b450`), drawn solid, and the thinking arrow in the 2D yellow
+//!   (`#eab308`), drawn dashed like the 2D thinking arrow (LOT 28:
+//!   solid dashes alternating with gaps along the shaft, head solid),
+//!   as a shaft box + triangular head prism floating just above
 //!   the tiles. They are an unshaded overlay pass (LOT 20A): flat
 //!   color, no shadow receiving, no reflections, and no depth test
 //!   against the scene, so the tip stays visible over a piece standing
@@ -1508,7 +1510,8 @@ pub fn pick_square(camera: Camera, size_px: u32, px: f32, py: f32) -> Option<Squ
 
 /// Which 2D arrow a 3D arrow mirrors (LOT 20A): `Hint` is the solid
 /// green hint/last-match-move arrow, `Thinking` the yellow thinking
-/// arrow. The kind travels with the arrow because the caller may send
+/// arrow with a dashed shaft and a solid head (LOT 28, as in 2D).
+/// The kind travels with the arrow because the caller may send
 /// a thinking arrow with no hint present (coloring by position in the
 /// slice would paint it green).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1525,21 +1528,80 @@ pub struct Arrow {
     pub kind: ArrowKind,
 }
 
+/// LOT 28 dashed thinking-arrow pattern, in world millimetres along
+/// the shaft (anchored to the board plane: it neither grows with zoom
+/// nor rotates with the camera). Derived from the 2D pattern in
+/// `src/ui/simplechess.slint` (`stroke-dash-array: [9px, 6px]`,
+/// literal screen pixels): over the 400 mm field that is
+/// 9/board_px*400 mm of dash and 6/board_px*400 mm of gap — about
+/// 7-11 mm / 5-8 mm across the usual board sizes (318 px at the
+/// minimum window to ~500 px at a 1240 px window). The round world
+/// values 10 mm / 7 mm (the top of that range) stay legible in 3D,
+/// where perspective foreshortening shrinks dashes pointing along
+/// the view direction.
+const ARROW_DASH_MM: f32 = 10.0;
+const ARROW_GAP_MM: f32 = 7.0;
+/// Shaft start offset past the source square center (mm along dir).
+const ARROW_SHAFT_START_MM: f32 = 3.0;
+/// Head length along dir (mm): the shaft ends this far before the tip.
+const ARROW_HEAD_LEN_MM: f32 = 16.0;
+
+/// Shaft segments of one arrow (LOT 28): along-dir intervals
+/// `[start, end]` in mm from the source square center. A solid Hint
+/// shaft is a single segment `[3, len - 16]`; a dashed Thinking shaft
+/// is a run of [`ARROW_DASH_MM`] dashes (the last one truncated at
+/// `len - 16`) separated by [`ARROW_GAP_MM`] gaps, starting with a
+/// dash at the tail — the gaps are simply not drawn, so the head
+/// stays solid and the pattern ends cleanly at the head base.
+/// Degenerate/non-finite lengths yield no segments (never a panic),
+/// and any positive shaft length yields at least one (truncated)
+/// dash, so even the shortest arrow keeps a visible shaft piece.
+fn arrow_shaft_segments(len: f32, kind: ArrowKind) -> Vec<(f32, f32)> {
+    if !len.is_finite() {
+        return Vec::new();
+    }
+    let start = ARROW_SHAFT_START_MM;
+    let end = len - ARROW_HEAD_LEN_MM;
+    if end <= start {
+        return Vec::new();
+    }
+    if kind == ArrowKind::Hint {
+        return vec![(start, end)];
+    }
+    let mut segments = Vec::new();
+    let mut s = start;
+    while s < end {
+        let e = (s + ARROW_DASH_MM).min(end);
+        segments.push((s, e));
+        if e >= end {
+            break;
+        }
+        s = e + ARROW_GAP_MM;
+    }
+    segments
+}
+
 /// World geometry of one arrow (LOT 20A fix): the shaft and head
 /// translations are anchored at the SOURCE square center — the pre-fix
 /// code emitted `dir * offset` from the board origin, displacing every
 /// arrow (tip included) by `-from_center`. The tip lands exactly on
 /// the target square center and the shaft starts 3 mm past the source
 /// center; both float at z 24.5..28.5 over the square-top plane.
-// `tip`/`tail` are read by the geometry test (production draws from
-// shaft_center/head_base), same diagnostic situation as
+/// LOT 28: the shaft is exposed as `shaft_segments` (see
+/// [`arrow_shaft_segments`]); both backends (software rasterizer and
+/// wgpu `push_mesh`) draw exactly those segments with the shared
+/// `arrow_shaft` box mesh, so CPU and GPU arrows can never differ.
+/// `tip`/`tail` are read by the geometry test (production draws from
+// the segment poses/head_base), same diagnostic situation as
 // `project_square_center`.
 #[allow(dead_code)]
 struct ArrowGeom {
-    /// Shaft box center (world, z = arrow mid height).
-    shaft_center: [f32; 3],
-    /// Shaft half-length along the arrow direction.
-    shaft_half_len: f32,
+    /// Source square center (x, y): segment offsets are measured
+    /// from here along `dir`.
+    from_center: [f32; 2],
+    /// Shaft dash intervals `[start, end]` in mm along `dir` from
+    /// `from_center` (one continuous interval for a Hint arrow).
+    shaft_segments: Vec<(f32, f32)>,
     /// Head prism origin (world): prism local x in [0, 16] along dir.
     head_base: [f32; 3],
     /// Direction unit vector (x, y).
@@ -1550,7 +1612,25 @@ struct ArrowGeom {
     tail: [f32; 2],
 }
 
-fn arrow_geometry(from: Square, to: Square) -> Option<ArrowGeom> {
+impl ArrowGeom {
+    /// World pose of one shaft segment: box center (z = arrow mid
+    /// height) and half-length along `dir`. Shared by both backends
+    /// so their shaft placement is identical by construction.
+    fn shaft_segment_pose(&self, segment: (f32, f32)) -> ([f32; 3], f32) {
+        let mid = (segment.0 + segment.1) * 0.5;
+        let half_len = ((segment.1 - segment.0) * 0.5).max(0.0);
+        (
+            [
+                self.from_center[0] + self.dir[0] * mid,
+                self.from_center[1] + self.dir[1] * mid,
+                26.5,
+            ],
+            half_len,
+        )
+    }
+}
+
+fn arrow_geometry(from: Square, to: Square, kind: ArrowKind) -> Option<ArrowGeom> {
     if from == to {
         return None;
     }
@@ -1564,15 +1644,17 @@ fn arrow_geometry(from: Square, to: Square) -> Option<ArrowGeom> {
     }
     let (ux, uy) = (dx / len, dy / len);
     // Shaft: along-dir interval [3, len - 16]; head: [len - 16, len].
-    let shaft_half_len = (len - 19.0) / 2.0;
-    let shaft_c = (len - 13.0) / 2.0;
     Some(ArrowGeom {
-        shaft_center: [ax + ux * shaft_c, ay + uy * shaft_c, 26.5],
-        shaft_half_len,
-        head_base: [ax + ux * (len - 16.0), ay + uy * (len - 16.0), 26.5],
+        from_center: [ax, ay],
+        shaft_segments: arrow_shaft_segments(len, kind),
+        head_base: [
+            ax + ux * (len - ARROW_HEAD_LEN_MM),
+            ay + uy * (len - ARROW_HEAD_LEN_MM),
+            26.5,
+        ],
         dir: [ux, uy],
         tip: [bx, by],
-        tail: [ax + ux * 3.0, ay + uy * 3.0],
+        tail: [ax + ux * ARROW_SHAFT_START_MM, ay + uy * ARROW_SHAFT_START_MM],
     })
 }
 
@@ -2128,7 +2210,7 @@ impl Renderer {
         let n_arrows = params.arrows.len().min(2);
         for idx in (0..n_arrows).rev() {
             let arrow = params.arrows[idx];
-            let Some(geom) = arrow_geometry(arrow.from, arrow.to) else {
+            let Some(geom) = arrow_geometry(arrow.from, arrow.to, arrow.kind) else {
                 continue;
             };
             let mat = match arrow.kind {
@@ -2137,15 +2219,22 @@ impl Renderer {
             };
             let rot = geom.dir[1].atan2(geom.dir[0]);
             // Shaft: x' in [3, len - 16], 10 wide, 4 tall, z 24.5..28.5.
-            if geom.shaft_half_len > 0.5 {
+            // LOT 28: a Hint shaft is one continuous segment; a
+            // Thinking shaft is its dashed segments (gaps skipped),
+            // all anchored on the board plane via `shaft_segment_pose`.
+            for &segment in &geom.shaft_segments {
+                let (center, half_len) = geom.shaft_segment_pose(segment);
+                if half_len <= 0.05 {
+                    continue;
+                }
                 Self::rasterize(
                     &mut self.zbuf,
                     self.width,
                     &self.arrow_shaft,
                     mat,
-                    [geom.shaft_half_len, 5.0, 2.0],
+                    [half_len, 5.0, 2.0],
                     rot,
-                    geom.shaft_center,
+                    center,
                     &vp,
                     &arrow_fx,
                     out,
@@ -3681,40 +3770,190 @@ mod tests {
     #[test]
     fn arrow_geometry_anchors_tail_and_tip_on_square_centers() {
         for (f, t) in [("e2", "e4"), ("b1", "c3"), ("a1", "h8"), ("g8", "f6")] {
-            let geom = arrow_geometry(sq(f), sq(t)).expect("non-trivial arrow");
-            let (ax, ay) = square_center_mm(sq(f));
-            let (bx, by) = square_center_mm(sq(t));
-            assert!(
-                (geom.tip[0] - bx).abs() < 0.01 && (geom.tip[1] - by).abs() < 0.01,
-                "{f}->{t} tip {:?} != target center ({bx}, {by})",
-                geom.tip
+            // LOT 28: the kind changes only the shaft segmentation —
+            // tail/tip/head/dir anchoring is kind-independent.
+            for kind in [ArrowKind::Hint, ArrowKind::Thinking] {
+                let geom = arrow_geometry(sq(f), sq(t), kind).expect("non-trivial arrow");
+                let (ax, ay) = square_center_mm(sq(f));
+                let (bx, by) = square_center_mm(sq(t));
+                assert!(
+                    (geom.from_center[0] - ax).abs() < 0.01
+                        && (geom.from_center[1] - ay).abs() < 0.01,
+                    "{f}->{t} from_center {:?} != source center ({ax}, {ay})",
+                    geom.from_center
+                );
+                assert!(
+                    (geom.tip[0] - bx).abs() < 0.01 && (geom.tip[1] - by).abs() < 0.01,
+                    "{f}->{t} tip {:?} != target center ({bx}, {by})",
+                    geom.tip
+                );
+                assert!(
+                    (geom.tail[0] - (ax + geom.dir[0] * 3.0)).abs() < 0.01
+                        && (geom.tail[1] - (ay + geom.dir[1] * 3.0)).abs() < 0.01,
+                    "{f}->{t} tail {:?} != source center + dir*3",
+                    geom.tail
+                );
+                assert!(
+                    (geom.shaft_segments[0].0 - 3.0).abs() < 0.01,
+                    "{f}->{t} first shaft segment must start at the tail (offset 3)"
+                );
+                let head_tip = [
+                    geom.head_base[0] + geom.dir[0] * 16.0,
+                    geom.head_base[1] + geom.dir[1] * 16.0,
+                ];
+                assert!(
+                    (head_tip[0] - bx).abs() < 0.01 && (head_tip[1] - by).abs() < 0.01,
+                    "{f}->{t} head tip != target center"
+                );
+            }
+            // A solid Hint shaft reaches the head base exactly.
+            let hint = arrow_geometry(sq(f), sq(t), ArrowKind::Hint).expect("hint arrow");
+            assert_eq!(
+                hint.shaft_segments.len(),
+                1,
+                "{f}->{t} hint shaft must be one continuous segment"
             );
-            assert!(
-                (geom.tail[0] - (ax + geom.dir[0] * 3.0)).abs() < 0.01
-                    && (geom.tail[1] - (ay + geom.dir[1] * 3.0)).abs() < 0.01,
-                "{f}->{t} tail {:?} != source center + dir*3",
-                geom.tail
-            );
-            // Shaft spans tail..head_base; head spans head_base..tip.
+            let (center, half_len) = hint.shaft_segment_pose(hint.shaft_segments[0]);
             let shaft_end = [
-                geom.shaft_center[0] + geom.dir[0] * geom.shaft_half_len,
-                geom.shaft_center[1] + geom.dir[1] * geom.shaft_half_len,
+                center[0] + hint.dir[0] * half_len,
+                center[1] + hint.dir[1] * half_len,
             ];
             assert!(
-                (shaft_end[0] - geom.head_base[0]).abs() < 0.01
-                    && (shaft_end[1] - geom.head_base[1]).abs() < 0.01,
-                "{f}->{t} shaft end != head base"
-            );
-            let head_tip = [
-                geom.head_base[0] + geom.dir[0] * 16.0,
-                geom.head_base[1] + geom.dir[1] * 16.0,
-            ];
-            assert!(
-                (head_tip[0] - bx).abs() < 0.01 && (head_tip[1] - by).abs() < 0.01,
-                "{f}->{t} head tip != target center"
+                (shaft_end[0] - hint.head_base[0]).abs() < 0.01
+                    && (shaft_end[1] - hint.head_base[1]).abs() < 0.01,
+                "{f}->{t} hint shaft end != head base"
             );
         }
-        assert!(arrow_geometry(sq("e2"), sq("e2")).is_none());
+        assert!(arrow_geometry(sq("e2"), sq("e2"), ArrowKind::Hint).is_none());
+        assert!(arrow_geometry(sq("e2"), sq("e2"), ArrowKind::Thinking).is_none());
+    }
+
+    // LOT 28 (a): segmentation. A Thinking shaft alternates
+    // ARROW_DASH_MM dashes with ARROW_GAP_MM gaps from the tail
+    // (offset 3) to the head base (offset len - 16), with no overlap
+    // and a dash first and last; the same from/to as a Hint is one
+    // continuous segment. The head itself is never segmented.
+    #[test]
+    fn thinking_shaft_is_dashed_hint_shaft_is_continuous() {
+        for (f, t) in [("e2", "e4"), ("a1", "h8"), ("b1", "c3"), ("e2", "e3")] {
+            let (ax, ay) = square_center_mm(sq(f));
+            let (bx, by) = square_center_mm(sq(t));
+            let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
+            let shaft_end = len - ARROW_HEAD_LEN_MM;
+            let hint = arrow_geometry(sq(f), sq(t), ArrowKind::Hint).expect("hint arrow");
+            assert_eq!(hint.shaft_segments.len(), 1, "{f}->{t} hint segments");
+            assert!(
+                (hint.shaft_segments[0].0 - ARROW_SHAFT_START_MM).abs() < 0.01
+                    && (hint.shaft_segments[0].1 - shaft_end).abs() < 0.01,
+                "{f}->{t} hint segment {:?} != [{ARROW_SHAFT_START_MM}, {shaft_end}]",
+                hint.shaft_segments[0]
+            );
+            let think =
+                arrow_geometry(sq(f), sq(t), ArrowKind::Thinking).expect("thinking arrow");
+            // Same anchoring/head as the hint (only the shaft differs).
+            assert_eq!(think.head_base, hint.head_base, "{f}->{t} head base");
+            assert_eq!(think.tip, hint.tip, "{f}->{t} tip");
+            assert_eq!(think.tail, hint.tail, "{f}->{t} tail");
+            let segs = &think.shaft_segments;
+            assert!(
+                segs.len() >= 2,
+                "{f}->{t} thinking shaft must be segmented, got {segs:?}"
+            );
+            assert!(
+                (segs[0].0 - ARROW_SHAFT_START_MM).abs() < 0.01,
+                "{f}->{t} first segment must be a dash starting at the tail"
+            );
+            for (i, &(s, e)) in segs.iter().enumerate() {
+                let dash_len = e - s;
+                assert!(
+                    dash_len > 0.0 && dash_len <= ARROW_DASH_MM + 0.01 && e <= shaft_end + 0.01,
+                    "{f}->{t} segment {i} [{s}, {e}] out of shaft bounds"
+                );
+                if i + 1 < segs.len() {
+                    // Interior dashes are full-length, never truncated.
+                    assert!(
+                        (dash_len - ARROW_DASH_MM).abs() < 0.01,
+                        "{f}->{t} interior dash {i} length {dash_len} != {ARROW_DASH_MM}"
+                    );
+                    let gap = segs[i + 1].0 - e;
+                    assert!(
+                        (gap - ARROW_GAP_MM).abs() < 0.01,
+                        "{f}->{t} gap after dash {i} is {gap} != {ARROW_GAP_MM} \
+                         (segments must not overlap)"
+                    );
+                }
+            }
+            // The last segment is a dash too: it either ends exactly
+            // at the head base (truncated) or the next dash would
+            // only start past the head base (then the trailing gap
+            // runs into the solid head).
+            let last_end = segs[segs.len() - 1].1;
+            assert!(
+                (last_end - shaft_end).abs() < 0.01
+                    || last_end + ARROW_GAP_MM > shaft_end,
+                "{f}->{t} last dash ends at {last_end}, before the head base \
+                 {shaft_end} with room for another dash"
+            );
+        }
+        // Exact pattern on the two reference arrows.
+        let e2e4 = arrow_geometry(sq("e2"), sq("e4"), ArrowKind::Thinking).expect("e2e4");
+        assert_eq!(
+            e2e4.shaft_segments,
+            vec![
+                (3.0, 13.0),
+                (20.0, 30.0),
+                (37.0, 47.0),
+                (54.0, 64.0),
+                (71.0, 81.0),
+            ],
+            "e2e4 thinking dashes (len 100, shaft [3, 84])"
+        );
+        let a1h8 = arrow_geometry(sq("a1"), sq("h8"), ArrowKind::Thinking).expect("a1h8");
+        assert_eq!(
+            a1h8.shaft_segments.len(),
+            28,
+            "a1h8 thinking dashes (len ~495, shaft [3, ~479])"
+        );
+        assert_eq!(a1h8.shaft_segments[0], (3.0, 13.0));
+        assert_eq!(a1h8.shaft_segments[27], (462.0, 472.0));
+    }
+
+    // LOT 28 (c): short arrows. Below one dash+gap period the shaft
+    // is still one visible (truncated) dash; degenerate lengths
+    // yield no segments and never panic or produce NaN.
+    #[test]
+    fn short_thinking_arrow_still_has_one_dash() {
+        for len in [24.0f32, 26.0, 33.0, 36.0] {
+            let segs = arrow_shaft_segments(len, ArrowKind::Thinking);
+            assert_eq!(
+                segs.len(),
+                1,
+                "len {len}: shaft {} mm is below one dash+gap period, want one dash",
+                len - ARROW_HEAD_LEN_MM - ARROW_SHAFT_START_MM
+            );
+            assert!(
+                (segs[0].0 - ARROW_SHAFT_START_MM).abs() < 0.01
+                    && segs[0].1 > segs[0].0
+                    && segs[0].0.is_finite()
+                    && segs[0].1.is_finite(),
+                "len {len}: segment {:?} must be a finite visible dash",
+                segs[0]
+            );
+        }
+        // The shortest real move distance (one square orthogonal):
+        // e2e3 has a 31 mm shaft -> two dashes.
+        let geom = arrow_geometry(sq("e2"), sq("e3"), ArrowKind::Thinking).expect("e2e3");
+        assert_eq!(geom.shaft_segments, vec![(3.0, 13.0), (20.0, 30.0)]);
+        for len in [f32::NAN, f32::INFINITY, 19.0, 10.0, 0.0, -5.0] {
+            assert!(
+                arrow_shaft_segments(len, ArrowKind::Thinking).is_empty(),
+                "len {len} must yield no segments"
+            );
+            assert!(
+                arrow_shaft_segments(len, ArrowKind::Hint).is_empty(),
+                "len {len} must yield no hint segments"
+            );
+        }
     }
 
     fn arrow_axis_hits(
@@ -3842,6 +4081,11 @@ mod tests {
 
     // LOT 20A: a thinking arrow with no hint present stays yellow
     // (kind travels with the arrow, not with its slice position).
+    // LOT 28: the shaft is dashed now, but this coarse axis sampler
+    // (2 px tolerance on a short knight move, where a gap center is
+    // within tolerance of a dash edge) still expects yellow near
+    // every sample; the exact dash/gap pixel discrimination is
+    // asserted by `thinking_arrow_is_dashed_at_pixels_hint_stays_solid`.
     #[test]
     fn thinking_arrow_alone_is_yellow_not_green() {
         let board = Board::startpos();
@@ -3864,6 +4108,102 @@ mod tests {
             "yellow thinking hits {yhits}/{n} along b8->c6 (want >= 38)"
         );
         assert_eq!(ghits, 0, "thinking arrow must not paint green");
+    }
+
+    // LOT 28 (b): pixel-level dashing at 256 px. With pawns standing
+    // on both end squares, the yellow thinking arrow is present at
+    // every dash center and absent at every gap center along the
+    // projected shaft axis, while a green hint arrow over the same
+    // from/to is present at both sets of samples (solid shaft).
+    // Sample points are derived from the geometry segments of test
+    // (a), so the pixels must follow the shared segmentation.
+    #[test]
+    fn thinking_arrow_is_dashed_at_pixels_hint_stays_solid() {
+        let board = Board::from_fen("7k/8/8/8/4P3/8/4P3/K7 w - - 0 1")
+            .expect("pawns on e2 and e4");
+        let size = 256u32;
+        let geom = arrow_geometry(sq("e2"), sq("e4"), ArrowKind::Thinking)
+            .expect("thinking geometry");
+        let dash_centers: Vec<f32> = geom
+            .shaft_segments
+            .iter()
+            .map(|&(s, e)| (s + e) * 0.5)
+            .collect();
+        let gap_centers: Vec<f32> = geom
+            .shaft_segments
+            .windows(2)
+            .map(|w| (w[0].1 + w[1].0) * 0.5)
+            .collect();
+        assert_eq!(dash_centers.len(), 5, "e2e4 dash count");
+        assert_eq!(gap_centers.len(), 4, "e2e4 gap count");
+        let sample = |img: &[u8], offset: f32, yellow: bool| -> bool {
+            let vp = viewport(Camera::default(), size);
+            let (ax, ay) = square_center_mm(sq("e2"));
+            // e2 -> e4 is +Y: the along-dir offset is a Y displacement.
+            let (px, py) = project(&vp, [ax, ay + offset, 26.5]).expect("sample in front");
+            let pred = |r: i32, g: i32, b: i32| {
+                if yellow {
+                    r > 150 && g > 110 && r > b + 60 && g > b + 50
+                } else {
+                    g > 100 && g > r + 25 && g > b + 10
+                }
+            };
+            // Exact projected center pixel only (floor: pixel
+            // (x, y) covers [x, x+1) x [y, y+1)): at 256 px a gap
+            // projects to ~2 px along the view-compressed axis, so
+            // any neighborhood search would hit the adjacent dash.
+            for dy in 0i64..=0 {
+                for dx in 0i64..=0 {
+                    let (x, y) = (px.floor() as i64 + dx, py.floor() as i64 + dy);
+                    if x < 0 || y < 0 || x >= size as i64 || y >= size as i64 {
+                        continue;
+                    }
+                    let o = ((y as u32 * size + x as u32) * 4) as usize;
+                    if pred(img[o] as i32, img[o + 1] as i32, img[o + 2] as i32) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        let thinking = SceneParams {
+            board: &board,
+            size_px: size,
+            arrows: &[Arrow {
+                from: sq("e2"),
+                to: sq("e4"),
+                kind: ArrowKind::Thinking,
+            }],
+            ..default_params(&board)
+        };
+        let img = render(&thinking);
+        for &off in &dash_centers {
+            assert!(
+                sample(&img, off, true),
+                "thinking dash center at offset {off} mm must be yellow"
+            );
+        }
+        for &off in &gap_centers {
+            assert!(
+                !sample(&img, off, true),
+                "thinking gap center at offset {off} mm must NOT be yellow"
+            );
+        }
+        let hint = SceneParams {
+            arrows: &[Arrow {
+                from: sq("e2"),
+                to: sq("e4"),
+                kind: ArrowKind::Hint,
+            }],
+            ..thinking
+        };
+        let img = render(&hint);
+        for &off in dash_centers.iter().chain(gap_centers.iter()) {
+            assert!(
+                sample(&img, off, false),
+                "hint shaft at offset {off} mm must be solid green"
+            );
+        }
     }
 
     // LOT 20B: the software preference must reproduce the one-shot
