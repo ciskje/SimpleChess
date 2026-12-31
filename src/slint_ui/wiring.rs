@@ -224,8 +224,12 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
         };
         let mut s = st.borrow_mut();
         let mut picked: Option<AppSquare> = None;
-        {
+        // LOT 29 perf: an orbit move refreshes the board branch
+        // alone (see `drag_refresh_board_only`); press/release/
+        // cancel keep the full refresh below.
+        let board_only = {
             let mut d = s.drag3d.borrow_mut();
+            let board_only = drag_refresh_board_only(kind, d.pressed);
             match kind {
                 0 => {
                     d.pressed = true;
@@ -263,14 +267,19 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
                     d.pressed = false;
                 }
             }
-        }
+            board_only
+        };
         if let Some(sq) = picked {
             let idx = s.display_index_of(sq);
             s.press_square(idx);
             s.release_square(idx);
         }
         drop(s);
-        refresh(&ui, &st.borrow());
+        if board_only {
+            refresh_board(&ui, &st.borrow());
+        } else {
+            refresh(&ui, &st.borrow());
+        }
     });
     // LOT 18 — 3D board mouse wheel (owner request 2026-12-30): the
     // TouchArea `scroll-event` forwards the vertical delta (logical
@@ -289,13 +298,20 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
             return;
         };
         let s = st.borrow_mut();
+        // LOT 29 perf: a 3D wheel tick changes only the camera
+        // zoom (see `wheel_refresh_board_only`).
+        let board_only = wheel_refresh_board_only(s.settings.board3d, delta);
         if s.settings.board3d && delta != 0.0 {
             let mut cam = *s.camera3d.borrow();
             cam.zoom *= (delta * 0.0019).exp();
             *s.camera3d.borrow_mut() = cam.normalized();
         }
         drop(s);
-        refresh(&ui, &st.borrow());
+        if board_only {
+            refresh_board(&ui, &st.borrow());
+        } else {
+            refresh(&ui, &st.borrow());
+        }
     });
     let ui_weak = ui.as_weak();
     let st = state.clone();

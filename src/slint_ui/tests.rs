@@ -2356,3 +2356,24 @@
         assert!(drag_throttle_allows(Some(0), false), "not dragging: always");
         assert!(drag_throttle_allows(Some(15), false), "not dragging: always");
     }
+
+    #[test]
+    fn drag_and_wheel_refresh_routing_boundaries() {
+        // LOT 29 perf: orbit moves and 3D wheel ticks refresh the
+        // board branch alone; press/release/cancel, unpressed
+        // moves and non-3D wheel ticks keep the full refresh.
+        for kind in [0, 1, 2, 3] {
+            for pressed in [false, true] {
+                assert_eq!(
+                    drag_refresh_board_only(kind, pressed),
+                    kind == 1 && pressed,
+                    "kind={kind} pressed={pressed}"
+                );
+            }
+        }
+        assert!(wheel_refresh_board_only(true, 60.0));
+        assert!(wheel_refresh_board_only(true, -60.0));
+        assert!(!wheel_refresh_board_only(true, 0.0));
+        assert!(!wheel_refresh_board_only(false, 60.0));
+        assert!(!wheel_refresh_board_only(false, 0.0));
+    }

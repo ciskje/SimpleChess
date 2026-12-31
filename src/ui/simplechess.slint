@@ -424,6 +424,7 @@ export component AppWindow inherits Window {
     in property <string> view-board-3d-shadows-label;
     in property <string> view-board-3d-reflections-label;
     in property <string> view-board-3d-renderer-label;
+    in property <string> tip-board-3d;
     in property <string> tip-board-3d-shadows;
     in property <string> tip-board-3d-reflections;
     in property <string> tip-board-3d-renderer;
@@ -1046,6 +1047,51 @@ export component AppWindow inherits Window {
                 }
                 Tooltip {
                     text: @markdown("\{root.tip-pause}");
+                }
+            }
+            // LOT 29: 3D toggle mirrors View > 3D board (same
+            // root.board-3d property and toggle-board-3d
+            // callback, one path); pressed look = the New-game
+            // accent green while 3D is on.
+            Rectangle {
+                height: 38px;
+                background: root.board-3d ? #2e7d5b : Palette.control-background;
+                border-width: 1px;
+                border-color: root.board-3d ? #2e7d5b : Palette.border;
+                border-radius: 4px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    alignment: center;
+                    Path {
+                        width: 15px;
+                        height: 15px;
+                        cross-axis-self-alignment: center;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        stroke-width: 1.6px;
+                        stroke: root.board-3d ? white : #56b6f7;
+                        fill: transparent;
+                        commands: "M8 1 L15 5 L15 11 L8 15 L1 11 L1 5 Z M1 5 L8 9 L15 5 M8 9 L8 15";
+                    }
+                    Text {
+                        text: "3D";
+                        color: root.board-3d ? white : Palette.foreground;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.toggle-board-3d();
+                    }
+                }
+                Tooltip {
+                    text: @markdown("\{root.tip-board-3d}");
                 }
             }
         }

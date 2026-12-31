@@ -37,7 +37,8 @@ slint::include_modules!();
 mod refresh;
 use refresh::{
     apply_labels, board3d_backend_pref, cached_engines, DestTintsCache,
-    engine_name_at, mode_from_index, refresh, refresh_opp_budget_values,
+    drag_refresh_board_only, engine_name_at, mode_from_index, refresh,
+    refresh_board, refresh_opp_budget_values, wheel_refresh_board_only,
 };
 mod wiring;
 // Imported by name so `run()` keeps its original call sites unchanged.
@@ -244,7 +245,13 @@ struct UiState {
     /// selected + move_colors, recomputed only on key change).
     last_board3d_render: RefCell<Option<Instant>>,
     dest_tints3d_cache: RefCell<DestTintsCache>,
-    renderer3d: RefCell<Option<(u32, render3d::Renderer)>>,
+    /// LOT 29 perf: the slot also carries the persistent frame
+    /// pixel buffer (rendered into directly), so a same-size
+    /// frame pays no fresh `Vec` + `SharedPixelBuffer`
+    /// allocation/copy per render (measured 0.85 ms/frame at
+    /// 768px, over half the 0.8 ms wgpu frame time).
+    renderer3d:
+        RefCell<Option<(u32, render3d::Renderer, slint::SharedPixelBuffer<slint::Rgba8Pixel>)>>,
     /// Signature of every input `refresh_charts` reads (scalars plus
     /// full-content FNV-1a hashes of the eval/material traces and of
     /// the pinned score series): the chart properties are rebuilt only
@@ -865,7 +872,7 @@ impl UiState {
         };
         self.save_settings();
         let pref = board3d_backend_pref(&self.settings.board3d_renderer);
-        if let Some((_, renderer)) = self.renderer3d.borrow_mut().as_mut() {
+        if let Some((_, renderer, _)) = self.renderer3d.borrow_mut().as_mut() {
             renderer.set_backend_pref(pref);
         }
         self.board3d_sig.replace(String::new());

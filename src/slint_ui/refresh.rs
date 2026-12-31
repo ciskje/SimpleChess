@@ -15,6 +15,29 @@ pub(super) fn drag_throttle_allows(elapsed_ms: Option<u64>, dragging: bool) -> b
     }
 }
 
+/// LOT 29 perf: drag refresh routing decision (pure). A pointer
+/// move while the orbit drag is pressed (kind 1) changes only the
+/// 3D camera, so it refreshes the board branch alone
+/// ([`refresh_board`]) instead of the full `refresh()` (status,
+/// charts, panel texts, match controls...) that ran on every
+/// pointer-move event before. Press/release/cancel (kinds 0/2/3)
+/// and moves without a press keep the full refresh: they can
+/// pick squares or end the drag. The deferred full refresh
+/// lands on the release event (and the 10 ms poll keeps its
+/// normal full path throughout).
+pub(super) fn drag_refresh_board_only(kind: i32, pressed: bool) -> bool {
+    kind == 1 && pressed
+}
+
+/// LOT 29 perf: wheel refresh routing decision (pure), the same
+/// reasoning as [`drag_refresh_board_only`]: a wheel tick on the
+/// 3D board with the 3D view on changes only the camera zoom, so
+/// the board branch alone refreshes; anything else keeps the
+/// full refresh exactly as before.
+pub(super) fn wheel_refresh_board_only(board3d: bool, delta: f32) -> bool {
+    board3d && delta != 0.0
+}
+
 /// LOT 27 perf: cache key for the 3D destination tints. The tint
 /// list depends only on the displayed position (its FEN carries
 /// the side to move), the selected square and the move-colors
@@ -94,7 +117,7 @@ pub(super) fn refresh(ui: &AppWindow, state: &UiState) {
     refresh_match_controls(ui, state);
 }
 
-fn refresh_board(ui: &AppWindow, state: &UiState) {
+pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
     // Board scales with the resizable board row (owner request
     // 2026-12-16): recomputed from the live client area on every
     // refresh, so resizing the window resizes the board row and
@@ -361,10 +384,14 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
             // z-buffer but not the stride, so a size change gets a fresh
             // Renderer (same-size frames keep the mesh cache).
             let mut rc = state.renderer3d.borrow_mut();
-            if rc.as_ref().map(|(w, _)| *w) != Some(size_px) {
-                *rc = Some((size_px, render3d::Renderer::new(size_px)));
+            if rc.as_ref().map(|(w, _, _)| *w) != Some(size_px) {
+                *rc = Some((
+                    size_px,
+                    render3d::Renderer::new(size_px),
+                    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(size_px, size_px),
+                ));
             }
-            let (_, renderer) = rc.as_mut().expect("renderer set above");
+            let (_, renderer, framebuf) = rc.as_mut().expect("renderer set above");
             // LOT 21: publish the persisted backend preference on
             // every frame (a size change creates a fresh Renderer
             // with the Auto default, so this also covers that path).
@@ -384,13 +411,19 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
                 reflections: state.settings.board3d_reflections,
                 preview,
             };
-            let mut buf = vec![0u8; (size_px as usize) * (size_px as usize) * 4];
-            renderer.render_into(&params, &mut buf);
+            // LOT 29 perf: render straight into the persistent
+            // frame buffer (no per-frame Vec + SharedPixelBuffer
+            // allocation/copy). Drop the UI image's clone first
+            // so `make_mut_bytes` reuses the storage in place
+            // instead of copy-on-writing; both sets happen in
+            // this synchronous handler, so no empty frame is
+            // ever painted.
+            ui.set_board_3d_image(slint::Image::default());
+            renderer.render_into(&params, framebuf.make_mut_bytes());
             *state.last_board3d_render.borrow_mut() = Some(Instant::now());
-            let mut ib =
-                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(size_px, size_px);
-            ib.make_mut_bytes().copy_from_slice(&buf);
-            ui.set_board_3d_image(slint::Image::from_rgba8(ib));
+            let image = slint::Image::from_rgba8(framebuf.clone());
+            drop(rc);
+            ui.set_board_3d_image(image);
         }
     }
 }
@@ -1521,6 +1554,7 @@ pub(super) fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_tip_history_forward(state.tr("tip.history_forward", &[]).into());
     ui.set_tip_opening_end(state.tr("tip.opening_end", &[]).into());
     ui.set_tip_random_opening(state.tr("tip.random_opening", &[]).into());
+    ui.set_tip_board_3d(state.tr("tip.board_3d", &[]).into());
     ui.set_tip_board_3d_shadows(state.tr("tip.board_3d_shadows", &[]).into());
     ui.set_tip_board_3d_reflections(state.tr("tip.board_3d_reflections", &[]).into());
     ui.set_tip_board_3d_renderer(state.tr("tip.board_3d_renderer", &[]).into());

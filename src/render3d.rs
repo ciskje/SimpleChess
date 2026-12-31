@@ -107,14 +107,16 @@
 //! (world X lateral, in-plane perpendicular B of the spine
 //! tangent). Two cone ears stand on the poll, four mane spheres
 //! sit inset along the crest at S0..S3, and only small dark inset
-//! eyes (r1.9) and nostrils (r1.4) are appended beyond those. The
+//! eyes (r1.9 spheres) and nostrils (r1.3 flush discs since
+//! LOT 29, replacing spheres that floated off the muzzle) are
+//! appended beyond those. The
 //! details carry a per-vertex albedo override
 //! (`Mesh::vert_colors`, sentinel [`NO_VERT_COLOR`] = draw
 //! material) honored by both backends — the software rasterizer
 //! interpolates it per fragment, the wgpu `push_mesh` bakes it
 //! per vertex; the piece material (metallic/roughness/rim) still
 //! comes from the draw call. Whole-knight budget 400-1200
-//! triangles (measured 884: dia.-32 turned base 192 + head 692;
+//! triangles (measured 844: dia.-32 turned base 192 + head 652;
 //! the LOT 26 loft was 2856), footprint |x| <= 16 mm (dia.-32
 //! turned base), head forward ~+23 mm (diagonal ring corners at
 //! S8/S9; station tips reach fwd 20.5), backward ~-21 mm (lowest
@@ -123,22 +125,29 @@
 //! y-mirror of White (positions negated per-index, triangle
 //! winding swapped, normals recomputed).
 //!
-//! LOT 22/27 — glossy-glass pieces (owner requests 2026-12-30):
-//! the piece materials are near-dielectric glass
+//! LOT 22/27/29 — glossy-glass pieces (owner requests
+//! 2026-12-30): the piece materials are near-dielectric glass
 //! (`WHITE_PIECE_MAT` / `BLACK_PIECE_MAT` below): very low
 //! roughness (0.04 white / 0.035 black, so the unchanged shininess
 //! derivation clamps at 128 for narrow highlights), higher
 //! metallic (0.30 / 0.35, tinting the specular F0 and activating
 //! the env term below), explicit per-material specular scales
 //! (2.1 / 2.4 vs the legacy 0.55), a neutral-white Fresnel rim
-//! term `rim * (1 - NdotV)^3` (weight 0.65, shadow-multiplied like
-//! the specular) and the LOT 27 analytic env reflection: the view
-//! vector reflected about the normal samples [`env_reflection`]
-//! (sky/ground gradient + soft warm strip), weighted by the
-//! Schlick Fresnel (F0 from metallic, as for the specular) times
-//! the per-material `env` factor (pieces 1.0, tiles/base/arrows
-//! 0.0, so the planar tile reflections never double) and the
-//! shadow factor. This is purely a shading look: there is **no
+//! term `rim * (1 - NdotV)^3` (weights 0.45 white / 0.40 black
+//! since LOT 29, shadow-multiplied like the specular) and the
+//! LOT 27 analytic
+//! env reflection: the view vector reflected about the normal
+//! samples [`env_reflection`] (sky/ground gradient + soft warm
+//! strip, darkened in LOT 29), weighted by the Schlick Fresnel
+//! (F0 from metallic, as for the specular), the per-material
+//! `env` factor (0.55 white / 0.45 black pieces, tiles/base/
+//! arrows 0.0, so the planar tile reflections never double), an
+//! albedo tint `(0.35 + 0.65 * albedo)` per channel (LOT 29, so
+//! env reflections darken with dark bases instead of staying
+//! white) and the shadow factor. The LOT 29 retune targets the
+//! white halo the LOT 27 env+rim sewed onto every silhouette
+//! (Fresnel → 1 at grazing pixels, background-independent).
+//! This is purely a shading look: there is **no
 //! real transparency, refraction or transmission** (no transparent
 //! pass anywhere, no env texture). Tiles, board base and the flat
 //! arrow overlay keep their previous materials; reflected pieces
@@ -209,27 +218,42 @@ fn light_dir() -> [f32; 3] {
 }
 
 /// Shading constants: Lambert ambient + diffuse, Blinn-Phong specular.
-/// LOT 22/27: `SPEC_SCALE` stays the legacy specular scale for the
-/// tiles, the board base and the arrows; the glass pieces carry
-/// their own stronger scales (`WHITE_SPEC_SCALE` /
-/// `BLACK_SPEC_SCALE`), Fresnel rim weight (`PIECE_RIM`) and the
-/// analytic env-reflection factor (`Material::env`, 1.0 on pieces,
-/// 0 elsewhere) — see `Material` and `env_reflection`.
+/// LOT 22/27/29: `SPEC_SCALE` stays the legacy specular scale for
+/// the tiles, the board base and the arrows; the glass pieces
+/// carry their own stronger scales (`WHITE_SPEC_SCALE` /
+/// `BLACK_SPEC_SCALE`), Fresnel rim weights (`WHITE_RIM` /
+/// `BLACK_RIM`) and the
+/// analytic env-reflection factor (`Material::env`, 0.55 white /
+/// 0.45 black since LOT 29, 0 elsewhere) — see `Material` and
+/// `env_reflection`.
 const AMBIENT: f32 = 0.30;
 const DIFFUSE: f32 = 0.72;
 const SPEC_SCALE: f32 = 0.55;
 /// LOT 27 glass-piece specular scales and Fresnel rim weight
 /// (`rim * (1 - NdotV)^3`, neutral white, shadow-multiplied).
+/// LOT 29: rim 0.65 -> 0.45 white / 0.40 black (the LOT 27 value
+/// sewed a bright halo onto every silhouette; see the module
+/// doc). The split is measurement-driven: at a shared 0.45 the
+/// black contour-band excess over the interior fell only 40%
+/// (target >= 45%), while a shared 0.40 dropped the white
+/// specular highlight count to 102 px (43.8% of the LOT 27
+/// measured 233, below the >= 50% retention target); the rim
+/// field is already per-material on both backends, so the
+/// black pieces take the extra trim and the whites keep 0.45.
 const WHITE_SPEC_SCALE: f32 = 2.1;
 const BLACK_SPEC_SCALE: f32 = 2.4;
-const PIECE_RIM: f32 = 0.65;
+const WHITE_RIM: f32 = 0.45;
+const BLACK_RIM: f32 = 0.40;
 /// LOT 27 analytic environment for the piece env term (identical
 /// constants in the wgpu WGSL): sky/ground gradient over the
 /// reflected view vector's z, plus a soft warm strip light.
-const ENV_SKY: [f32; 3] = [0.45, 0.55, 0.70];
-const ENV_GROUND: [f32; 3] = [0.22, 0.16, 0.11];
+/// LOT 29: all values darkened (sky [0.20, 0.25, 0.34], ground
+/// [0.10, 0.08, 0.06], strip color x0.55) so the env term stops
+/// reading as a white studio backdrop around the pieces.
+const ENV_SKY: [f32; 3] = [0.20, 0.25, 0.34];
+const ENV_GROUND: [f32; 3] = [0.10, 0.08, 0.06];
 const ENV_STRIP_DIR: [f32; 3] = [0.6, -0.5, 0.62];
-const ENV_STRIP_COLOR: [f32; 3] = [1.0, 0.82, 0.58];
+const ENV_STRIP_COLOR: [f32; 3] = [0.55, 0.451, 0.319];
 
 /// LOT 19 shadow-map texels per side. The fitted extent is ~720 mm
 /// across (see `build_shadow_map`), so one texel is ~0.7 mm — finer
@@ -542,11 +566,13 @@ struct Material {
     /// LOT 22 per-material Blinn-Phong specular scale (pieces
     /// 2.1/2.4, legacy [`SPEC_SCALE`] elsewhere).
     spec_scale: f32,
-    /// LOT 27 analytic env-reflection factor: the env term
+    /// LOT 27/29 analytic env-reflection factor: the env term
     /// (`env_reflection` of the reflected view vector) is weighted
-    /// by the Schlick Fresnel and multiplied by this factor —
-    /// pieces 1.0, tiles/base/arrows 0.0 (their planar reflections
-    /// are a separate pass and must not double).
+    /// by the Schlick Fresnel, the albedo tint
+    /// `(0.35 + 0.65 * albedo)` and this factor — white pieces
+    /// 0.55, black pieces 0.45, tiles/base/arrows 0.0 (their
+    /// planar reflections are a separate pass and must not
+    /// double).
     env: f32,
 }
 
@@ -572,26 +598,27 @@ const BASE_WOOD: [f32; 3] = rgb(61, 36, 19);      // #3d2413
 const ARROW_GREEN: [f32; 3] = rgb(40, 180, 80);    // #28b450, 2D hint arrow
 const ARROW_YELLOW: [f32; 3] = rgb(234, 179, 8);   // #eab308, 2D thinking arrow
 
-/// LOT 22/27 glass pieces: higher metallic (tints the specular
+/// LOT 22/27/29 glass pieces: higher metallic (tints the specular
 /// F0 and activates the env reflections), very low roughness (the
 /// shininess derivation clamps at 128), explicit specular scale,
-/// Fresnel rim and the analytic env term (`env: 1.0`) — see the
-/// module doc. No real transparency/refraction is involved.
+/// Fresnel rim and the analytic env term (LOT 29 factors: white
+/// 0.55, black 0.45 — the LOT 27 1.0 haloed the silhouettes) —
+/// see the module doc. No real transparency/refraction involved.
 const WHITE_PIECE_MAT: Material = Material {
     color: WHITE_PIECE,
     metallic: 0.30,
     roughness: 0.04,
-    rim: PIECE_RIM,
+    rim: WHITE_RIM,
     spec_scale: WHITE_SPEC_SCALE,
-    env: 1.0,
+    env: 0.55,
 };
 const BLACK_PIECE_MAT: Material = Material {
     color: BLACK_PIECE,
     metallic: 0.35,
     roughness: 0.035,
-    rim: PIECE_RIM,
+    rim: BLACK_RIM,
     spec_scale: BLACK_SPEC_SCALE,
-    env: 1.0,
+    env: 0.45,
 };
 const ARROW_GREEN_MAT: Material = Material {
     color: ARROW_GREEN,
@@ -610,13 +637,14 @@ const ARROW_YELLOW_MAT: Material = Material {
     env: 0.0,
 };
 
-/// LOT 27 analytic environment color for a reflected view vector
-/// `r` (unit): a sky/ground gradient over `r.z` (warm dark ground
-/// below, blue-grey sky above) plus a soft warm strip light
-/// `pow(max(dot(r, stripDir), 0), 6)`. Identical constants and
-/// formula in the wgpu WGSL (`fs_main`); the caller weights the
-/// result by the Schlick Fresnel, the material `env` factor and
-/// the shadow factor.
+/// LOT 27/29 analytic environment color for a reflected view
+/// vector `r` (unit): a sky/ground gradient over `r.z` (warm dark
+/// ground below, blue-grey sky above) plus a soft warm strip
+/// light `pow(max(dot(r, stripDir), 0), 6)`. Identical constants
+/// and formula in the wgpu WGSL (`fs_main`); the caller weights
+/// the result by the Schlick Fresnel, the albedo tint
+/// `(0.35 + 0.65 * albedo)` (LOT 29), the material `env` factor
+/// and the shadow factor.
 fn env_reflection(r: [f32; 3]) -> [f32; 3] {
     let t = (r[2] * 0.5 + 0.5).clamp(0.0, 1.0);
     let strip = dot(r, normalize(ENV_STRIP_DIR)).max(0.0).powi(6);
@@ -1148,6 +1176,116 @@ fn detail_sphere_mesh(center: [f32; 3], radius: f32) -> Mesh {
     mesh
 }
 
+/// LOT 29: one point of loft station `i`'s chamfered ring at
+/// (lateral, along-B) coordinates, using the same frame as
+/// [`rect_loft`] (tangent from neighbouring stations, B =
+/// (-tz, tf) in the (fwd, z) plane). Shared by the nostril
+/// placement below and its test so both read the shipped loft
+/// geometry, never hand-copied numbers.
+fn knight_ring_point(station: usize, lat: f32, along: f32) -> [f32; 3] {
+    let (f, z, _a, _b) = KNIGHT_SPINE[station];
+    let t = knight_spine_tangent(KNIGHT_SPINE, station);
+    let b_axis = [0.0, -t[1], t[0]];
+    [
+        lat,
+        f + b_axis[1] * along,
+        z + b_axis[2] * along,
+    ]
+}
+
+/// LOT 29 flush nostril placement (owner report 2026-12-30: two
+/// black balls detached from the knight's body): the old r1.4
+/// spheres at (±5, fwd 18.3, z 28) floated in air — their centres
+/// sit 2.17 mm from the nearest loft surface (S9 ring corner
+/// (±3.5, 17.58, 29.4)), a 0.77 mm gap past the sphere surface,
+/// because the loft has no surface at (±5, z 28) (S8 at x=±5.2
+/// spans z 30.6..35.4; S9 narrows to a=3.5). The discs instead
+/// lie on the real muzzle surface: the S9->S10 lateral quad
+/// (ring points 7/0 of both stations, chamfer 2.0 as built),
+/// centred at its bilinear centre — exactly (±2.5, 20.0, 30.5)
+/// for the shipped spine — with the axis along the quad's
+/// outward normal (±0.576, 0.533, -0.620). Returns
+/// (centre, outward normal) for the given side sign.
+fn knight_nostril_placement(side: f32) -> ([f32; 3], [f32; 3]) {
+    let s = if side < 0.0 { -1.0 } else { 1.0 };
+    // Ring points 7 = (a, -(b-c)) and 0 = (a, b-c) of S9/S10, with
+    // the builder's chamfer rule c = min(2.0, a, b).
+    let pt = |station: usize, plus: bool| {
+        let (_f, _z, a, b) = KNIGHT_SPINE[station];
+        let c = 2.0f32.min(a).min(b);
+        knight_ring_point(station, s * a, if plus { b - c } else { -(b - c) })
+    };
+    let a9 = pt(9, false);
+    let b9 = pt(9, true);
+    let b10 = pt(10, true);
+    let a10 = pt(10, false);
+    let centre = [
+        (a9[0] + b9[0] + b10[0] + a10[0]) / 4.0,
+        (a9[1] + b9[1] + b10[1] + a10[1]) / 4.0,
+        (a9[2] + b9[2] + b10[2] + a10[2]) / 4.0,
+    ];
+    // Quad diagonals crossed give the face normal; orient it to
+    // the placement side (+x for the right disc).
+    let d1 = sub(b10, a9);
+    let d2 = sub(a10, b9);
+    let mut n = cross(d1, d2);
+    if n[0] * s < 0.0 {
+        n = scale(n, -1.0);
+    }
+    (centre, normalize(n))
+}
+
+/// LOT 29 minimal orientable cylinder/disc for the flush
+/// nostrils: a flat disc of `radius` centred on `centre` (a point
+/// on the host surface), axis along `normal`, front face
+/// `front` mm proud of the surface along the normal, back face
+/// `back` mm embedded behind it. Faceted via [`push_flat_tri`]
+/// with outward windings (front fan normal = `normal`); counts
+/// per disc: `segments` front + `segments` back + `2*segments`
+/// side triangles (40 at 10 segments).
+fn disc_mesh(
+    centre: [f32; 3],
+    normal: [f32; 3],
+    radius: f32,
+    front: f32,
+    back: f32,
+    segments: u32,
+) -> Mesh {
+    let segments = (segments as usize).max(3);
+    let dir = normalize(normal);
+    let helper = if dir[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let u = normalize(cross(dir, helper));
+    let w = cross(u, dir);
+    let cf = add(centre, scale(dir, front));
+    let cb = add(centre, scale(dir, -back));
+    let rim = |depth: f32, j: usize| {
+        let a = std::f32::consts::TAU * j as f32 / segments as f32;
+        add(
+            centre,
+            add(
+                scale(dir, depth),
+                add(scale(u, radius * a.cos()), scale(w, radius * a.sin())),
+            ),
+        )
+    };
+    let mut mesh = Mesh::default();
+    for j in 0..segments {
+        let jn = (j + 1) % segments;
+        // Front fan (outward +dir), back fan (outward -dir) and
+        // the side strip (outward radial) — windings checked
+        // against (u, w, dir) with u x w = -dir.
+        push_flat_tri(&mut mesh, cf, rim(front, jn), rim(front, j));
+        push_flat_tri(&mut mesh, cb, rim(-back, j), rim(-back, jn));
+        push_flat_tri(&mut mesh, rim(front, j), rim(-back, jn), rim(-back, j));
+        push_flat_tri(&mut mesh, rim(front, j), rim(front, jn), rim(-back, jn));
+    }
+    mesh
+}
+
 /// Classic Staunton knight head (LOT 27 follow-up, loft design):
 /// [`KNIGHT_SPINE`] swept as chamfered-rectangle rings
 /// ([`rect_loft`], chamfer 2.0) plus two cone ears, four inset
@@ -1155,8 +1293,9 @@ fn detail_sphere_mesh(center: [f32; 3], radius: f32) -> Mesh {
 /// orientation (muzzle toward +Y). Counts: loft 172 triangles
 /// (176 minus 4 zero-area facets at S10), ears 2 cones x 20
 /// (10 segments), mane 4 spheres (r3.6) x 60, eyes 2 spheres
-/// (r1.9) x 60, nostrils 2 spheres (r1.4) x 60 — 692 triangles
-/// for the head mesh (884 with the dia.-32 turned base). Black
+/// (r1.9) x 60, nostrils 2 flush discs (r1.3) x 40 (LOT 29) —
+/// 652 triangles for the head mesh (844 with the dia.-32 turned
+/// base). Black
 /// is the exact per-index y-mirror of White:
 /// positions negated, triangle winding swapped, normals
 /// recomputed (faceted body vertices belong to a single triangle
@@ -1182,19 +1321,29 @@ pub fn knight_head_mesh(white: bool) -> Mesh {
         mesh.append(&detail_sphere_mesh([0.0, f - b + 1.5, z + 1.0], 3.6));
     }
 
-    // Eyes: dark spheres r1.9 at x = +/-8.4 (the loft head at S5
-    // has lateral semi-axis a=8, so the eyes dome just proud of
-    // the chamfered sides; lateral extent 10.3).
-    for sx in [-8.4f32, 8.4] {
+    // Eyes: dark spheres r1.9 at x = +/-7.9 (LOT 29: sunk 0.5 mm
+    // from the LOT 27 +/-8.4 — the loft head at S5 has lateral
+    // semi-axis a=8, so the old centres sat 0.4 mm OUTSIDE the
+    // side plane and the spheres domed 2.3 mm proud, more than a
+    // hemisphere, reading as balls stuck on the head; centred
+    // 0.1 mm inside the plane they now protrude 1.8 mm as proper
+    // domes; lateral extent 9.8).
+    for sx in [-7.9f32, 7.9] {
         let mut eye = detail_sphere_mesh([sx, 8.0, 43.0], 1.9);
         eye.vert_colors = vec![DARK_DETAIL_COLOR; eye.verts.len()];
         mesh.append(&eye);
     }
 
-    // Nostrils: dark spheres r1.4 on the front-side corners of
-    // the thin muzzle (forward extent 19.7).
-    for sx in [-5.0f32, 5.0] {
-        let mut nose = detail_sphere_mesh([sx, 18.3, 28.0], 1.4);
+    // Nostrils (LOT 29): flush dark discs r1.3 on the S9->S10
+    // lateral muzzle quad — front face 0.3 mm proud of the
+    // surface along its normal (0.56 mm in pure forward
+    // components), back embedded 0.8 mm — replacing the r1.4
+    // spheres that floated 0.77 mm clear of the muzzle (see
+    // `knight_nostril_placement`). They read as dark spots on
+    // the muzzle's front-side corners, never as detached balls.
+    for sx in [-1.0f32, 1.0] {
+        let (centre, normal) = knight_nostril_placement(sx);
+        let mut nose = disc_mesh(centre, normal, 1.3, 0.3, 0.8, 10);
         nose.vert_colors = vec![DARK_DETAIL_COLOR; nose.verts.len()];
         mesh.append(&nose);
     }
@@ -2532,15 +2681,19 @@ impl Renderer {
                         col[0] += rim;
                         col[1] += rim;
                         col[2] += rim;
-                        // LOT 27 analytic env reflection: the view
-                        // reflected about the normal samples the
-                        // sky/ground gradient + warm strip
+                        // LOT 27/29 analytic env reflection: the
+                        // view reflected about the normal samples
+                        // the sky/ground gradient + warm strip
                         // (`env_reflection`), weighted by the
                         // Schlick Fresnel (F0 = f0c, the same tint
-                        // as the specular term), the per-material
-                        // env factor (0 on tiles/base/arrows) and
-                        // the shadow factor like spec/rim. Skipped
-                        // in the flat_lambert reflection pass, so
+                        // as the specular term), the LOT 29 albedo
+                        // tint `(0.35 + 0.65 * alb[c])` per channel
+                        // (reflections darken with dark bases
+                        // instead of staying white), the
+                        // per-material env factor (0 on
+                        // tiles/base/arrows) and the shadow factor
+                        // like spec/rim. Skipped in the
+                        // flat_lambert reflection pass, so
                         // reflected pieces keep their Lambert-only
                         // look and tiles never double-reflect.
                         if mat.env > 0.0 {
@@ -2554,7 +2707,11 @@ impl Renderer {
                             let fres5 = (1.0 - ndv).powi(5);
                             for c in 0..3 {
                                 let fres = f0c[c] + (1.0 - f0c[c]) * fres5;
-                                col[c] += env_col[c] * fres * mat.env * shadow;
+                                col[c] += env_col[c]
+                                    * (0.35 + 0.65 * alb[c])
+                                    * fres
+                                    * mat.env
+                                    * shadow;
                             }
                         }
                     }
@@ -2844,7 +3001,8 @@ mod tests {
         // White knight head faces +Y (toward Black), Black faces -Y.
         // LOT 27 loft assertion change: the lofted muzzle ring
         // corners reach forward ~23.0 mm (diagonal b-axis at
-        // S8/S9; station tips reach fwd 20.5, nostril domes 19.7)
+        // S8/S9; station tips reach fwd 20.5; LOT 29 nostril
+        // discs sit on the S9->S10 quad at fwd <= 21.3)
         // and the two cone ear tips top out at z ~53.0 (the LOT 26
         // loft had its muzzle in (18, 20.5] and cone ear tips at
         // z ~= 51.1).
@@ -2964,8 +3122,8 @@ mod tests {
         let piece_b = piece_mesh(PieceKind::Knight, false);
 
         // Triangle budget (documented design count: base 192 +
-        // head 692 = 884; head = loft 172 + cones 2x20 + mane
-        // 4x60 + eyes 2x60 + nostrils 2x60).
+        // head 652 = 844; head = loft 172 + cones 2x20 + mane
+        // 4x60 + eyes 2x60 + nostrils 2x40 flush discs, LOT 29).
         for (name, m) in [
             ("head_w", &head_w),
             ("head_b", &head_b),
@@ -2986,9 +3144,9 @@ mod tests {
                 "{name}: non-finite vertex/normal"
             );
         }
-        assert_eq!(head_w.tris.len(), 692);
+        assert_eq!(head_w.tris.len(), 652);
         assert_eq!(piece_w.tris.len(), head_w.tris.len() + 192);
-        assert_eq!(piece_w.tris.len(), 884);
+        assert_eq!(piece_w.tris.len(), 844);
 
         // Two distinct cone ears: apex-region vertices above the
         // poll on BOTH sides (apex at (+-7.11, fwd -3.69, z 52.97)),
@@ -3082,8 +3240,9 @@ mod tests {
             assert!(hf < 25.0, "head must stay within its own square half");
         }
         // Head lateral extent: loft rings reach a=9.5 (S0/S3);
-        // the dark eye domes protrude to 10.3 (|x| = 8.4 + r1.9),
-        // still inside the dia.-32 base footprint.
+        // the dark eye domes protrude to 9.8 (|x| = 7.9 + r1.9,
+        // LOT 29 sunk centres), still inside the dia.-32 base
+        // footprint.
         let is_dark = |c: &[f32; 3]| c.iter().all(|x| x.is_finite());
         let mut profile_x_max = 0.0f32;
         let mut head_x_max = 0.0f32;
@@ -3121,9 +3280,13 @@ mod tests {
             assert!(both_none || cb == cw, "mirrored color mismatch");
         }
 
-        // Dark details at the new positions: eyes (r1.9 at
-        // |x| 8.4, fwd 8, z 43) and nostrils (r1.4 at |x| 5,
-        // fwd 18.3, z 28), both sides, read off the dark albedo.
+        // Dark details at the LOT 29 positions: eyes (r1.9 at
+        // |x| 7.9, fwd 8, z 43 — sunk 0.5 mm so they dome 1.8 mm,
+        // not more than a hemisphere, past the S5 side plane) and
+        // nostrils (flush r1.3 discs on the S9->S10 muzzle quad,
+        // replacing the r1.4 spheres at (±5, 18.3, 28) that
+        // floated 0.77 mm clear of the loft), both sides, read
+        // off the dark albedo.
         let dark = |v: &[f32; 3], c: &[f32; 3]| {
             c.iter().all(|x| x.is_finite())
                 && (0..3).all(|k| (c[k] - DARK_DETAIL_COLOR[k]).abs() < 0.02)
@@ -3154,6 +3317,79 @@ mod tests {
         }
         assert!(eye_l && eye_r, "dark eye vertices missing on a side");
         assert!(nose_l && nose_r, "dark nostril vertices missing on a side");
+
+        // LOT 29 flush nostrils (owner report: two black balls
+        // detached from the body): the discs lie on the S9->S10
+        // lateral quad — centre (±2.5, 20.0, 30.5), outward
+        // normal (±0.576, 0.533, -0.620) — front face 0.3 mm
+        // proud along the normal (0.56 mm in pure forward
+        // components, inside the +0.6 mm forward tolerance
+        // against the quad plane), back embedded 0.8 mm. Every
+        // dark nostril vertex must sit within that slab and the
+        // r1.3 disc radius, and no dark vertex may remain near
+        // the old floating sphere centres (±5, 18.3, 28) (their
+        // centres were 2.17 mm from the loft surface, sphere
+        // radius 1.4: a 0.77 mm air gap).
+        for s in [-1.0f32, 1.0] {
+            let (centre, normal) = knight_nostril_placement(s);
+            assert!(
+                (centre[0] - 2.5 * s).abs() < 0.05
+                    && (centre[1] - 20.0).abs() < 0.05
+                    && (centre[2] - 30.5).abs() < 0.05,
+                "nostril centre {centre:?} != ({}, 20.0, 30.5)",
+                2.5 * s
+            );
+            assert!(
+                (normal[0] - 0.576 * s).abs() < 0.01
+                    && (normal[1] - 0.533).abs() < 0.01
+                    && (normal[2] + 0.620).abs() < 0.01,
+                "nostril normal {normal:?} != ({}, 0.533, -0.620)",
+                0.576 * s
+            );
+            let mut nostril_verts = 0usize;
+            for (v, c) in head_w.verts.iter().zip(head_w.vert_colors.iter()) {
+                if !dark(v, c) || v[1] <= 17.5 || v[2] > 40.0 || v[0] * s <= 0.0 {
+                    continue;
+                }
+                nostril_verts += 1;
+                let rel = sub(*v, centre);
+                let offset = dot(rel, normal);
+                assert!(
+                    (-0.85..=0.35).contains(&offset),
+                    "nostril vertex {v:?} offset {offset} outside [-0.85, 0.35] slab"
+                );
+                let radial = sub(rel, scale(normal, offset));
+                let radial_len = dot(radial, radial).sqrt();
+                assert!(
+                    radial_len <= 1.35,
+                    "nostril vertex {v:?} radial {radial_len} beyond disc r1.3"
+                );
+                let plane_y = centre[1]
+                    - (normal[0] * (v[0] - centre[0]) + normal[2] * (v[2] - centre[2]))
+                        / normal[1];
+                assert!(
+                    v[1] <= plane_y + 0.6 + 1e-4,
+                    "nostril vertex {v:?} fwd {} beyond quad plane {} + 0.6",
+                    v[1],
+                    plane_y
+                );
+            }
+            assert!(
+                nostril_verts >= 12,
+                "side {s}: only {nostril_verts} dark nostril vertices found"
+            );
+        }
+        for sx in [-5.0f32, 5.0] {
+            let old_centre = [sx, 18.3, 28.0];
+            assert!(
+                head_w
+                    .verts
+                    .iter()
+                    .zip(head_w.vert_colors.iter())
+                    .all(|(v, c)| !dark(v, c) || dot(sub(*v, old_centre), sub(*v, old_centre)) >= 1.4 * 1.4),
+                "dark vertices still sit at the old floating nostril sphere ({old_centre:?})"
+            );
+        }
     }
 
     #[test]
@@ -4282,12 +4518,20 @@ mod tests {
         // proves the look; the black material constants are asserted
         // directly because its albedo is too dark for a global pixel
         // threshold against the bright tiles).
-        // LOT 27 final glass constants (owner extension
-        // 2026-12-30): roughness 0.04/0.035, metallic 0.30/0.35,
-        // rim 0.65, spec scales 2.1/2.4, env factor 1.0 on pieces.
-        for (name, mat, metallic, spec) in [
-            ("white", &WHITE_PIECE_MAT, 0.30, WHITE_SPEC_SCALE),
-            ("black", &BLACK_PIECE_MAT, 0.35, BLACK_SPEC_SCALE),
+        // LOT 29 final glass constants (owner reports
+        // 2026-12-30): roughness 0.04/0.035 and metallic
+        // 0.30/0.35 unchanged from LOT 27, specular scales
+        // 2.1/2.4 unchanged, but rim 0.65 -> 0.45 (white) / 0.40
+        // (black) and env factor 1.0 -> 0.55 (white) / 0.45
+        // (black) to remove the white halo sewn onto the
+        // silhouettes (PLAN §6.3; black rim trimmed a further
+        // 0.05 because a shared 0.45 left the black contour
+        // excess at -40%, short of the >= 45% target, while a
+        // shared 0.40 cost the white highlights their >= 50%
+        // retention — see the pixel-count comment below).
+        for (name, mat, metallic, spec, env, rim) in [
+            ("white", &WHITE_PIECE_MAT, 0.30, WHITE_SPEC_SCALE, 0.55, WHITE_RIM),
+            ("black", &BLACK_PIECE_MAT, 0.35, BLACK_SPEC_SCALE, 0.45, BLACK_RIM),
         ] {
             assert!(
                 mat.roughness < 0.05,
@@ -4300,8 +4544,8 @@ mod tests {
                 mat.metallic
             );
             assert!(
-                mat.rim >= 0.60,
-                "{name} rim {} must carry the Fresnel edge term",
+                (mat.rim - rim).abs() < 1e-6,
+                "{name} rim {} must be the LOT 29 value {rim}",
                 mat.rim
             );
             assert!(
@@ -4310,8 +4554,8 @@ mod tests {
                 mat.spec_scale
             );
             assert!(
-                (mat.env - 1.0).abs() < 1e-6,
-                "{name} env factor {} must be 1.0 on pieces",
+                (mat.env - env).abs() < 1e-6,
+                "{name} env factor {} must be {env} (LOT 29)",
                 mat.env
             );
         }
@@ -4330,8 +4574,21 @@ mod tests {
         // measured counts with the final constants: 233 highlight
         // pixels and 171 core pixels at the stricter
         // (245, 240, 225) cut (LOT 22 measured 44/5 with spec 1.30
-        // and no env term); thresholds below keep a documented
-        // margin under the measured values.
+        // and no env term). LOT 29 (white rim 0.45, env 0.55 with
+        // the albedo tint, darker sky/ground/strip) re-measured
+        // on this machine with the final constants: 118
+        // highlight / 21 core — the highlight count keeps 50.6%
+        // of the LOT 27 value (the >=50% retention target),
+        // while the near-white core falls to 12% because it was
+        // rim+env stacking, i.e. the halo mechanism itself; the
+        // specular-only highlights (spec scales/roughness
+        // unchanged) remain, still well above the LOT 22 pre-env
+        // 44/5. (A shared rim 0.40 was measured too: 102/16 —
+        // 43.8% retention, below target — hence the black-only
+        // rim trim documented above; the white material is
+        // untouched by it.) Thresholds re-banded below keep the
+        // same documented margin ratio under the new measured
+        // values (never lowered silently).
         let board =
             Board::from_fen("7k/8/8/8/4P3/8/8/K7 w - - 0 1").expect("pawn FEN");
         let img = render_with_effects(&board, Camera::default(), 256, RenderEffects::ALL);
@@ -4347,41 +4604,48 @@ mod tests {
             "glass white-pawn highlight pixels (256px): {highlights} (core >=245/240/225: {core})"
         );
         assert!(
-            highlights >= 150,
-            "glass highlight pixels too few: {highlights} (measured 233)"
+            highlights >= 80,
+            "glass highlight pixels too few: {highlights} (measured 118, LOT 27: 233)"
         );
         assert!(
-            core >= 80,
-            "glass highlight core missing: {core} (measured 171)"
+            core >= 12,
+            "glass highlight core missing: {core} (measured 21, LOT 27: 171)"
         );
     }
 
     #[test]
     fn env_reflection_gradient_strip_and_material_factors() {
-        // LOT 27: the analytic env term `env_reflection(r)` —
+        // LOT 27/29: the analytic env term `env_reflection(r)` —
         // sky/ground gradient over r.z plus a soft warm strip —
         // with the documented constants (identical in WGSL).
+        // LOT 29 darkened them (sky [0.20, 0.25, 0.34], ground
+        // [0.10, 0.08, 0.06], strip color x0.55) to kill the white
+        // halo; the per-material factors (white 0.55 / black 0.45)
+        // and the albedo tint live in the shading loop and are
+        // asserted in `glass_pieces_have_sharp_highlight_and_rim`.
         // Straight up: pure sky plus the small strip contribution
-        // (dot((0,0,1), stripDir) ~= 0.622, ^6 ~= 0.058).
+        // (dot((0,0,1), stripDir) ~= 0.622, ^6 ~= 0.058, times the
+        // LOT 29 strip color (0.55, 0.451, 0.319)).
         let up = env_reflection([0.0, 0.0, 1.0]);
         assert!(
-            (up[0] - 0.508).abs() < 0.02 && (up[1] - 0.597).abs() < 0.02 && (up[2] - 0.734).abs() < 0.02,
-            "env straight up {up:?} != sky+strip ~(0.508, 0.597, 0.734)"
+            (up[0] - 0.232).abs() < 0.02 && (up[1] - 0.276).abs() < 0.02 && (up[2] - 0.358).abs() < 0.02,
+            "env straight up {up:?} != sky+strip ~(0.232, 0.276, 0.358)"
         );
         // Straight down: pure warm-dark ground, no strip (dot < 0).
         let down = env_reflection([0.0, 0.0, -1.0]);
         assert!(
-            (down[0] - 0.22).abs() < 1e-6 && (down[1] - 0.16).abs() < 1e-6 && (down[2] - 0.11).abs() < 1e-6,
-            "env straight down {down:?} != ground (0.22, 0.16, 0.11)"
+            (down[0] - 0.10).abs() < 1e-6 && (down[1] - 0.08).abs() < 1e-6 && (down[2] - 0.06).abs() < 1e-6,
+            "env straight down {down:?} != ground (0.10, 0.08, 0.06)"
         );
         // Along the strip direction: gradient plus the full warm
         // strip (dot == 1); opposite it: gradient only. The strip
-        // contribution must be large and warm (red-dominant boost).
+        // contribution must be clear and warm (red-dominant
+        // boost, LOT 29 scaled: on ~= 0.73 red, boost ~= 0.61).
         let dir = normalize(ENV_STRIP_DIR);
         let on_strip = env_reflection(dir);
         let off_strip = env_reflection([-dir[0], -dir[1], -dir[2]]);
         assert!(
-            on_strip[0] > 1.30 && on_strip[0] - off_strip[0] > 0.8,
+            on_strip[0] > 0.65 && on_strip[0] - off_strip[0] > 0.45,
             "env strip boost missing: on {on_strip:?} vs off {off_strip:?}"
         );
         assert!(
@@ -4720,6 +4984,79 @@ mod tests {
             let (off_red, _, _) = mean_at_points(&sw_off, cam20, 512, &roi);
             println!(
                 "reflection ROI red (el20, 512px): gpu={gpu_red:.1} software-on={on_red:.1} software-off={off_red:.1}"
+            );
+        }
+        // LOT 29 perf extension: size table 512/768/900 x
+        // software-full / software-preview (drag frames) / wgpu,
+        // min of 3 reps after one warm-up frame each (prints
+        // only; the drag-frame budget question is whether the
+        // 768px preview frame stays under ~33 ms — the real
+        // board size at a 1240px window is ~751px). Also times
+        // the per-frame host buffer allocation + SharedPixel-
+        // Buffer copy the UI upload pays today (hypothesis:
+        // reuse only pays if this is measurable).
+        for size in [512u32, 768, 900] {
+            let psize = SceneParams {
+                size_px: size,
+                ..params
+            };
+            let psize_preview = SceneParams {
+                preview: true,
+                ..psize
+            };
+            let mut out_sz = vec![0u8; (size as usize) * (size as usize) * 4];
+            let mut sws = Renderer::new(size);
+            sws.gpu_pref = BackendPref::Software;
+            sws.render_into(&psize, &mut out_sz); // warm-up (meshes+shadow)
+            let mut full_ms = f64::MAX;
+            for _ in 0..3 {
+                let t = Instant::now();
+                sws.render_into(&psize, &mut out_sz);
+                full_ms = full_ms.min(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            let mut prev_ms = f64::MAX;
+            for _ in 0..3 {
+                let t = Instant::now();
+                sws.render_into(&psize_preview, &mut out_sz);
+                prev_ms = prev_ms.min(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!(
+                "sizes {size}px (release): software full warm min-of-3 {full_ms:.1} ms, software preview warm min-of-3 {prev_ms:.1} ms"
+            );
+            let mut grs = Renderer::new(size);
+            grs.gpu_pref = BackendPref::Gpu;
+            grs.render_into(&psize, &mut out_sz); // warm-up (init+shadow)
+            if grs.using_gpu() {
+                let mut gpu_ms = f64::MAX;
+                for _ in 0..3 {
+                    let t = Instant::now();
+                    grs.render_into(&psize, &mut out_sz);
+                    gpu_ms = gpu_ms.min(t.elapsed().as_secs_f64() * 1000.0);
+                }
+                println!(
+                    "sizes {size}px (release): wgpu full warm min-of-3 {gpu_ms:.1} ms"
+                );
+            } else {
+                println!(
+                    "sizes {size}px (release): wgpu unavailable: {}",
+                    grs.gpu_diagnostic()
+                );
+            }
+        }
+        for size in [768u32, 900] {
+            let n = (size as usize) * (size as usize) * 4;
+            let reps = 20;
+            let t = Instant::now();
+            for _ in 0..reps {
+                let buf = vec![0u8; n];
+                let mut ib =
+                    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(size, size);
+                ib.make_mut_bytes().copy_from_slice(&buf);
+                std::hint::black_box(ib);
+            }
+            println!(
+                "upload alloc {size}px (release): vec+SharedPixelBuffer+copy avg {:.2} ms/frame over {reps} reps",
+                t.elapsed().as_secs_f64() * 1000.0 / reps as f64
             );
         }
     }

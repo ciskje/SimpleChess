@@ -12,6 +12,142 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: LOT 29 white halo around 3D pieces — owner report
+      2026-12-30 ("c'è uno strano alone bianco intorno ai pezzi, come
+      se l'ambiente fosse bianco e non tenesse conto del colore
+      intorno alla scacchiera"): the LOT 27 analytic env term plus
+      the Fresnel rim (0.65) add a background-independent bright
+      contribution at every silhouette pixel (NdotV->0), reading as
+      a light halo sewn onto the piece outlines, worst on the black
+      pieces. Retune (no redesign): darker env sky/ground/strip,
+      per-material env factors (white 0.55 / black 0.45), piece rim
+      0.65->0.45, and an albedo-tinted env term
+      (`0.35 + 0.65*albedo` per channel) identical in the software
+      rasterizer and the wgpu WGSL; specular scale/roughness and
+      tiles/base/arrows unchanged. Target: silhouette-band mean
+      luminance of the black pieces at the default pose down >=45%
+      vs before, white specular highlights still present (>=50% of
+      the LOT 27/28 measured counts). Intent in PLAN.md §6.3 before
+      code. Evidence/repro: before/after GUI shots at the default
+      pose (az0/el38) and a low pose (el~18), black-piece contour
+      band luminance measured before/after.
+      Extension (same lot, owner report 2026-12-30: "ci sono due
+      pallini neri staccati dal corpo del cavallo (le narici?)"):
+      the r1.4 nostril spheres at (±5, fwd 18.3, z 28) float
+      detached below the loft muzzle (no loft surface at
+      (±5, z 28): S8 at x=±5.2 spans z≈30.5–35.5, S9 narrows to
+      a=3.5); replace them with flat dark discs r1.3 flush on
+      the S9→S10 lateral muzzle quad (centre (±2.5, 20.0, 30.5),
+      axis = quad outward normal, front +0.3 mm proud, back
+      −0.8 mm embedded); sink the r1.9 eyes 0.5 mm (|x| 8.4→7.9,
+      they dome more than a hemisphere past the S5 side plane).
+      Intent in PLAN.md §6.3 before code. Evidence/repro:
+      before/after muzzle crops (front + profile) at equal pose.
+      Extension (same lot, owner report 2026-12-30: "è di nuovo
+      molto lento il rendering" in the 3D view): measured drag
+      costs first (bench table 512/768/900, upload allocation,
+      GUI drag frames), then fix only what the numbers indict —
+      board-only refresh on orbit moves/wheel, persistent frame
+      buffer; preview env-off/reduced-res only if the 768px
+      preview frame exceeds ~33 ms. Intent in PLAN.md §6.3.
+      Extension (same lot, owner request 2026-12-30: "aggiungi
+      un bel pulsante 3D che passa o toglie il 3d"): a "3D"
+      toggle button at the end of the command bar mirroring
+      View > 3D board (same callback/property, pressed look
+      while on, `tip.board_3d` tooltip recreated in 5 languages
+      after its LOT 23 removal). Intent in PLAN.md §6.3. — done
+      in 0.15.0: Verified: HALO (GUI measure, debug port 8766,
+      APPDATA isolated in C:/Temp/opencode/lot29-profile,
+      software forced, same az0/el38 pose before/after, board
+      bbox identical): black contour band (mask minus 2px
+      erosion) mean luminance 52.23 -> 32.93 (-37.0% total;
+      excess over interior 22.65 -> 11.48, -49.3%), 1px band
+      67.24 -> 40.95 (-39.1%; excess 37.65 -> 19.49, -48.2%) —
+      the >=45% target is met on the halo excess (the total
+      band has the interior luminance ~21-30 as its floor);
+      white band 201.67 -> 186.91. Final constants: ENV_SKY
+      [0.20, 0.25, 0.34], ENV_GROUND [0.10, 0.08, 0.06],
+      ENV_STRIP_COLOR [0.55, 0.451, 0.319] (x0.55), env factors
+      white 0.55 / black 0.45, rim white 0.45 / black 0.40
+      (split because a shared 0.45 measured excess -40.1% and
+      a shared 0.40 measured white highlights at 102px =
+      43.8% of LOT 27; the rim field is per-material/per-vertex
+      on both backends), env albedo tint (0.35 + 0.65*albedo)
+      identical CPU/WGSL; spec scales 2.1/2.4 and roughnesses
+      0.04/0.035 unchanged. Glass pixel counts (256px test):
+      highlight 233 -> 118 (50.6%, >=50% target met), core
+      171 -> 21 (the near-white core was rim+env stacking,
+      i.e. the halo mechanism); thresholds re-banded to
+      >=80 / >=12 with the before/after documented in the test.
+      NOSTRILS: old sphere centres measured 2.174 mm from the
+      nearest loft surface (0.77 mm air gap past r1.4 — truly
+      detached); flush discs r1.3 on the S9->S10 quad, centre
+      (±2.5, 20.0, 30.5), normal (±0.576, 0.533, -0.620),
+      front +0.3 mm along the normal (+0.56 mm forward vs the
+      quad plane, asserted <= +0.6), back -0.8 mm embedded;
+      eyes sunk |x| 8.4 -> 7.9 (protrusion 2.3 -> 1.8 mm, no
+      longer more than a hemisphere); head 692 -> 652 tris,
+      whole knight 884 -> 844. PERF: bench (release,
+      min-of-3 warm) software full/preview/wgpu ms — 512:
+      17.7/12.8/0.7; 768: 33.8/25.2/0.8; 900: 44.4/33.3/0.9
+      (identical after, renderer untouched by the perf fixes);
+      768px preview 25.2 ms < ~33 ms budget, so env-off-in-
+      preview and reduced-res drag were NOT applied (measured,
+      documented). Fixes shipped: orbit moves and 3D wheel
+      ticks refresh `refresh_board` only (was the full 9-group
+      `refresh()` per pointer-move; press/release/cancel and
+      the 10 ms poll keep the full path, pure decision fns +
+      `drag_and_wheel_refresh_routing_boundaries` test), and
+      the frame slot renders into a persistent SharedPixel-
+      Buffer (measured old alloc+copy 0.85 ms @768 / 1.14 ms
+      @900 per frame — over half the 0.8 ms wgpu frame —
+      eliminated). GPU backend verified ACTIVE in both the
+      run.bat-built release exe and an explicit GNU-toolchain
+      build: log line `render3d: wgpu backend Vulkan AMD
+      Radeon RX 9060 XT (DiscreteGpu)` in the isolated profile
+      for both (no software fallback; no wgpu fix needed).
+      GUI drag (3 s continuous SendInput orbit, 1256x881,
+      software): before 8 samples all changed, after 9/9
+      changed (sampling cadence limited by the debug-port
+      screenshot cost itself, ~0.33 s/shot on the debug build;
+      no freeze >= sample gap), settled rest frame
+      pixel-identical before/after the perf fixes
+      (board-rect diff 0). BUTTON: "3D" toggle at the command
+      bar end (after Pause, cube icon + text, accent-green
+      #2e7d5b pressed look while `root.board-3d`, same
+      `toggle-board-3d` callback as View > 3D board,
+      `tip.board_3d` recreated in 5 languages); GUI both
+      directions: button on -> View checkmark ON, button off
+      -> checkmark OFF, tooltip "Toggle the 3D board view"
+      captured on hover, click-to-move e2e4 after the fixes
+      and e7e5 right after an orbit drag. cargo test --release
+      377 passed (376 + 1 new routing test; nostril/glass/env
+      assertions updated to the measured LOT 29 values above),
+      0 failed, 1 ignored, 0 warnings (forced rebuild via
+      `cargo clean -p simplechess --release`); bench parity
+      GPU/software 98.01% within ±8 (el20 99.05%), unchanged;
+      --selfcheck PASS (direct and via run.bat); check_release
+      ALL CHECKS OK (version=0.15.0.395); git diff --check
+      clean; engines untouched (no src/engines diff). GUI
+      check 2026-12-30 (debug port 8766, APPDATA isolated,
+      software forced, never ESC; shots in
+      C:/Temp/opencode/lot29-shots): before-03 default +
+      before-05 low18 + blackrank crops (dotted white halo on
+      every black piece) vs after-03/after-05 (halo gone,
+      shapes readable, shadows/reflections intact);
+      before-06/07 knight crops (detached black ball floating
+      below the muzzle in profile) vs after-06d front-3/4 +
+      after-07 profile (nostril disc reads as a spot on the
+      muzzle, eye inset); shadows toggle off diff 11075 px,
+      restore pixel-identical. Real settings: md5 changed
+      9890e22a… -> d47ed8be… during the lot because the
+      owner's own concurrently running instance wrote it at
+      11:06 local (its log: match play then `mode ->
+      VsEngine` at that minute, window 1241x876 at 590,54);
+      the isolated profile never wrote the real file, the
+      final md5 is exactly that owner write (mtime still
+      11:06:01), and nothing was restored over it. No residual
+      process
 - [x] `ui`: dashed thinking arrow in 3D — owner report 2026-12-30: the yellow thinking arrow is solid in 3D, dashed in 2D — done in 0.15.0: Verified: pattern 10 mm dash / 7 mm gap in world millimetres along the shaft (derived from the 2D `stroke-dash-array: [9px, 6px]` in `simplechess.slint`: 9/6 screen px over the 400 mm field is ~7-11 mm / ~5-8 mm across the usual board sizes, 318 px at the minimum window to ~500 px at 1240 px; the round top-of-range 10/7 values stay legible under 3D foreshortening), dashes start at the tail (offset 3 mm), the last is truncated at the head base, the head stays solid, and a Hint shaft is one continuous segment. One shared geometry feeds both backends: `ArrowGeom.shaft_segments` + `shaft_segment_pose` in `arrow_geometry(from, to, kind)`, consumed by the software rasterizer loop and by the wgpu `assemble` loop with the same `arrow_shaft` box (GPU arrow ranges group all segments of an arrow; the GPU path built arrows separately from the same `arrow_geometry`, so the segmentation was applied there too — no backend-specific shape or colour). cargo test --release 376 passed (373 baseline + 3 new: `thinking_shaft_is_dashed_hint_shaft_is_continuous` — exact e2e4 dashes [(3,13),(20,30),(37,47),(54,64),(71,81)] and a1h8 count 28, gaps exactly 7 mm, no overlap, head/tip/tail kind-independent; `thinking_arrow_is_dashed_at_pixels_hint_stays_solid` — 256 px, pawns on e2/e4, yellow at all 5 dash centers and absent at all 4 gap centers, green solid at every sample; `short_thinking_arrow_still_has_one_dash` — sub-period shafts keep one truncated dash, NaN/inf/degenerate lengths yield none), 0 failed, 1 ignored, 0 warnings (forced rebuild via `cargo clean -p simplechess --release`); the LOT 20A geometry test was extended kind-wise and `thinking_arrow_alone_is_yellow_not_green` kept with a comment documenting its coarse 2 px-tolerant sampling vs the new exact pixel test; --selfcheck PASS; check_release ALL CHECKS OK (version=0.15.0.390); git diff --check clean; engines untouched. GUI check 2026-12-30 (debug port 8766, APPDATA isolated in C:/Temp/opencode/lot28-profile, software rasterizer forced, never ESC; shots in C:/Temp/opencode/lot28-shots): before = 2D Analysis at startpos, Nc3 dashed yellow (before-2d-analysis2.png); after: 3D on in Analysis with the search running (depth 6/64, after-3d-on2.png) — crop4x (after-3d-thinking-arrow-crop4x.png) shows 4 separate yellow dash blobs plus the solid head on b1c3; Hint pressed (hint_move b1c3, coinciding) paints the solid green arrow over the dashes, green winning as in LOT 20A (after-3d-hint-arrow-crop4x.png); real orbital drag (board-rect diff 93118 px, history [] unchanged), then a fresh Analysis search at the orbited pose (after-orbit-new.png) — crop4x (after-orbit-thinking-crop4x.png) shows the dashes and solid head rotated with the board plane, not with the camera; 3D toggle off returns the 2D board pixel-identical (board-rect diff 0 vs before-2d-analysis2.png). Real settings md5 d943ae82… unchanged, no residual process
 - [x] `ui`: LOT 27 classic squared Staunton 3D knight — owner feedback
       2026-12-30 ("non sembra un cavallo, fallo più squadrato e più

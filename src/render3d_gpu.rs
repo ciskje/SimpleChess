@@ -263,19 +263,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let ndv = max(dot(n, view), 0.0);
   let rim = in.glass.x * pow(1.0 - ndv, 3.0) * shadow;
   col = col + vec3<f32>(rim);
-  // LOT 27 analytic env reflection (identical constants/formula
-  // to the software pass): reflected view vector samples the
-  // sky/ground gradient plus a soft warm strip, weighted by the
-  // Schlick Fresnel (F0 = f0), the per-material env factor
-  // (in.glass.z; 1.0 pieces, 0 tiles/base) and the shadow factor.
+  // LOT 27/29 analytic env reflection (identical constants/
+  // formula to the software pass): reflected view vector samples
+  // the sky/ground gradient plus a soft warm strip, weighted by
+  // the Schlick Fresnel (F0 = f0), the LOT 29 albedo tint
+  // (0.35 + 0.65 * albedo) per channel, the per-material env
+  // factor (in.glass.z; 0.55 white / 0.45 black pieces, 0
+  // tiles/base) and the shadow factor. Constants darkened in
+  // LOT 29 (sky/ground/strip) like ENV_SKY/ENV_GROUND/
+  // ENV_STRIP_COLOR in render3d.rs.
   if (in.glass.z > 0.0) {
     let r = normalize(2.0 * ndv * n - view);
     let t = clamp(r.z * 0.5 + 0.5, 0.0, 1.0);
-    var env_col = mix(vec3<f32>(0.22, 0.16, 0.11), vec3<f32>(0.45, 0.55, 0.70), t);
+    var env_col = mix(vec3<f32>(0.10, 0.08, 0.06), vec3<f32>(0.20, 0.25, 0.34), t);
     let strip = pow(max(dot(r, normalize(vec3<f32>(0.6, -0.5, 0.62))), 0.0), 6.0);
-    env_col = env_col + vec3<f32>(1.0, 0.82, 0.58) * strip;
+    env_col = env_col + vec3<f32>(0.55, 0.451, 0.319) * strip;
     let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndv, 5.0);
-    col = col + env_col * fres * in.glass.z * shadow;
+    col = col + env_col * (0.35 + 0.65 * albedo) * fres * in.glass.z * shadow;
   }
   if (u.params.y > 0.5 && reflectable > 0.5 && n_geom.z > 0.9) {
     let rc = u.refl_view_proj * vec4<f32>(in.world, 1.0);

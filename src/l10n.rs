@@ -349,6 +349,13 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
         "tip.history_forward" => ["Next move", "Coup suivant", "Mossa successiva", "Nächster Zug", "Jugada siguiente"],
         "tip.opening_end" => ["Jump to the end of the opening", "Aller à la fin de l'ouverture", "Vai alla fine dell'apertura", "Zum Ende der Eröffnung springen", "Ir al final de la apertura"],
         "tip.random_opening" => ["Play a random opening line", "Jouer une ouverture aléatoire", "Gioca un'apertura casuale", "Zufällige Eröffnung spielen", "Jugar una apertura aleatoria"],
+        "tip.board_3d" => [
+            "Toggle the 3D board view",
+            "Afficher ou masquer l'échiquier 3D",
+            "Mostra o nascondi la scacchiera 3D",
+            "3D-Brettansicht ein- oder ausschalten",
+            "Mostrar u ocultar el tablero 3D",
+        ],
         "tip.board_3d_shadows" => [
             "Show dynamic shadows cast by the pieces on the 3D board",
             "Afficher les ombres dynamiques projetées par les pièces sur l'échiquier 3D",
@@ -879,6 +886,7 @@ pub const KEYS: &[&str] = &[
     "tip.history_forward",
     "tip.opening_end",
     "tip.random_opening",
+    "tip.board_3d",
     "tip.board_3d_shadows",
     "tip.board_3d_reflections",
     "tip.board_3d_renderer",

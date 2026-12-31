@@ -1386,6 +1386,82 @@ specular-scale values travel as one extra per-vertex attribute on
 the GPU path, so the WGSL and software formulas and constants stay
 identical by construction.
 
+**White halo reduction around the 3D pieces (owner report
+2026-12-30, LOT 29)**: the LOT 27 env term plus the 0.65 Fresnel
+rim read as a bright halo sewn onto every piece silhouette — at
+grazing pixels (NdotV→0) the Schlick Fresnel tends to 1 and the
+env contribution (≈0.35–0.5 luminance from the sky
+[0.45, 0.55, 0.70] / ground [0.22, 0.16, 0.11] / warm strip) is
+added regardless of the dark background behind the piece,
+worst on the black pieces. Retune (no redesign): ENV_SKY darkens
+to [0.20, 0.25, 0.34], ENV_GROUND to [0.10, 0.08, 0.06], the strip
+color scales ×0.55 to [0.55, 0.451, 0.319]; the per-material env
+factor becomes 0.55 (white pieces) / 0.45 (black pieces);
+the Fresnel rim drops 0.65→0.45 (white) / 0.40 (black) — split
+per material because the GUI measures showed a shared 0.45
+left the black contour-band excess at −40% (short of the
+target below) while a shared 0.40 dropped the white highlight
+count to 43.8% of LOT 27, and the rim is already a
+per-material/per-vertex field on both backends; and the env
+term is tinted by the base albedo through the per-channel
+factor `0.35 + 0.65*albedo` (identical formula in the software
+rasterizer and the WGSL), so reflections on the black pieces
+darken with their base instead of staying white. Specular
+scales (2.1/2.4) and roughnesses (0.04/0.035) are unchanged —
+the sharp highlights stay — and tiles/base/arrows keep env
+0.0. Target: the black pieces' contour-band excess luminance
+over their interior at the default pose down ≥45% against the
+pre-LOT-29 GUI measure (band 52.23, interior 29.58, excess
+22.65 before), with the white specular highlight pixel counts
+≥50% of the LOT 27/28 measured values (118 of 233 after).
+
+**Flush knight nostrils and sunk eyes (owner report 2026-12-30,
+LOT 29 extension)**: the dark nostril spheres (r1.4 at
+(±5, fwd 18.3, z 28)) float detached below the loft muzzle —
+the loft has no surface at (±5, z 28) (the S8 ring at x=±5.2
+spans z≈30.5–35.5; the muzzle narrows to a=3.5 at S9), so the
+spheres hang in air beside/below the tip and read as two black
+balls. They are replaced by flat dark discs (r1.3) lying flush
+on the real muzzle surface: centred on the S9→S10 lateral quad
+of the loft (bilinear centre of the ring points
+(±3.5, 17.58, 29.4) / (±3.5, 21.42, 32.6) / (±1.5, 20.85, 30.35) /
+(±1.5, 20.15, 29.65) — centre (±2.5, 20.0, 30.5), outward normal
+(±0.576, 0.533, −0.620)), axis along
+that quad's outward normal (the flush direction on the loft
+tip; the earlier bevel-prism framing does not apply to the
+shipped loft), front face +0.3 mm along the normal from the
+surface, back embedded −0.8 mm inside the head. The eyes
+(r1.9 spheres centred 0.4 mm outside the S5 side plane, more
+than a hemisphere proud) are sunk 0.5 mm (centres |x| 8.4→7.9)
+under the same check. Head/whole-knight triangle counts drop
+accordingly (discs 2×40 replace spheres 2×60).
+
+**3D drag performance (owner report 2026-12-30, LOT 29
+extension)**: orbiting felt very slow. Measured first (release
+bench, min-of-3 warm frames): software full/preview frames are
+17.7/12.8 ms at 512px, 33.8/25.2 ms at 768px (the ~751px board
+at a 1240px window), 44.4/33.3 ms at 900px; wgpu is 0.7–0.9 ms
+at every size. The per-frame host upload (fresh `Vec` +
+`SharedPixelBuffer` + copy) measured 0.85 ms at 768px (1.14 ms
+at 900px) — over half the wgpu frame time. Two fixes, both
+drag-path only with the settled frame untouched: (1) an orbit
+pointer-move (and a 3D wheel tick) now refreshes the board
+branch alone (`refresh_board`) instead of the full 9-group
+`refresh()` it ran on every pointer-move event; press/release/
+cancel and the 10 ms poll keep the full path, so the settled
+frame after release is unchanged. (2) The 3D frame slot keeps
+a persistent pixel buffer keyed by size and renders straight
+into it (the UI image's clone is dropped first so the buffer
+storage is reused in place, no copy-on-write); the preview
+quality during drags (no reflection pass, 1-tap shadows,
+LOT 27) is unchanged, and since the 768px preview frame
+measures 25.2 ms — under the ~33 ms budget — the env term
+stays on in preview and no reduced-resolution drag pass is
+added. The command bar also carries a "3D" toggle button
+(mirroring View → *3D board* through the same `root.board-3d`
+property and `toggle-board-3d` callback; accent-green pressed
+look while 3D is on).
+
 **Pinned header**: the controls above the scroll body keep their
 order; *Multi-core*, the engine combos (*Opponent* in VsEngine, LOT
 23; *White*/*Black* in Engine vs engine and Tournament) and *Budget*

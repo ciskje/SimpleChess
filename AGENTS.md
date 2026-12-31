@@ -142,7 +142,10 @@ MandelF pattern, adapted to the single Slint window: the window's
 `MenuBar` (File / Game / View / Help) is the canonical menu, while the
 `PLAN.md` §6 toolbar/panels stay as the working surface below it.
 Menus are canonical; toolbar buttons mirror the same actions with the
-same l10n keys and the same enabled/disabled state.
+same l10n keys and the same enabled/disabled state. The command bar's
+"3D" toggle button (after Play/Pause) mirrors View → *3D board*
+through the same `root.board-3d` property and `toggle-board-3d`
+callback, with an accent-green pressed look while 3D is on.
 
 Menu structure (all labels via l10n keys; `Cmd` = platform primary
 modifier — ⌘ on macOS, Ctrl elsewhere):
