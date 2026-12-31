@@ -209,6 +209,81 @@ version + `Verified:` evidence and are deleted at each release
       with history unchanged; 3D click-to-move b1 selected then
       c3 played (history [b1c3, g8f6]). Real settings md5
       d943ae82… unchanged, no residual process
+- [x] `ui`: LOT 27 slimmer knight v3 — SUPERSEDED before implementation
+      by the loft follow-up below (owner follow-up 2026-12-30
+      ("non mi piace, rifallo più sottile"): install the slimmer
+      SolidCraft-verified v3 silhouette (exact 25-point perimeter:
+      narrower neck/chest max fwd ~11, muzzle fwd 20.5 @z31 with
+      mouth notch (18, 28.5), ear tip (-1, 62) highest point),
+      dia.-32 turned base (radius 16), thickness 17 mm (rings
+      x = -8.5/0/+8.5, scales 0.85/1.0/0.85 about the profile
+      vertex-average centroid); eyes r1.9 at (+-7.9, fwd 8, z 43),
+      nostrils r1.4 at (+-5, fwd 18.3, z 28); whole knight ~578
+      triangles. Intent updated in PLAN.md §6.3 before code.
+      Superseded before implementation by the loft follow-up below
+      (owner: two distinct ears + thinner muzzle required); base
+      dia.-32 and eyes carry over, no bevel-v3 code shipped.
+- [x] `ui`: LOT 27 knight loft head (v3 loft) — follow-up
+      2026-12-30: replace the bevelled-prism head with a loft along
+      the neck spine of chamfered-rectangle rings (11 stations
+      S0..S10, centreline (fwd,z) + semi-axes (a lateral, b along
+      the in-plane perpendicular B=(-tz,tf)), chamfer c=2.0, 8 pts
+      per ring, faceted shading): two distinct cone ears (r3.6
+      h9.5 at (+-5.5, fwd -1, z 44), tilted back/out), four inset
+      mane spheres r3.6 at S0..S3 offset back (b-1.5), dark eyes
+      r1.9 at (+-8.4, fwd 8, z 43), nostrils r1.4 at (+-5, fwd 18.3,
+      z 28); dia.-32 base unchanged from the slimmer v3 row. Thin
+      muzzle (S8 lateral width 2*5.2 <= 11 mm). Intent in PLAN.md
+      §6.3 before code — done in 0.15.0: Verified: installed
+      `KNIGHT_SPINE` (11 stations) and the dia.-32 base compared
+      point-by-point against the follow-up lists (exact match,
+      script-checked); builder `rect_loft` (chamfered-rectangle
+      rings, c=2.0, faceted) + faceted `cone_mesh` reintroduced
+      from git history 8a8cb87; bevel/earclip builders removed
+      with their tests (dead code). Counts: loft 172 tris (176
+      minus 4 zero-area facets at S10 where a=1.5 < c, skipped by
+      `push_flat_tri`), cones 2x20, mane 4x60, eyes/nostrils
+      4x60 — head 692, whole knight 884. Mesh-vertex measures:
+      forward +23.0 (S9 ring corner; station tips fwd 20.5,
+      nostrils 19.7 — bound asserted <=23.2 with the diagonal
+      b-axis corner documented), backward -21.1 (lowest inset
+      mane sphere S0), top z 53.0 (two cone ear tips at
+      (+-7.11, fwd -3.69) asserted on both sides), |x| = 16
+      (dia.-32 base); thin muzzle: all S8 ring points present
+      in the mesh, lateral width 2*5.2 = 10.4 <= 11; exact
+      per-index mirror. cargo test --release 373 passed
+      (371 + rect_loft/preview/cache/throttle tests - earclip/
+      beveled tests of the removed builders), 0 failed,
+      1 ignored, 0 warnings (forced release rebuild);
+      --selfcheck PASS; check_release ALL CHECKS OK
+      (version=0.15.0.389); git diff --check clean; engines
+      untouched. Perf extension (same lot, owner report
+      "estremamente lento" during rotations): before, 768px
+      software warm frame 32.2 ms (512px: 17.2 ms); after —
+      drag throttle (<=1 frame/16 ms while pressed, signature
+      stays pending), destination-tints cache keyed by (display
+      FEN, selected, move-colors), preview quality while
+      travelling (no reflection pass, 1-tap shadows; settled
+      frame full quality) — 768px preview warm 24.0 ms
+      (reflection_passes unchanged 2->2), so no 0.75x reduced-
+      resolution pass was needed; 512px parity unchanged
+      (98.01% within ±8). Bench: software cold 32.7 ms / warm
+      16.5 ms at 512px, wgpu warm 0.7 ms. GUI check 2026-12-30
+      (debug port 8766, APPDATA isolated in
+      C:/Temp/opencode/lot27-profile, software forced for the
+      profile shots, never ESC; C:/Temp/opencode/lot27d-shots):
+      before (v2 bevel) vs after (loft) knight profile crops at
+      the same lateral pose (before-v3-knight-crop5x.png ->
+      after-loft-knight-crop5x.png: slimmer neck/base, thinner
+      muzzle) and front-3/4 crop (after-loft-front34-crop5x.png:
+      eye/nostril readable, ear cones on the poll); startpos
+      full board no overlap (after-loft-startpos.png); continuous
+      orbit drag in 6 segments with successive-shot diffs
+      35-39k px and no freeze (history unchanged), settled
+      frame full quality with shadows (perf-drag5.png);
+      click-to-move b1 selected then c3 played (history
+      [b1c3, g8f6]). Real settings md5 d943ae82… unchanged, no
+      residual process
 - [x] `ui`: LOT 26 detailed 3D knight — owner report 2026-12-30 ("il
       pezzo del cavallo è troppo stilizzato, lo vorrei più dettagliato"):
       replace the flat extruded knight head (prism, 16 mm thick, 236

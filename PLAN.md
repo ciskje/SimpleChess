@@ -1529,29 +1529,30 @@ shown.
 **Classic squared Staunton 3D knight** (owner feedback 2026-12-30,
 LOT 27, superseding the LOT 26 anatomical loft below): the knight
 head is a classic chess-piece silhouette, not a naturalistic animal —
-the verified 25-point perimeter profile v2 (second follow-up
-2026-12-30 from the owner's black Staunton reference, redrawn and
-verified in SolidCraft with zero real interferences: long arched
-neck, mane scallops in the back edge from z 12 to z 48, ear spike
-contained in the silhouette with tip (-1.5, 62) and base between
-(-5, 55) and (2, 54), near-horizontal head, squared muzzle front
-near-vertical from fwd 20.5 at z 31 to fwd 20 at z 25 with a mouth
-notch at (18, 28.5), full jaw underside through (6, 22), throat
-notch at (0, 21.5), chest (8, 15)) extruded to 22 mm total thickness
-in three rings scaled 0.82 / 1.0 / 0.82 about the profile
-vertex-average centroid (1.34, 31.9) at x = -11 / 0 / +11, with flat
-faceted shading (per-face normals: the piece must read
-carved/square, never organic). No separate ear cones and no mane
-spheres — ear, mane and jaw are silhouette features. Subordinate
-details only: dark inset eyes (r1.9 at (+-10.2, fwd 8, z 43)) and
-nostrils (r1.5 at (+-6, fwd 19.6, z 28)) using the LOT 26
+a loft along the neck spine (owner follow-up 2026-12-30: two
+distinct ears and a thinner muzzle; redrawn and verified in
+SolidCraft with zero real interferences): eleven stations S0..S10
+along the centreline curve from the base up over the poll and down
+the face to the muzzle (centres (fwd,z) from (-9, 4) to (20.5, 30),
+semi-axes a lateral / b along the in-plane perpendicular
+B=(-tz,tf) from the neighbouring-station tangent), each ring a
+chamfered rectangle (corner cut c=2.0, 8 points) swept with flat
+faceted shading so the head reads carved/square, never organic.
+Two distinct cone ears (r3.6, h9.5) stand on the poll (bases at
+(+-5.5, fwd -1, z 44), axis tilted back and outward); four mane
+spheres (r3.6) sit inset along the crest at S0..S3 (centres offset
+back by b-1.5 from each station, not protruding beads). Subordinate
+details: dark inset eyes (r1.9 at (+-8.4, fwd 8, z 43) — on the
+narrower loft head, hence closer in than the v2 prism's +-10.2) and
+nostrils (r1.4 at (+-5, fwd 18.3, z 28)) using the LOT 26
 per-vertex dark albedo on both backends. The turned base is the
-narrower dia.-35 profile of the SolidCraft v2 model. Limits from
-the mesh vertices: head forward +21.1 mm (nostril domes; muzzle
-vertex fwd 20.5), backward -17 mm, top z 62; whole piece forward
-+21.1 mm, backward -17.5 mm (dia.-35 base), |x| <= 17.5 mm, so no
-overlap with neighbouring pieces on a 50 mm square at startpos;
-whole knight 578 triangles
+dia.-32 profile. Limits from the mesh vertices: head forward
+~+23 mm (the diagonal b-axis ring corners at S8/S9; station tips
+reach fwd 20.5), backward ~-21 mm (lowest inset mane sphere),
+top z ~53 (cone ear tips, the highest points); whole piece
+|x| <= 16 mm (dia.-32 base), so no overlap with neighbouring
+pieces on a 50 mm square at startpos (muzzle advance ~21 mm vs a
+pawn 50 mm away); whole knight 884 triangles
 (400-1200 budget, far below the loft's 2856). Black is the exact
 y-mirror of White (positions negated per index, winding swapped).
 The concave profile caps are triangulated by ear-clipping with a
@@ -1579,6 +1580,22 @@ are tuned against GUI screenshots: highlights must be sharp and
 present without blowing out to flat white, and the black pieces
 must stay shape-readable (readability wins over more reflections).
 There is still no real transparency, refraction or transmission.
+
+**Drag preview rendering** (owner report 2026-12-30, LOT 27 perf
+extension: "è diventato estremamente lento il rendering" during
+3D rotations): while an orbit drag is in flight (pointer pressed
+and travelling), 3D frames render at most one per 16 ms and in
+preview quality (`SceneParams.preview`: no planar-reflection
+pass, single-tap shadow sampling — geometry, picking and camera
+math unchanged); destination tints are cached by (display FEN,
+selected, move-colors) instead of recomputed per tick. The frame
+signature carries the preview flag, so the settled frame after
+release always renders at full quality (shadows, reflections,
+PCF); outside a drag nothing changes. Measured at 768px software:
+full-quality warm frame 32.4 ms vs preview warm 24.0 ms (no
+reflection pass run), so no reduced-resolution drag pass was
+needed. The shadow-map FEN cache, picking, camera/zoom math, the
+glass materials and the 2D path are untouched.
 
 ### 6.4 Command bar and settings
 

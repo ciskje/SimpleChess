@@ -1,6 +1,84 @@
 use super::*;
 use slint::Model as _;
 
+/// LOT 27 perf: drag render throttle decision (pure). While an
+/// orbit drag is in flight (`dragging`), 3D frames render at most
+/// one per 16 ms (`elapsed_ms` since the last render); the first
+/// frame (`None`) always renders, and anything outside a drag
+/// always renders. The frame signature stays pending while
+/// throttled, so the 10 ms poll (or the release refresh) renders
+/// the settled frame — no final frame is lost.
+pub(super) fn drag_throttle_allows(elapsed_ms: Option<u64>, dragging: bool) -> bool {
+    match elapsed_ms {
+        None => true,
+        Some(elapsed) => !dragging || elapsed >= 16,
+    }
+}
+
+/// LOT 27 perf: cache key for the 3D destination tints. The tint
+/// list depends only on the displayed position (its FEN carries
+/// the side to move), the selected square and the move-colors
+/// setting; keying on those lets `refresh_board` reuse the list
+/// across the 10 ms poll and every orbit-drag tick instead of
+/// recomputing candidate destinations per tick.
+#[derive(PartialEq, Eq)]
+pub(super) struct DestTintKey {
+    fen: String,
+    selected: Option<AppSquare>,
+    move_colors: bool,
+}
+
+pub(super) fn dest_tints_key(
+    fen: &str,
+    selected: Option<AppSquare>,
+    move_colors: bool,
+) -> DestTintKey {
+    DestTintKey {
+        fen: fen.to_string(),
+        selected,
+        move_colors,
+    }
+}
+
+/// LOT 27 perf: one-entry cache for the 3D destination tints
+/// (`Vec<(square, renderer tint code)>`), recomputed only when
+/// the [`DestTintKey`] changes. `computes` counts recomputations
+/// (test evidence; production code never reads it).
+pub(super) struct DestTintsCache {
+    key: Option<DestTintKey>,
+    tints: Vec<(AppSquare, u8)>,
+    computes: u32,
+}
+
+impl DestTintsCache {
+    pub(super) fn new() -> DestTintsCache {
+        DestTintsCache {
+            key: None,
+            tints: Vec::new(),
+            computes: 0,
+        }
+    }
+
+    // Test evidence only (production code never reads the counter).
+    #[allow(dead_code)]
+    pub(super) fn computes(&self) -> u32 {
+        self.computes
+    }
+
+    pub(super) fn get<F: FnOnce() -> Vec<(AppSquare, u8)>>(
+        &mut self,
+        key: DestTintKey,
+        compute: F,
+    ) -> &Vec<(AppSquare, u8)> {
+        if self.key.as_ref() != Some(&key) {
+            self.tints = compute();
+            self.computes += 1;
+            self.key = Some(key);
+        }
+        &self.tints
+    }
+}
+
 /// Refresh every UI property from the current state. Pure sequence of
 /// block refreshes, kept in the original execution order (lot 2a:
 /// extraction of the former single-method refresh body).
@@ -154,37 +232,49 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
         let camera = *state.camera3d.borrow();
         let selected = state.selected;
         let last = state.display_last_move();
-        // Destination tints: same gating as the 2D rebuild (move_colors
-        // + selected owned by the side to move + game not over), mapped
-        // to the renderer codes (0 safe / 1 capturable / 2 illegal).
-        let tints: Vec<(AppSquare, u8)> = if state.settings.move_colors {
-            match selected {
-                Some(from)
-                    if disp_board
-                        .piece_at(from)
-                        .map(|(c, _)| c == disp_board.turn())
-                        .unwrap_or(false)
-                        && !disp_board.is_checkmate()
-                        && !disp_board.is_stalemate()
-                        && !disp_board.is_draw() =>
-                {
-                    analysis::destination_tints(disp_board, from)
-                        .into_iter()
-                        .map(|(sq, tint)| {
-                            let code = match tint {
-                                analysis::DestTint::Safe => 0,
-                                analysis::DestTint::Attacked => 1,
-                                analysis::DestTint::Illegal => 2,
-                            };
-                            (sq, code)
-                        })
-                        .collect()
+        // Destination tints (LOT 27 perf): cached by (display FEN,
+        // selected, move_colors) — recomputed only when that key
+        // changes, not on every poll/drag tick with a selection
+        // active. Same gating as the 2D rebuild (move_colors +
+        // selected owned by the side to move + game not over),
+        // mapped to the renderer codes (0 safe / 1 capturable /
+        // 2 illegal).
+        let fen3d = disp_board.to_fen();
+        let tint_key = dest_tints_key(&fen3d, selected, state.settings.move_colors);
+        let tints: Vec<(AppSquare, u8)> = state
+            .dest_tints3d_cache
+            .borrow_mut()
+            .get(tint_key, || {
+                if state.settings.move_colors {
+                    match selected {
+                        Some(from)
+                            if disp_board
+                                .piece_at(from)
+                                .map(|(c, _)| c == disp_board.turn())
+                                .unwrap_or(false)
+                                && !disp_board.is_checkmate()
+                                && !disp_board.is_stalemate()
+                                && !disp_board.is_draw() =>
+                        {
+                            analysis::destination_tints(disp_board, from)
+                                .into_iter()
+                                .map(|(sq, tint)| {
+                                    let code = match tint {
+                                        analysis::DestTint::Safe => 0,
+                                        analysis::DestTint::Attacked => 1,
+                                        analysis::DestTint::Illegal => 2,
+                                    };
+                                    (sq, code)
+                                })
+                                .collect()
+                        }
+                        _ => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
                 }
-                _ => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        };
+            })
+            .clone();
         // King in check (side to move of the display board): scan the
         // piece list — board.rs has no king-position helper.
         let check_square = if disp_board.is_check() {
@@ -213,12 +303,22 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
                 kind: render3d::ArrowKind::Thinking,
             });
         }
+        // LOT 27 perf: while the pointer drags (pressed and
+        // travelling >= 6 px, the click threshold), frames render
+        // in preview quality (no reflection pass, 1-tap shadows)
+        // and at most one per 16 ms (see the throttle gate below);
+        // the signature carries the preview flag, so the settled
+        // frame after release always re-renders full quality.
+        let (dragging, preview) = {
+            let d = state.drag3d.borrow();
+            (d.pressed, d.pressed && d.total >= 6.0)
+        };
         let cam_az = (camera.azimuth_deg * 2.0).round() / 2.0;
         let cam_el = (camera.elevation_deg * 2.0).round() / 2.0;
         let cam_zoom = (camera.zoom * 100.0).round() / 100.0;
         let sig = format!(
-            "{}|{cam_az}|{cam_el}|{cam_zoom}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            disp_board.to_fen(),
+            "{}|{cam_az}|{cam_el}|{cam_zoom}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            fen3d,
             selected.map(|s| s.to_uci()).unwrap_or_default(),
             last
                 .map(|(f, t)| format!("{}-{}", f.to_uci(), t.to_uci()))
@@ -236,12 +336,26 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
                 .join(","),
             size_px,
             // LOT 21: backend + effect flags force a re-render.
+            // LOT 27: the preview flag too (release -> full quality).
             state.settings.board3d_renderer,
             state.settings.board3d_shadows,
             state.settings.board3d_reflections,
+            preview,
         );
         let mut cached = state.board3d_sig.borrow_mut();
         if *cached != sig {
+            // LOT 27 perf throttle: while dragging, render at most
+            // one frame per 16 ms; the pending signature is kept
+            // (not consumed) so the 10 ms poll renders as soon as
+            // the interval elapses, and the release refresh always
+            // produces the final full-quality frame.
+            let elapsed_ms = state
+                .last_board3d_render
+                .borrow()
+                .map(|t| t.elapsed().as_millis() as u64);
+            if !drag_throttle_allows(elapsed_ms, dragging) {
+                return;
+            }
             *cached = sig;
             // Renderer keyed by pixel size: `render_into` re-sizes the
             // z-buffer but not the stride, so a size change gets a fresh
@@ -268,9 +382,11 @@ fn refresh_board(ui: &AppWindow, state: &UiState) {
                 arrows: &arrows,
                 shadows: state.settings.board3d_shadows,
                 reflections: state.settings.board3d_reflections,
+                preview,
             };
             let mut buf = vec![0u8; (size_px as usize) * (size_px as usize) * 4];
             renderer.render_into(&params, &mut buf);
+            *state.last_board3d_render.borrow_mut() = Some(Instant::now());
             let mut ib =
                 slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(size_px, size_px);
             ib.make_mut_bytes().copy_from_slice(&buf);

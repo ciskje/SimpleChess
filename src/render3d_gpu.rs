@@ -129,10 +129,12 @@ struct MainUniforms {
     refl_view_proj: [f32; 16],
     camera_pos: [f32; 4],
     light_dir: [f32; 4],
-    /// x: shadows on, y: reflections on (LOT 21: from
-    /// `SceneParams::{shadows, reflections}`, parity with
-    /// `RenderEffects`; the shader samples neither texture when
-    /// its flag is off, and the passes below are skipped too).
+    /// x: shadows on, y: reflections on, z: preview quality
+    /// (LOT 21/27: from `SceneParams::{shadows, reflections,
+    /// preview}`, parity with `RenderEffects`; the shader
+    /// samples neither texture when its flag is off, and the
+    /// passes below are skipped too; preview also folds the
+    /// reflection flag off and selects single-tap shadows).
     params: [f32; 4],
     /// x: bias base (mm), y: bias slope (mm), z: 1/ortho_z_range,
     /// w: shadow texel size in uv (1/SHADOW_MAP_SIZE).
@@ -216,6 +218,11 @@ fn shadow_factor(world: vec3<f32>, n: vec3<f32>, light_dir: vec3<f32>) -> f32 {
   let bias_mm = u.shadow_params.x + u.shadow_params.y * (1.0 - ndotl);
   let recv = lc.z - bias_mm * u.shadow_params.z;
   let texel = u.shadow_params.w;
+  // LOT 27 preview (u.params.z): single centre tap, no PCF —
+  // identical rule to the software ShadowMap 1-tap path.
+  if (u.params.z > 0.5) {
+    return textureSampleCompare(shadow_map, shadow_cmp, uv, recv);
+  }
   var lit = 0.0;
   for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
     for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
@@ -1420,7 +1427,9 @@ fn render_frame(
     // --- Reflection pass: pieces only, mirrored camera, Lambert.
     // LOT 21: skipped entirely when reflections are off (no pass,
     // no counter advance; the shader blend is guarded likewise).
-    if params.reflections {
+    // LOT 27 preview: also skipped while an orbit drag preview is
+    // active (the settled frame after release renders full quality).
+    if params.reflections && !params.preview {
         let u = SimpleUniforms {
             view_proj: mat_mul(
                 &perspective_matrix(&refl_vp),
@@ -1496,8 +1505,8 @@ fn render_frame(
             light_dir: [light[0], light[1], light[2], 0.0],
             params: [
                 f32::from(params.shadows),
-                f32::from(params.reflections),
-                0.0,
+                f32::from(params.reflections && !params.preview),
+                f32::from(params.preview),
                 0.0,
             ],
             shadow_params: [

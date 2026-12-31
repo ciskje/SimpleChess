@@ -94,30 +94,30 @@
 //! CPU-only and shared by both backends.
 //!
 //! LOT 27 — classic squared Staunton knight (owner feedback
-//! 2026-12-30, superseding the LOT 26 anatomical loft): the head is
-//! the verified 25-point Staunton silhouette (follow-up 2026-12-30,
-//! redrawn in SolidCraft from the owner's black Staunton reference:
-//! long arched neck, mane scallops to the collar, near-horizontal
-//! head, squared muzzle with mouth notch, full jaw) extruded with a
-//! sculpted bevel and flat faceted shading (see
-//! `knight_head_mesh` / `KNIGHT_PROFILE`): three rings along the
-//! lateral axis, full profile at the center and lateral faces
-//! scaled 0.82 about the profile vertex centroid (1.34, 31.9) at
-//! x = +/-11 mm, concave-safe ear-clipped caps
-//! ([`triangulate_polygon`]). The silhouette carries the squared
-//! muzzle, the ear spike and the mane scallops itself — no
-//! separate cone ears or mane spheres; only small dark inset eyes
-//! (r1.9) and nostrils (r1.5) are appended. The details carry a
-//! per-vertex albedo override (`Mesh::vert_colors`, sentinel
-//! [`NO_VERT_COLOR`] = draw material) honored by both backends —
-//! the software rasterizer interpolates it per fragment, the wgpu
-//! `push_mesh` bakes it per vertex; the piece material
-//! (metallic/roughness/rim) still comes from the draw call.
-//! Whole-knight budget 400-1200 triangles (measured 578: turned
-//! base 192 + head 386; the LOT 26 loft was 2856), footprint
-//! |x| <= 17.5 mm (dia.-35 turned base), head forward +21.1 mm
-//! (nostril domes; muzzle face fwd 20.5), backward -17 mm, top
-//! z 62 (ear spike in the silhouette). Black is the exact
+//! 2026-12-30, superseding the LOT 26 anatomical loft): the head
+//! is a loft along the neck spine (follow-up 2026-12-30: two
+//! distinct ears and a thinner muzzle required; redrawn in
+//! SolidCraft from the owner's black Staunton reference) of
+//! chamfered-rectangle rings swept with flat faceted shading (see
+//! `knight_head_mesh` / `KNIGHT_SPINE` / [`rect_loft`]): eleven
+//! stations from the neck base over the poll to the muzzle tip,
+//! each ring a rectangle with 2.0 mm corner cuts in the frame
+//! (world X lateral, in-plane perpendicular B of the spine
+//! tangent). Two cone ears stand on the poll, four mane spheres
+//! sit inset along the crest at S0..S3, and only small dark inset
+//! eyes (r1.9) and nostrils (r1.4) are appended beyond those. The
+//! details carry a per-vertex albedo override
+//! (`Mesh::vert_colors`, sentinel [`NO_VERT_COLOR`] = draw
+//! material) honored by both backends — the software rasterizer
+//! interpolates it per fragment, the wgpu `push_mesh` bakes it
+//! per vertex; the piece material (metallic/roughness/rim) still
+//! comes from the draw call. Whole-knight budget 400-1200
+//! triangles (measured 884: dia.-32 turned base 192 + head 692;
+//! the LOT 26 loft was 2856), footprint |x| <= 16 mm (dia.-32
+//! turned base), head forward ~+23 mm (diagonal ring corners at
+//! S8/S9; station tips reach fwd 20.5), backward ~-21 mm (lowest
+//! inset mane sphere), top z ~53 (cone ear tips). Black is the
+//! exact
 //! y-mirror of White (positions negated per-index, triangle
 //! winding swapped, normals recomputed).
 //!
@@ -313,8 +313,9 @@ impl ShadowMap {
     /// Lit factor 0..1 for a receiver at world `p` with shading
     /// normal `n`: 3x3 PCF over the texel neighborhood, comparing
     /// the receiver depth against the stored caster depth minus a
-    /// slope-scaled bias. Points outside the frustum are fully lit.
-    fn sample(&self, p: [f32; 3], n: [f32; 3]) -> f32 {
+    /// slope-scaled bias (LOT 27 preview: `one_tap` reads only the
+    /// centre texel). Points outside the frustum are fully lit.
+    fn sample(&self, p: [f32; 3], n: [f32; 3], one_tap: bool) -> f32 {
         if self.size == 0 || self.depth.is_empty() {
             return 1.0;
         }
@@ -331,6 +332,16 @@ impl ShadowMap {
         let cx = sx.floor() as i64;
         let cy = sy.floor() as i64;
         let max_i = self.size as i64 - 1;
+        if one_tap {
+            // LOT 27 preview quality: single centre tap, no PCF.
+            let tx = cx.clamp(0, max_i) as usize;
+            let ty = cy.clamp(0, max_i) as usize;
+            return if recv <= self.depth[ty * self.size + tx] {
+                1.0
+            } else {
+                0.0
+            };
+        }
         let mut lit = 0u32;
         for oy in -1i64..=1 {
             for ox in -1i64..=1 {
@@ -408,6 +419,10 @@ impl ReflectionTex<'_> {
 struct RenderEffects {
     shadows: bool,
     reflections: bool,
+    /// LOT 27 perf: preview quality (no reflection pass — the
+    /// caller already folds that into `reflections` — and
+    /// single-tap shadow sampling). See `SceneParams::preview`.
+    preview: bool,
 }
 
 impl RenderEffects {
@@ -417,6 +432,7 @@ impl RenderEffects {
     const ALL: RenderEffects = RenderEffects {
         shadows: true,
         reflections: true,
+        preview: false,
     };
 }
 
@@ -439,6 +455,8 @@ struct RasterFx<'a> {
     /// write it), so arrows paint over pieces; painter's order (the
     /// caller draws thinking before hint) resolves arrow overlaps.
     ignore_depth: bool,
+    /// LOT 27 preview quality: single-tap shadow sampling (no PCF).
+    shadow_1tap: bool,
 }
 
 impl<'a> RasterFx<'a> {
@@ -451,6 +469,7 @@ impl<'a> RasterFx<'a> {
             flat_lambert: false,
             unshaded: false,
             ignore_depth: false,
+            shadow_1tap: false,
         }
     }
 }
@@ -861,9 +880,8 @@ pub fn sphere_mesh(center: [f32; 3], radius: f32) -> Mesh {
 }
 
 /// Vertical prism from a 2D polygon (x, y) extruded over z in
-/// [-half_z, +half_z]; caps are centroid fans. Only used for convex
-/// profiles (the arrow head); concave profiles go through
-/// [`beveled_profile_mesh`], whose caps are ear-clipped.
+/// [-half_z, +half_z]; caps are centroid fans. Only used for the
+/// convex arrow-head profile.
 pub fn prism_mesh(poly: &[(f32, f32)], half_z: f32) -> Mesh {
     let mut mesh = Mesh::default();
     let n = poly.len();
@@ -922,275 +940,186 @@ pub fn prism_mesh(poly: &[(f32, f32)], half_z: f32) -> Mesh {
     mesh
 }
 
-/// Signed area of a 2D polygon (shoelace formula; positive when the
-/// vertices run counter-clockwise in the (x, y) plane used here).
-fn polygon_signed_area(poly: &[(f32, f32)]) -> f32 {
-    let mut area = 0.0;
-    for i in 0..poly.len() {
-        let (x1, y1) = poly[i];
-        let (x2, y2) = poly[(i + 1) % poly.len()];
-        area += x1 * y2 - x2 * y1;
-    }
-    area * 0.5
-}
-
-/// Vertex-average centroid of a 2D polygon. LOT 27 alignment: the
-/// verified SolidCraft profile scales its bevel rings about the
-/// vertex-average centroid (1.34, 31.9) for the final v2 25-point
-/// profile — not the area centroid (0.10, 29.53), which differs for
-/// this silhouette — so the builder uses this average (documented
-/// choice, matching the SolidCraft scaling centre).
-fn polygon_vertex_centroid(poly: &[(f32, f32)]) -> [f32; 2] {
-    if poly.is_empty() {
-        return [0.0, 0.0];
-    }
-    let (mut sx, mut sy) = (0.0f32, 0.0f32);
-    for &(x, y) in poly {
-        sx += x;
-        sy += y;
-    }
-    let n = poly.len() as f32;
-    [sx / n, sy / n]
-}
-
 /// Append one flat-shaded triangle: three duplicated vertices with
 /// the geometric face normal (LOT 27 faceted look — the classic
 /// knight must read carved/square, never smooth-shaded organic).
+/// Zero-area facets (coincident vertices, e.g. the duplicate ring
+/// points where a loft station's semi-axis is smaller than the
+/// chamfer) are skipped instead of emitting a degenerate triangle.
 fn push_flat_tri(mesh: &mut Mesh, a: [f32; 3], b: [f32; 3], c: [f32; 3]) {
-    let n = normalize(cross(sub(b, a), sub(c, a)));
+    let cr = cross(sub(b, a), sub(c, a));
+    if cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2] < 1e-12 {
+        return;
+    }
+    let n = normalize(cr);
     let base = mesh.verts.len() as u32;
     mesh.verts.extend([a, b, c]);
     mesh.normals.extend([n, n, n]);
     mesh.tris.push([base, base + 1, base + 2]);
 }
 
-/// LOT 27 concave-safe polygon triangulation by ear clipping.
-/// Returns index triangles into `poly` whose two vertices follow
-/// counter-clockwise order in the polygon's (x, y) plane. The classic
-/// O(n^2) ear-clipping loop is enough for the small piece profiles
-/// here (tens of points): an ear is a convex vertex whose triangle
-/// contains no other remaining vertex strictly inside. A centroid
-/// fan (as in [`prism_mesh`]) is NOT used for the knight profile: the
-/// profile centroid can lie outside the kernel of a concave
-/// silhouette (recessed throat), so a fan would over-cover the
-/// throat notch and miss the ear spike.
-pub fn triangulate_polygon(poly: &[(f32, f32)]) -> Vec<[usize; 3]> {
-    let n = poly.len();
-    if n < 3 {
-        return Vec::new();
-    }
-    // Remaining vertices in counter-clockwise traversal order.
-    let mut remaining: Vec<usize> = (0..n).collect();
-    if polygon_signed_area(poly) < 0.0 {
-        remaining.reverse();
-    }
-    let mut tris: Vec<[usize; 3]> = Vec::with_capacity(n - 2);
-    let mut guard = 0usize;
-    while remaining.len() > 3 && guard < n * n + n {
-        guard += 1;
-        let mut clipped = false;
-        for pos in 0..remaining.len() {
-            let prev = remaining[(pos + remaining.len() - 1) % remaining.len()];
-            let curr = remaining[pos];
-            let next = remaining[(pos + 1) % remaining.len()];
-            let ap = poly[prev];
-            let bp = poly[curr];
-            let cp = poly[next];
-            let (a, b, c) = (
-                [ap.0, ap.1],
-                [bp.0, bp.1],
-                [cp.0, cp.1],
-            );
-            // Convex for a CCW polygon: left turn at `curr`.
-            let turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
-            if turn < -1e-9 {
-                continue;
-            }
-            if turn <= 1e-9 {
-                // Collinear vertex on a straight run (the 25-point
-                // knight profile has two: on the forehead and on the
-                // jaw underside). Clipping it emits a zero-area ear
-                // and keeps the n-2 count; a 180-degree reversal
-                // (dot < 0) is not an ear and stays skipped.
-                let dot = (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]);
-                if dot < 0.0 {
-                    continue;
-                }
-            }
-            // No other remaining vertex strictly inside the ear.
-            let mut blocked = false;
-            for &idx in &remaining {
-                if idx == prev || idx == curr || idx == next {
-                    continue;
-                }
-                let pp = poly[idx];
-                let p = [pp.0, pp.1];
-                let d1 = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-                let d2 = (c[0] - b[0]) * (p[1] - b[1]) - (c[1] - b[1]) * (p[0] - b[0]);
-                let d3 = (a[0] - c[0]) * (p[1] - c[1]) - (a[1] - c[1]) * (p[0] - c[0]);
-                if d1 > 1e-6 && d2 > 1e-6 && d3 > 1e-6 {
-                    blocked = true;
-                    break;
-                }
-            }
-            if blocked {
-                continue;
-            }
-            tris.push([prev, curr, next]);
-            remaining.remove(pos);
-            clipped = true;
-            break;
-        }
-        if !clipped {
-            break;
-        }
-    }
-    if remaining.len() == 3 {
-        tris.push([remaining[0], remaining[1], remaining[2]]);
-    } else if remaining.len() > 3 {
-        // Last-resort fan; only reachable for a self-intersecting or
-        // otherwise degenerate input. The knight profile test asserts
-        // the summed triangle area equals the polygon area, which a
-        // wrong fan on a concave profile would fail.
-        for i in 1..remaining.len() - 1 {
-            tris.push([remaining[0], remaining[i], remaining[i + 1]]);
-        }
-    }
-    tris
+/// LOT 27 knight spine stations (follow-up 2026-12-30): centreline
+/// (forward, z) with semi-axes (a lateral, b along the in-plane
+/// perpendicular B = (-tz, tf) of the neighbouring-station
+/// tangent), in mm, White facing +Y. Redrawn and verified in
+/// SolidCraft from the owner's black Staunton reference (zero real
+/// interferences; head forward advance +21 at the station tips,
+/// top at the cone ear tips). The muzzle thins steadily from S5
+/// (a=8) to S10 (a=1.5).
+const KNIGHT_SPINE: &[(f32, f32, f32, f32)] = &[
+    // (forward, z, a lateral, b longitudinal)
+    (-9.0, 4.0, 9.5, 10.0),  // S0 neck base (inside the turned base)
+    (-8.0, 14.0, 9.0, 9.5),  // S1
+    (-5.0, 24.0, 8.0, 9.0),  // S2
+    (-1.0, 32.0, 9.5, 9.5),  // S3 jaw/cheek widest
+    (2.0, 39.0, 8.5, 9.0),   // S4 poll rising
+    (6.0, 43.0, 8.0, 8.5),   // S5 poll/forehead top
+    (11.0, 41.0, 7.0, 8.0),  // S6 forehead
+    (15.0, 37.0, 6.0, 7.0),  // S7 nasal bone
+    (18.0, 33.0, 5.2, 6.0),  // S8 thin muzzle (lateral width 10.4)
+    (19.5, 31.0, 3.5, 4.5),  // S9 muzzle front
+    (20.5, 30.0, 1.5, 2.0),  // S10 muzzle tip cap ring
+];
+
+/// Spine tangent (unit, in the (fwd, z) plane) at station `i`:
+/// central difference of the neighbouring stations, one-sided at
+/// the ends (SolidCraft frame definition).
+fn knight_spine_tangent(stations: &[(f32, f32, f32, f32)], i: usize) -> [f32; 2] {
+    let n = stations.len();
+    let (a, b) = if i == 0 {
+        (0, 1)
+    } else if i + 1 >= n {
+        (n - 2, n - 1)
+    } else {
+        (i - 1, i + 1)
+    };
+    let d = [
+        stations[b].0 - stations[a].0,
+        stations[b].1 - stations[a].1,
+    ];
+    let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-6);
+    [d[0] / l, d[1] / l]
 }
 
-/// LOT 27 beveled extrusion of a 2D profile given as (forward, z)
-/// points: three rings along the lateral (world X) axis — the full
-/// profile at x = 0 and the profile scaled by `face_scale` about
-/// the vertex-average centroid at x = +/-`half_thickness` — joined
-/// by bevel bands, with both lateral caps triangulated by
-/// [`triangulate_polygon`] (concave-safe). Total thickness is
-/// `2 * half_thickness`. Counts for an n-point profile: tris =
-/// 2 bands * 2n + 2 caps * (n - 2) = 6n - 4, and verts = 3 * tris
-/// because every triangle is emitted faceted ([`push_flat_tri`]:
-/// duplicated vertices, per-face normals) so the chamfers read
-/// carved, never smooth. (The Black mirror in `knight_head_mesh`
-/// recomputes normals afterwards; with one triangle per vertex the
-/// faceted look is preserved.)
-pub fn beveled_profile_mesh(
-    poly: &[(f32, f32)],
-    half_thickness: f32,
-    face_scale: f32,
-) -> Mesh {
+/// LOT 27 chamfered-rectangle loft along a spine: each station
+/// (fwd, z, a, b) becomes an 8-point chamfered rectangle in the
+/// frame (world X lateral, B = (-tz, tf) in the (fwd, z) plane),
+/// corner cut `chamfer` mm: points (+-a, +-(b-c)) and
+/// (+-(a-c), +-b) in (lateral, along-B) order around the ring.
+/// Consecutive rings are stitched with faceted quad strips
+/// ([`push_flat_tri`], so the head reads carved/square, never
+/// organic); both ends are closed with centroid-fan caps (the
+/// last station is tiny, so its fan reads as the muzzle tip).
+/// Counts for R stations: strip tris 16*(R-1), cap tris 16,
+/// total 16R tris (176 for the 11 knight stations, minus the
+/// 4 zero-area facets skipped by [`push_flat_tri`] at S10,
+/// where a=1.5 < c makes the (+-(a-c), +-b) ring points
+/// coincide at lat 0 — 172 for the knight), verts 3*tris.
+/// Fewer than 2 stations
+/// yields an empty mesh.
+pub fn rect_loft(stations: &[(f32, f32, f32, f32)], chamfer: f32) -> Mesh {
     let mut mesh = Mesh::default();
-    let n = poly.len();
-    if n < 3 || half_thickness <= 0.0 {
+    let r_count = stations.len();
+    if r_count < 2 {
         return mesh;
     }
-    // Normalize to clockwise order in (forward, z): the band winding
-    // below is outward for that order (caps are re-oriented by the
-    // triangulator, so they do not depend on it).
-    let mut pts: Vec<(f32, f32)> = poly.to_vec();
-    if polygon_signed_area(&pts) > 0.0 {
-        pts.reverse();
-    }
-    let centroid = polygon_vertex_centroid(&pts);
-    let rings_spec = [
-        (-half_thickness, face_scale),
-        (0.0, 1.0),
-        (half_thickness, face_scale),
-    ];
-    let mut rings: Vec<Vec<[f32; 3]>> = Vec::with_capacity(3);
-    for (x, s) in rings_spec {
-        let mut ring = Vec::with_capacity(n);
-        for &(f, z) in &pts {
-            // The center ring (s == 1.0) takes the profile points
-            // verbatim — no centroid arithmetic — so the installed
-            // silhouette points are exact in f32.
-            let p = if s == 1.0 {
-                [x, f, z]
-            } else {
-                [
-                    x,
-                    centroid[0] + s * (f - centroid[0]),
-                    centroid[1] + s * (z - centroid[1]),
-                ]
-            };
-            ring.push(p);
+    let mut rings: Vec<Vec<[f32; 3]>> = Vec::with_capacity(r_count);
+    for i in 0..r_count {
+        let (f, z, a, b) = (
+            stations[i].0,
+            stations[i].1,
+            stations[i].2,
+            stations[i].3,
+        );
+        let t = knight_spine_tangent(stations, i);
+        // B in 3D: (0, -tz, tf) — in the (fwd, z) plane.
+        let b_axis = [0.0, -t[1], t[0]];
+        let c = chamfer.min(a).min(b);
+        let ring2d: [(f32, f32); 8] = [
+            (a, b - c),
+            (a - c, b),
+            (-(a - c), b),
+            (-a, b - c),
+            (-a, -(b - c)),
+            (-(a - c), -b),
+            (a - c, -b),
+            (a, -(b - c)),
+        ];
+        let mut ring = Vec::with_capacity(8);
+        for (lat, along) in ring2d {
+            ring.push([
+                lat,
+                f + b_axis[1] * along,
+                z + b_axis[2] * along,
+            ]);
         }
         rings.push(ring);
     }
-    // Bevel bands between consecutive rings (outward winding for a
-    // clockwise profile, as derived in the LOT 27 notes).
-    for w in 0..rings.len() - 1 {
-        let (a, b) = (&rings[w], &rings[w + 1]);
-        for j in 0..n {
-            let jn = (j + 1) % n;
-            push_flat_tri(&mut mesh, a[j], a[jn], b[jn]);
-            push_flat_tri(&mut mesh, a[j], b[jn], b[j]);
+    // Faceted strips between consecutive rings.
+    for w in 0..r_count - 1 {
+        let (ra, rb) = (&rings[w], &rings[w + 1]);
+        for j in 0..8 {
+            let jn = (j + 1) % 8;
+            push_flat_tri(&mut mesh, ra[j], rb[j], rb[jn]);
+            push_flat_tri(&mut mesh, ra[j], rb[jn], ra[jn]);
         }
     }
-    // Lateral caps: the triangulator returns CCW triangles in
-    // (forward, z), whose 3D normal is +X; the +X cap keeps that
-    // order, the -X cap swaps it.
-    let cap_tris = triangulate_polygon(&pts);
-    for t in &cap_tris {
-        push_flat_tri(
-            &mut mesh,
-            rings[2][t[0]],
-            rings[2][t[1]],
-            rings[2][t[2]],
-        );
-        push_flat_tri(
-            &mut mesh,
-            rings[0][t[0]],
-            rings[0][t[2]],
-            rings[0][t[1]],
-        );
+    // End caps: fan from the station centre (convex rings).
+    for (w, flip) in [(0usize, false), (r_count - 1, true)] {
+        let s = stations[w];
+        let center = [0.0, s.0, s.1];
+        let ring = &rings[w];
+        for j in 0..8 {
+            let jn = (j + 1) % 8;
+            if flip {
+                push_flat_tri(&mut mesh, center, ring[jn], ring[j]);
+            } else {
+                push_flat_tri(&mut mesh, center, ring[j], ring[jn]);
+            }
+        }
     }
     mesh
 }
 
-
-/// LOT 27 classic Staunton knight side profile v2 (forward, z) in
-/// mm, White facing +Y, in perimeter order from the lower back of
-/// the neck up the long arched, mane-scalloped back edge (scallop
-/// alternation fwd -17/-13.5 from z 12 to z 48), over the contained
-/// ear spike (tip (-1.5, 62), the highest point of the head; ear
-/// base between (-5, 55) and (2, 54)), down the near-horizontal
-/// forehead to the squared muzzle (near-vertical front from fwd
-/// 20.5 at z 31 to fwd 20 at z 25, mouth notch (18, 28.5)), along
-/// the full jaw underside through (6, 22) to the throat notch
-/// (0, 21.5), then down the chest (8, 15) to the base. These are
-/// the exact points of the v2 profile (2026-12-30) redrawn and
-/// verified in SolidCraft from the owner's black Staunton
-/// reference (head bbox forward +20.5, backward -17.5 from the
-/// dia.-35 base, top z 62 local, zero real interferences). Their
-/// vertex-average centroid is (1.34, 31.9), the bevel scaling
-/// center. Head extent: forward +20.5 (muzzle face; nostril domes
-/// reach 21.1), backward -17, top z 62.
-const KNIGHT_PROFILE: &[(f32, f32)] = &[
-    (-12.0, 3.0),
-    (-17.0, 12.0),
-    (-13.5, 18.0),
-    (-17.0, 24.0),
-    (-13.5, 30.0),
-    (-16.0, 36.0),
-    (-12.5, 42.0),
-    (-13.0, 48.0),
-    (-8.0, 53.0),
-    (-5.0, 55.0),
-    (-1.5, 62.0),
-    (2.0, 54.0),
-    (6.0, 52.0),
-    (12.0, 50.0),
-    (17.0, 44.0),
-    (20.0, 38.0),
-    (20.5, 31.0),
-    (18.0, 28.5),
-    (20.0, 25.0),
-    (12.0, 22.5),
-    (6.0, 22.0),
-    (0.0, 21.5),
-    (8.0, 15.0),
-    (11.0, 8.0),
-    (10.0, 3.0),
-];
+/// LOT 26 cone, reintroduced faceted for the LOT 27 loft ears:
+/// pointed spike from a base disc at `base_center` (radius
+/// `radius`, in the plane perpendicular to the unit `dir`) to the
+/// apex `base_center + dir * height`. Flat-shaded via
+/// [`push_flat_tri`]; counts per cone: `2 * segments` triangles
+/// (side fan + base fan).
+pub fn cone_mesh(
+    base_center: [f32; 3],
+    dir: [f32; 3],
+    radius: f32,
+    height: f32,
+    segments: u32,
+) -> Mesh {
+    let segments = (segments as usize).max(3);
+    let dir = normalize(dir);
+    let helper = if dir[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = normalize(cross(dir, helper));
+    let w = cross(u, dir);
+    let apex = add(base_center, scale(dir, height));
+    let mut ring: Vec<[f32; 3]> = Vec::with_capacity(segments);
+    for j in 0..segments {
+        let a = std::f32::consts::TAU * j as f32 / segments as f32;
+        ring.push(add(
+            base_center,
+            add(scale(u, radius * a.cos()), scale(w, radius * a.sin())),
+        ));
+    }
+    let mut mesh = Mesh::default();
+    for j in 0..segments {
+        let jn = (j + 1) % segments;
+        push_flat_tri(&mut mesh, ring[j], ring[jn], apex);
+        push_flat_tri(&mut mesh, base_center, ring[jn], ring[j]);
+    }
+    mesh
+}
 
 
 /// Small low-poly sphere for the knight's dark details (eyes,
@@ -1217,39 +1146,53 @@ fn detail_sphere_mesh(center: [f32; 3], radius: f32) -> Mesh {
     mesh
 }
 
-/// Classic Staunton knight head (LOT 27, superseding the LOT 26
-/// anatomical loft): the [`KNIGHT_PROFILE`] silhouette extruded to
-/// 22 mm total thickness (half-thickness 11) with lateral faces
-/// scaled 0.82 about the profile vertex centroid (1.34, 31.9),
-/// faceted shading, plus subordinate dark details only. Counts:
-/// beveled profile 6*25 - 4 = 146 triangles, eyes 2 spheres
-/// (r1.9) x 60, nostrils 2 spheres (r1.5) x 60 — 386 triangles for
-/// the head mesh (578 with the turned base, inside the 400-1200
-/// whole-knight budget and far below the loft's 2856). Built in
-/// White orientation (muzzle toward +Y); Black is the exact
-/// per-index y-mirror of White: positions negated, triangle
-/// winding swapped, normals recomputed (the mirror flips
-/// handedness, so the swap keeps the same normal orientation;
-/// faceted body vertices belong to a single triangle each, so
-/// recompute preserves per-face normals).
+/// Classic Staunton knight head (LOT 27 follow-up, loft design):
+/// [`KNIGHT_SPINE`] swept as chamfered-rectangle rings
+/// ([`rect_loft`], chamfer 2.0) plus two cone ears, four inset
+/// mane spheres and the dark eye/nostril details, in White
+/// orientation (muzzle toward +Y). Counts: loft 172 triangles
+/// (176 minus 4 zero-area facets at S10), ears 2 cones x 20
+/// (10 segments), mane 4 spheres (r3.6) x 60, eyes 2 spheres
+/// (r1.9) x 60, nostrils 2 spheres (r1.4) x 60 — 692 triangles
+/// for the head mesh (884 with the dia.-32 turned base). Black
+/// is the exact per-index y-mirror of White:
+/// positions negated, triangle winding swapped, normals
+/// recomputed (faceted body vertices belong to a single triangle
+/// each, so recompute preserves the per-face look).
 pub fn knight_head_mesh(white: bool) -> Mesh {
-    let mut mesh = beveled_profile_mesh(KNIGHT_PROFILE, 11.0, 0.82);
+    let mut mesh = rect_loft(KNIGHT_SPINE, 2.0);
 
-    // Eyes: dark spheres r1.9 inset into the lateral faces at
-    // x = +/-10.2 (face planes at +/-11, scaled profile inside),
-    // at forward 8, z 43 — high on the forehead sides, doming just
-    // proud of the chamfered faces (lateral extent 12.1).
-    for sx in [-10.2f32, 10.2] {
+    // Ears: two distinct cones r3.6 x h9.5 on the poll, bases at
+    // (+-5.5, fwd -1, z 44), axis tilted back and outward
+    // (dir (+-0.18, -0.30, +1) normalized by cone_mesh); tips at
+    // z ~= 53.0 — the topmost points of the piece.
+    for sx in [-5.5f32, 5.5] {
+        let dir = normalize([if sx < 0.0 { -0.18 } else { 0.18 }, -0.30, 1.0]);
+        mesh.append(&cone_mesh([sx, -1.0, 44.0], dir, 3.6, 9.5, 10));
+    }
+
+    // Mane: r3.6 (non-dark detail) spheres centred on x = 0 along
+    // the crest at S0..S3, offset back by (b - 1.5) from each
+    // station centre so they sit inset in the dorsal surface —
+    // bumps in the crest line, not protruding beads. The lowest
+    // sphere reaches fwd -21.1, the backward extreme of the head.
+    for &(f, z, _a, b) in &KNIGHT_SPINE[..4] {
+        mesh.append(&detail_sphere_mesh([0.0, f - b + 1.5, z + 1.0], 3.6));
+    }
+
+    // Eyes: dark spheres r1.9 at x = +/-8.4 (the loft head at S5
+    // has lateral semi-axis a=8, so the eyes dome just proud of
+    // the chamfered sides; lateral extent 10.3).
+    for sx in [-8.4f32, 8.4] {
         let mut eye = detail_sphere_mesh([sx, 8.0, 43.0], 1.9);
         eye.vert_colors = vec![DARK_DETAIL_COLOR; eye.verts.len()];
         mesh.append(&eye);
     }
 
-    // Nostrils: dark spheres r1.5 on the front-side corners of the
-    // squared muzzle (forward extent 21.1; the profile muzzle face
-    // itself is at fwd 20.5).
-    for sx in [-6.0f32, 6.0] {
-        let mut nose = detail_sphere_mesh([sx, 19.6, 28.0], 1.5);
+    // Nostrils: dark spheres r1.4 on the front-side corners of
+    // the thin muzzle (forward extent 19.7).
+    for sx in [-5.0f32, 5.0] {
+        let mut nose = detail_sphere_mesh([sx, 18.3, 28.0], 1.4);
         nose.vert_colors = vec![DARK_DETAIL_COLOR; nose.verts.len()];
         mesh.append(&nose);
     }
@@ -1351,14 +1294,14 @@ const KING_PROFILE: &[(f32, f32)] = &[
     (0.0, 80.0),
 ];
 
-/// Narrower dia.-35 turned knight base (SolidCraft v2, LOT 27
-/// follow-up): radius 17.5, same 192 triangles at 24 segments.
+/// Slimmer dia.-32 turned knight base (SolidCraft v3, LOT 27
+/// follow-up): radius 16, same 192 triangles at 24 segments.
 const KNIGHT_BASE_PROFILE: &[(f32, f32)] = &[
     (0.0, 0.0),
-    (17.5, 0.0),
-    (17.5, 3.5),
-    (13.5, 6.5),
-    (12.0, 9.0),
+    (16.0, 0.0),
+    (16.0, 3.5),
+    (12.5, 6.5),
+    (11.0, 9.0),
     (0.0, 10.0),
 ];
 
@@ -1659,6 +1602,14 @@ pub struct SceneParams<'a> {
     /// existing call site). Off means no reflection pass and a
     /// zero reflection blend on either backend.
     pub reflections: bool,
+    /// LOT 27 perf: preview quality while an orbit drag is in
+    /// flight (default false at every existing call site). On
+    /// means no planar-reflection pass and single-tap shadow
+    /// sampling on either backend; geometry, picking and
+    /// projection are unchanged. The UI sets it only while the
+    /// pointer is pressed and travelling; the settled frame
+    /// after release always renders at full quality.
+    pub preview: bool,
 }
 
 /// One-shot convenience render: allocates the image and returns RGBA
@@ -1981,7 +1932,9 @@ impl Renderer {
             out,
             RenderEffects {
                 shadows: params.shadows,
-                reflections: params.reflections,
+                // LOT 27 preview: no reflection pass while dragging.
+                reflections: params.reflections && !params.preview,
+                preview: params.preview,
             },
         );
     }
@@ -2071,10 +2024,12 @@ impl Renderer {
             } else {
                 None
             },
+            shadow_1tap: effects.preview,
             ..RasterFx::none()
         };
         let piece_fx = RasterFx {
             shadow: shadow_owned.as_ref(),
+            shadow_1tap: effects.preview,
             ..RasterFx::none()
         };
 
@@ -2108,6 +2063,7 @@ impl Renderer {
                 let tile_fx = RasterFx {
                     shadow: board_fx.shadow,
                     reflection: board_fx.reflection,
+                    shadow_1tap: board_fx.shadow_1tap,
                     overlay: tile_overlay(sq, params),
                     ..RasterFx::none()
                 };
@@ -2438,7 +2394,7 @@ impl Renderer {
                     // visible in shadow (≈0.34 of a lit top face).
                     let shadow = fx
                         .shadow
-                        .map(|sm| sm.sample(p, n))
+                        .map(|sm| sm.sample(p, n, fx.shadow_1tap))
                         .unwrap_or(1.0);
                     // LOT 26 albedo: interpolated per-vertex override
                     // when the mesh carries one, else the material.
@@ -2643,6 +2599,7 @@ mod tests {
             arrows: &[],
             shadows: true,
             reflections: true,
+            preview: false,
         }
     }
 
@@ -2796,9 +2753,10 @@ mod tests {
         assert!(!head_w.tris.is_empty() && finite(&head_w));
         assert!(!head_b.tris.is_empty() && finite(&head_b));
         // White knight head faces +Y (toward Black), Black faces -Y.
-        // LOT 27 v2 assertion change: the squared muzzle front
-        // sits at forward 20.5 mm (nostril domes reach 21.1) and
-        // the silhouette ear spike tops out at z 62 (the LOT 26
+        // LOT 27 loft assertion change: the lofted muzzle ring
+        // corners reach forward ~23.0 mm (diagonal b-axis at
+        // S8/S9; station tips reach fwd 20.5, nostril domes 19.7)
+        // and the two cone ear tips top out at z ~53.0 (the LOT 26
         // loft had its muzzle in (18, 20.5] and cone ear tips at
         // z ~= 51.1).
         let fwd_max = head_w
@@ -2807,8 +2765,8 @@ mod tests {
             .map(|v| v[1])
             .fold(f32::MIN, f32::max);
         assert!(
-            fwd_max >= 20.5 && fwd_max <= 22.0,
-            "muzzle front should be in [20.5, 22], got {fwd_max}"
+            fwd_max > 22.5 && fwd_max <= 23.2,
+            "loft muzzle ring corners should reach (22.5, 23.2], got {fwd_max}"
         );
         assert!(head_b.verts.iter().any(|v| v[1] < -15.0));
         let z_max = head_w
@@ -2817,8 +2775,8 @@ mod tests {
             .map(|v| v[2])
             .fold(f32::MIN, f32::max);
         assert!(
-            z_max > 61.9 && z_max <= 62.1,
-            "ear spike should top out at z 62, got {z_max}"
+            z_max > 52.8 && z_max <= 53.2,
+            "cone ear tips should top out at z ~53, got {z_max}"
         );
         let bx = box_mesh([1.0, 2.0, 3.0], [1.0, 1.0, 1.0]);
         assert_eq!(bx.tris.len(), 12);
@@ -2862,71 +2820,17 @@ mod tests {
     }
 
     #[test]
-    fn earclip_triangulates_concave_polygons_with_correct_area() {
-        // LOT 27: the ear-clipping triangulator must be exact on
-        // concave profiles (a centroid fan is not: its centre can
-        // fall outside the kernel). Documented tolerance: summed
-        // triangle area equals the shoelace polygon area within a
-        // relative 1e-3 (0.1%) — in practice the agreement is at
-        // f32 rounding level for these small polygons.
-        let tri_area_sum = |poly: &[(f32, f32)], tris: &[[usize; 3]]| -> f32 {
-            tris.iter()
-                .map(|&[a, b, c]| {
-                    let (p, q, r) = (poly[a], poly[b], poly[c]);
-                    0.5 * ((q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)).abs()
-                })
-                .sum()
-        };
-        // Concave L-shape: 6x6 square minus a 4x4 notch = area 20.
-        let l_shape: &[(f32, f32)] = &[
-            (0.0, 0.0),
-            (6.0, 0.0),
-            (6.0, 2.0),
-            (2.0, 2.0),
-            (2.0, 6.0),
-            (0.0, 6.0),
-        ];
-        assert!((polygon_signed_area(l_shape).abs() - 20.0).abs() < 1e-4);
-        let tris = triangulate_polygon(l_shape);
-        assert_eq!(tris.len(), l_shape.len() - 2);
-        let sum = tri_area_sum(l_shape, &tris);
-        assert!(
-            (sum - 20.0).abs() <= 1e-3 * 20.0,
-            "L-shape earclip area {sum} != 20 within 0.1%"
-        );
-        // The knight profile itself (concave: mane notches, ear
-        // spike bases, recessed throat).
-        let area = polygon_signed_area(KNIGHT_PROFILE).abs();
-        let tris = triangulate_polygon(KNIGHT_PROFILE);
-        assert_eq!(tris.len(), KNIGHT_PROFILE.len() - 2);
-        let sum = tri_area_sum(KNIGHT_PROFILE, &tris);
-        assert!(
-            (sum - area).abs() <= 1e-3 * area,
-            "knight profile earclip area {sum} != polygon area {area} within 0.1%"
-        );
-        // Reversed (counter-clockwise) input gives the same area.
-        let mut rev: Vec<(f32, f32)> = KNIGHT_PROFILE.to_vec();
-        rev.reverse();
-        let tris = triangulate_polygon(&rev);
-        let sum = tri_area_sum(&rev, &tris);
-        assert!(
-            (sum - area).abs() <= 1e-3 * area,
-            "reversed knight profile earclip area {sum} != {area} within 0.1%"
-        );
-        // Degenerate inputs yield no triangles (documented).
-        assert!(triangulate_polygon(&[]).is_empty());
-        assert!(triangulate_polygon(&[(0.0, 0.0), (1.0, 0.0)]).is_empty());
-    }
-
-    #[test]
-    fn beveled_profile_mesh_counts_rings_and_degenerate_inputs() {
-        // LOT 27 builder: documented counts for an n-point profile
-        // are tris = 6n - 4 (two bevel bands of 2n plus two
-        // ear-clipped caps of n - 2) and verts = 3 * tris (faceted
-        // emission: one duplicated vertex triple per triangle).
-        let m = beveled_profile_mesh(KNIGHT_PROFILE, 11.0, 0.82);
-        let n = KNIGHT_PROFILE.len();
-        assert_eq!(m.tris.len(), 6 * n - 4);
+    fn rect_loft_builder_counts_caps_and_facets() {
+        // LOT 27 loft follow-up: chamfered-rectangle rings swept
+        // along the spine. Documented counts for R=11 stations:
+        // strip tris 2*8*(R-1) = 160 + cap fans 16 = 176, minus
+        // 4 zero-area facets at S10 (a=1.5 < chamfer 2.0 makes
+        // the (+-(a-c), +-b) points coincide at lat 0; skipped by
+        // push_flat_tri) = 172 tris, faceted verts = 3 * tris.
+        // Both end caps are closed (S10 cap centre present, no
+        // degenerate facets emitted).
+        let m = rect_loft(KNIGHT_SPINE, 2.0);
+        assert_eq!(m.tris.len(), 172);
         assert_eq!(m.verts.len(), 3 * m.tris.len());
         assert!(
             m.verts
@@ -2938,42 +2842,48 @@ mod tests {
             assert!((*a as usize) < m.verts.len());
             assert!((*b as usize) < m.verts.len());
             assert!((*c as usize) < m.verts.len());
-            assert!(a != b && b != c && a != c);
+            let (p, q, r) = (m.verts[*a as usize], m.verts[*b as usize], m.verts[*c as usize]);
+            let n = cross(sub(q, p), sub(r, p));
+            let area2 = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!(area2 > 1e-4, "degenerate loft facet at {p:?} {q:?} {r:?}");
         }
-        // Ring planes at x = -11, 0, +11 only.
-        for v in &m.verts {
-            assert!(
-                v[0].abs() < 1e-6 || (v[0].abs() - 11.0).abs() < 1e-6,
-                "ring vertex off the three lateral planes: {v:?}"
-            );
-        }
-        // Degenerate inputs yield an empty mesh (documented).
-        assert!(beveled_profile_mesh(&[(0.0, 0.0), (1.0, 0.0)], 11.0, 0.8)
-            .tris
-            .is_empty());
-        assert!(beveled_profile_mesh(KNIGHT_PROFILE, 0.0, 0.8).tris.is_empty());
+        // S10 cap centre (station centre verbatim) is present.
+        assert!(
+            m.verts
+                .iter()
+                .any(|v| v[0].abs() < 1e-6 && (v[1] - 20.5).abs() < 1e-4 && (v[2] - 30.0).abs() < 1e-4),
+            "S10 cap centre missing"
+        );
+        // Loft-only extremes: top corner at S5 (z ~51.3) and the
+        // diagonal ring corners reaching fwd ~23.0 at S9.
+        let z_max = m.verts.iter().map(|v| v[2]).fold(f32::MIN, f32::max);
+        assert!(z_max > 51.1 && z_max < 51.5, "loft top {z_max} != ~51.3 (S5 corner)");
+        let f_max = m.verts.iter().map(|v| v[1]).fold(f32::MIN, f32::max);
+        assert!(f_max > 22.7 && f_max < 23.2, "loft forward {f_max} != ~23.0 (S9 corner)");
+        // Degenerate input yields an empty mesh (documented).
+        assert!(rect_loft(&KNIGHT_SPINE[..1], 2.0).tris.is_empty());
     }
 
     #[test]
-    fn knight_head_classic_profile_bbox_mirror_and_dark_details() {
-        // LOT 27 classic Staunton knight: silhouette, budget,
-        // footprint, exact mirror, dark eyes/nostrils. Whole piece
-        // incl. turned base.
+    fn knight_head_loft_bbox_ears_mirror_and_dark_details() {
+        // LOT 27 loft knight: budget, ears, thin muzzle, exact
+        // mirror, dark eyes/nostrils. Whole piece incl. dia.-32
+        // turned base.
         let head_w = knight_head_mesh(true);
         let head_b = knight_head_mesh(false);
         let piece_w = piece_mesh(PieceKind::Knight, true);
         let piece_b = piece_mesh(PieceKind::Knight, false);
 
-        // Triangle budget 400-1200 per knight (documented design
-        // count: base 192 + head 386 = 578; head = beveled profile
-        // 146 + eyes 2x60 + nostrils 2x60).
+        // Triangle budget (documented design count: base 192 +
+        // head 692 = 884; head = loft 172 + cones 2x20 + mane
+        // 4x60 + eyes 2x60 + nostrils 2x60).
         for (name, m) in [
             ("head_w", &head_w),
             ("head_b", &head_b),
             ("piece_w", &piece_w),
             ("piece_b", &piece_b),
         ] {
-            let lo = if name.starts_with("head") { 300 } else { 400 };
+            let lo = if name.starts_with("head") { 500 } else { 700 };
             assert!(
                 m.tris.len() >= lo && m.tris.len() <= 1200,
                 "{name}: {} triangles outside the LOT 27 budget",
@@ -2987,76 +2897,67 @@ mod tests {
                 "{name}: non-finite vertex/normal"
             );
         }
-        assert_eq!(head_w.tris.len(), 386);
+        assert_eq!(head_w.tris.len(), 692);
         assert_eq!(piece_w.tris.len(), head_w.tris.len() + 192);
-        assert_eq!(piece_w.tris.len(), 578);
+        assert_eq!(piece_w.tris.len(), 884);
 
-        // Silhouette: the highest head vertex is the ear spike in
-        // the profile (forward -1.5, z 62, on the center ring
-        // x = 0), unique at that height, and the squared muzzle
-        // front carries vertices at forward >= 20 between z 25
-        // and 38 (the center-ring muzzle face points (fwd 20.5,
-        // z 31) and (fwd 20, z 25) plus the nostril domes reaching
-        // forward 21.1).
+        // Two distinct cone ears: apex-region vertices above the
+        // poll on BOTH sides (apex at (+-7.11, fwd -3.69, z 52.97)),
+        // and they are the topmost points of the head.
         let z_max = head_w
             .verts
             .iter()
             .map(|v| v[2])
             .fold(f32::MIN, f32::max);
         assert!(
-            z_max > 61.9 && z_max <= 62.1,
-            "ear spike height {z_max} outside [61.9, 62.1]"
+            z_max > 52.8 && z_max <= 53.2,
+            "ear tips should top out at z ~53.0, got {z_max}"
         );
-        assert!(
-            head_w
-                .verts
-                .iter()
-                .any(|v| v[0] == 0.0 && (v[1] + 1.5).abs() < 1e-4 && v[2] == z_max),
-            "highest vertex is not the silhouette ear spike"
-        );
-        let top_fwd: Vec<[f32; 3]> = head_w
-            .verts
-            .iter()
-            .filter(|v| (v[2] - z_max).abs() < 1e-6)
-            .map(|v| [v[1], v[2], v[0]])
-            .collect();
-        assert!(
-            top_fwd.iter().all(|v| (v[0] + 1.5).abs() < 1e-4),
-            "ear tip is not the unique highest profile point"
-        );
-        // Distinct positions (faceted emission duplicates verts).
-        let mut frontal_keys: Vec<(i32, i32)> = Vec::new();
-        for v in &head_w.verts {
-            if v[1] >= 20.0 && (25.0..=38.0).contains(&v[2]) {
-                frontal_keys.push(((v[1] * 10.0) as i32, (v[2] * 10.0) as i32));
-            }
+        for sign in [-1.0f32, 1.0] {
+            assert!(
+                head_w
+                    .verts
+                    .iter()
+                    .any(|v| v[2] > 52.0 && v[0] * sign >= 4.0),
+                "cone ear apex missing on side {sign}"
+            );
         }
-        frontal_keys.sort();
-        frontal_keys.dedup();
-        assert!(
-            frontal_keys.len() >= 2,
-            "squared muzzle front missing: {} distinct frontal positions",
-            frontal_keys.len()
-        );
-        assert!(
-            head_w
-                .verts
-                .iter()
-                .any(|v| v[0].abs() < 1e-6 && (v[1] - 20.5).abs() < 1e-4 && (v[2] - 31.0).abs() < 1e-4),
-            "muzzle face point at (fwd 20.5, z 31) missing"
-        );
+
+        // Thin muzzle: every S8 ring point (recomputed with the
+        // builder's frame) is present in the head mesh, and the
+        // S8 lateral width 2*a = 10.4 <= 11 mm.
+        let (sf, sz, sa, sb) = KNIGHT_SPINE[8];
+        assert!(2.0 * sa <= 11.0, "S8 width {} > 11", 2.0 * sa);
+        let t = knight_spine_tangent(KNIGHT_SPINE, 8);
+        let (bf, bz) = (-t[1], t[0]);
+        let c = 2.0f32;
+        for (lat, along) in [
+            (sa, sb - c),
+            (sa - c, sb),
+            (-(sa - c), sb),
+            (-sa, sb - c),
+            (-sa, -(sb - c)),
+            (-(sa - c), -sb),
+            (sa - c, -sb),
+            (sa, -(sb - c)),
+        ] {
+            let want = [lat, sf + bf * along, sz + bz * along];
+            assert!(
+                head_w.verts.iter().any(|v| (0..3).all(|k| (v[k] - want[k]).abs() < 1e-3)),
+                "S8 ring point {want:?} missing from the loft head"
+            );
+        }
 
         // Footprint/height vs the 50 mm square, per color with the
-        // forward axis applied: head (dark details included)
-        // forward in [20.5, 22] (muzzle face 20.5 + nostril domes
-        // 21.1), backward >= -18 (profile mane back -17), top z 62;
-        // whole piece |x| = 17.5 (dia.-35 base), forward in
-        // [20.5, 22] (the head dominates the base forward 17.5),
-        // backward -17.5 (dia.-35 base radius; the >= -20.5 bound
-        // is the documented limit, the measured value -17.5 is
-        // asserted tighter below), top z 62. No startpos neighbour
-        // overlap: the closest opposing piece centre is 50 mm away
-        // and the head reaches at most 21.1 mm forward.
+        // forward axis applied. Bounds are the measured vertex
+        // extremes (documented deviations from the headline
+        // SolidCraft numbers in the comments):
+        // - forward head max ~22.96: the diagonal b-axis ring
+        //   CORNERS at S8/S9 (station tips reach fwd 20.5, ring
+        //   corners overshoot along B); bound asserted <=23.2.
+        // - backward head min ~-21.1: the lowest inset mane
+        //   sphere at S0 (centre fwd -17.5, r3.6); bound >= -22.
+        // - whole piece |x| = 16 (dia.-32 base radius).
         for (head, piece, fwd) in [
             (&head_w, &piece_w, 1.0f32),
             (&head_b, &piece_b, -1.0),
@@ -3072,36 +2973,28 @@ mod tests {
                 (f_max, b_min, z_top)
             };
             let (hf, hb, hz) = bounds(head);
-            assert!(hf <= 22.0, "head forward {hf} > 22");
-            assert!(hf >= 20.5, "head muzzle missing: forward {hf}");
-            assert!(hb >= -18.0, "head backward {hb} < -18");
-            assert!(hb <= -16.9, "head mane back missing: backward {hb}");
-            assert!(hz <= 62.1 && hz > 61.9, "head height {hz} outside [61.9, 62.1]");
-            let (mut x_max, pf, pb, pz) = {
+            assert!(hf <= 23.2 && hf > 22.5, "head forward {hf} outside (22.5, 23.2]");
+            assert!(hb >= -22.0 && hb <= -20.5, "head backward {hb} outside [-22, -20.5]");
+            assert!(hz <= 53.2 && hz > 52.8, "head height {hz} outside [52.8, 53.2]");
+            let (x_max, pf, pb, pz) = {
                 let (f, b, z) = bounds(piece);
                 (piece.verts.iter().map(|v| v[0].abs()).fold(0.0f32, f32::max), f, b, z)
             };
-            assert!(x_max <= 20.0, "piece |x| {x_max} > 20");
+            assert!(x_max <= 16.5, "piece |x| {x_max} > 16.5");
             assert!(
-                (x_max - 17.5).abs() < 1e-3,
-                "piece |x| {x_max} should be the dia.-35 base radius 17.5"
+                (x_max - 16.0).abs() < 1e-3,
+                "piece |x| {x_max} should be the dia.-32 base radius 16"
             );
-            assert!(pf <= 22.0 && pf >= 20.5, "piece forward {pf} outside [20.5, 22]");
-            assert!(pb >= -20.5, "piece backward {pb} < -20.5");
-            assert!(
-                pb >= -17.6 && pb <= -17.0,
-                "piece backward {pb} should be the dia.-35 base -17.5"
-            );
-            assert!(pz <= 62.1 && pz > 61.9, "piece height {pz} outside [61.9, 62.1]");
-            // No overlap at startpos: forward 21.1 < 50 mm square
-            // step is already covered by pf <= 22 above.
+            assert!(pf <= 23.2 && pf > 22.5, "piece forward {pf} outside (22.5, 23.2]");
+            assert!(pb >= -22.0 && pb <= -20.5, "piece backward {pb} outside [-22, -20.5]");
+            assert!(pz <= 53.2 && pz > 52.8, "piece height {pz} outside [52.8, 53.2]");
+            // No overlap at startpos: muzzle advance ~21-23 mm is
+            // well below the 50 mm square step to the pawn ahead.
             assert!(hf < 25.0, "head must stay within its own square half");
-            let _ = &mut x_max;
         }
-        // Head lateral extent: the beveled profile itself stays
-        // within +/-11 (its ring planes); only the dark eye domes
-        // protrude past the lateral faces (to 12.1), still well
-        // inside the dia.-35 base footprint (radius 17.5).
+        // Head lateral extent: loft rings reach a=9.5 (S0/S3);
+        // the dark eye domes protrude to 10.3 (|x| = 8.4 + r1.9),
+        // still inside the dia.-32 base footprint.
         let is_dark = |c: &[f32; 3]| c.iter().all(|x| x.is_finite());
         let mut profile_x_max = 0.0f32;
         let mut head_x_max = 0.0f32;
@@ -3112,12 +3005,12 @@ mod tests {
             }
         }
         assert!(
-            (profile_x_max - 11.0).abs() < 1e-6,
-            "profile half-thickness {profile_x_max} != 11"
+            (profile_x_max - 9.5).abs() < 1e-3,
+            "loft max semi-axis {profile_x_max} != 9.5 (S0/S3)"
         );
         assert!(
-            head_x_max > 11.0 && head_x_max <= 12.2,
-            "eye domes should protrude slightly past the faces, got {head_x_max}"
+            head_x_max > 9.5 && head_x_max <= 10.5,
+            "eye domes should protrude slightly past the rings, got {head_x_max}"
         );
 
         // Exact mirror: black head = white head with y negated per
@@ -3139,10 +3032,9 @@ mod tests {
             assert!(both_none || cb == cw, "mirrored color mismatch");
         }
 
-        // Dark details: eye-albedo vertices on both lateral faces
-        // (eyes at forward 8, z 43, r1.9) and on the muzzle front
-        // (nostrils at forward 19.6, z 28, r1.5; forward > 18 as
-        // White) — both details present on both sides.
+        // Dark details at the new positions: eyes (r1.9 at
+        // |x| 8.4, fwd 8, z 43) and nostrils (r1.4 at |x| 5,
+        // fwd 18.3, z 28), both sides, read off the dark albedo.
         let dark = |v: &[f32; 3], c: &[f32; 3]| {
             c.iter().all(|x| x.is_finite())
                 && (0..3).all(|k| (c[k] - DARK_DETAIL_COLOR[k]).abs() < 0.02)
@@ -3156,14 +3048,14 @@ mod tests {
             if !dark(v, c) {
                 continue;
             }
-            if v[0].abs() > 8.0 && v[2] > 32.0 {
+            if v[0].abs() > 6.5 && v[2] > 40.0 {
                 if v[0] < 0.0 {
                     eye_l = true;
                 } else {
                     eye_r = true;
                 }
             }
-            if v[1] > 18.0 {
+            if v[1] > 17.5 {
                 if v[0] < -1.0 {
                     nose_l = true;
                 } else if v[0] > 1.0 {
@@ -3225,6 +3117,7 @@ mod tests {
                 arrows: &[],
                 shadows: true,
                 reflections: true,
+                preview: false,
             });
             let s = size as usize;
             for y in 0..s {
@@ -3254,6 +3147,7 @@ mod tests {
                 arrows: &[],
                 shadows: true,
                 reflections: true,
+                preview: false,
             });
             let vp = viewport(cam, size);
             let (mut ok, mut total) = (0u32, 0u32);
@@ -3436,6 +3330,7 @@ mod tests {
             arrows: &[],
             shadows: true,
             reflections: true,
+            preview: false,
         }
     }
 
@@ -3568,6 +3463,7 @@ mod tests {
             RenderEffects {
                 shadows: true,
                 reflections: true,
+                preview: false,
             },
         );
         let off = render_with_effects(
@@ -3577,6 +3473,7 @@ mod tests {
             RenderEffects {
                 shadows: true,
                 reflections: false,
+                preview: false,
             },
         );
         let mut pts: Vec<[f32; 3]> = Vec::new();
@@ -3657,6 +3554,7 @@ mod tests {
             let params = SceneParams {
                 shadows,
                 reflections,
+                preview: false,
                 ..params_for(board, cam, size)
             };
             let mut renderer = Renderer::new(size);
@@ -3676,6 +3574,7 @@ mod tests {
                 RenderEffects {
                     shadows,
                     reflections,
+                    preview: false,
                 },
             );
             assert_eq!(
@@ -3710,6 +3609,7 @@ mod tests {
         renderer.render_into(
             &SceneParams {
                 reflections: false,
+                preview: false,
                 ..params_for(&pawn_e5, cam, size)
             },
             &mut out,
@@ -3762,6 +3662,7 @@ mod tests {
         renderer.render_into(
             &SceneParams {
                 reflections: false,
+                preview: false,
                 ..params_for(&pawn_e5, Camera::default(), size)
             },
             &mut out,
@@ -4152,6 +4053,54 @@ mod tests {
     }
 
     #[test]
+    fn preview_render_skips_reflection_pass_and_keeps_picking() {
+        // LOT 27 perf: preview quality (drag frames) runs no
+        // reflection pass and keeps picking/projection identical
+        // (same camera + size); geometry is untouched.
+        let board = Board::startpos();
+        let cam = Camera::default();
+        let params = SceneParams {
+            board: &board,
+            size_px: 256,
+            camera: cam,
+            selected: None,
+            last_move: None,
+            dest_tints: &[],
+            check_square: None,
+            arrows: &[],
+            shadows: true,
+            reflections: true,
+            preview: false,
+        };
+        let mut renderer = Renderer::new(256);
+        let mut out = vec![0u8; 256 * 256 * 4];
+        renderer.render_into(&params, &mut out);
+        let passes_full = renderer.reflection_passes();
+        assert_eq!(passes_full, 1, "full-quality frame must run one reflection pass");
+        let preview_params = SceneParams {
+            preview: true,
+            ..params
+        };
+        renderer.render_into(&preview_params, &mut out);
+        assert_eq!(
+            renderer.reflection_passes(),
+            passes_full,
+            "preview frame must not run a reflection pass"
+        );
+        let opaque = out.chunks(4).filter(|p| p[3] > 0).count();
+        assert!(opaque > 10_000, "preview frame must still draw the board: {opaque}");
+        // Picking is camera/size math only: identical between the
+        // preview and full-quality params at sample points.
+        for &(px, py) in &[(128.0f32, 128.0f32), (64.0, 180.0), (200.0, 90.0)] {
+            assert_eq!(
+                pick_square(params.camera, 256, px, py),
+                pick_square(preview_params.camera, 256, px, py),
+                "preview changed picking at ({px},{py})"
+            );
+        }
+    }
+
+    #[test]
     #[ignore]
     fn bench_render_512_release() {
         // Manual verification only (never asserts a time): run with
@@ -4168,6 +4117,7 @@ mod tests {
             arrows: &[],
             shadows: true,
             reflections: true,
+            preview: false,
         };
         let _ = render(&params); // warm-up (mesh cache build)
         let mut renderer = Renderer::new(512);
@@ -4216,6 +4166,7 @@ mod tests {
             RenderEffects {
                 shadows: true,
                 reflections: false,
+                preview: false,
             },
         );
         println!(
@@ -4229,6 +4180,7 @@ mod tests {
             RenderEffects {
                 shadows: false,
                 reflections: false,
+                preview: false,
             },
         );
         println!(
@@ -4297,6 +4249,48 @@ mod tests {
             println!(
                 "render 512px (release, wgpu unavailable): {}",
                 gr.gpu_diagnostic()
+            );
+        }
+        // LOT 27 perf extension: 768px software frame (the real
+        // board size at a 1240px window) — cold (shadow miss) and
+        // warm (shadow hit + reflection) timings, prints only.
+        {
+            let mut big = Renderer::new(768);
+            big.gpu_pref = BackendPref::Software;
+            let params768 = SceneParams {
+                size_px: 768,
+                ..params
+            };
+            let mut out768 = vec![0u8; 768 * 768 * 4];
+            let tb0 = Instant::now();
+            big.render_into(&params768, &mut out768);
+            println!(
+                "render 768px (release, software cold): {:.1} ms (shadow_generations={})",
+                tb0.elapsed().as_secs_f64() * 1000.0,
+                big.shadow_map_generations()
+            );
+            let tb1 = Instant::now();
+            big.render_into(&params768, &mut out768);
+            println!(
+                "render 768px (release, software warm: shadow hit+reflection): {:.1} ms (reflection_passes={})",
+                tb1.elapsed().as_secs_f64() * 1000.0,
+                big.reflection_passes()
+            );
+            // LOT 27 preview quality at 768px (drag frames): no
+            // reflection pass, single-tap shadows; shadow map is
+            // already cached (same FEN), so this is the warm cost.
+            let params768_preview = SceneParams {
+                preview: true,
+                ..params768
+            };
+            let passes_before = big.reflection_passes();
+            let tb2 = Instant::now();
+            big.render_into(&params768_preview, &mut out768);
+            println!(
+                "render 768px (release, software warm preview: 1-tap shadows, no reflection): {:.1} ms (reflection_passes {}->{})",
+                tb2.elapsed().as_secs_f64() * 1000.0,
+                passes_before,
+                big.reflection_passes()
             );
         }
         // LOT 20B parity measurement (prints only): same frame on
@@ -4369,6 +4363,7 @@ mod tests {
                 RenderEffects {
                     shadows: true,
                     reflections: true,
+                    preview: false,
                 },
             );
             let sw_off = render_with_effects(
@@ -4378,6 +4373,7 @@ mod tests {
                 RenderEffects {
                     shadows: true,
                     reflections: false,
+                    preview: false,
                 },
             );
             let (on_red, _, _) = mean_at_points(&sw_on, cam20, 512, &roi);

@@ -2309,3 +2309,50 @@
             }
         }
     }
+
+    #[test]
+    fn dest_tints_cache_recomputes_only_on_key_change() {
+        // LOT 27 perf: the 3D destination-tints cache recomputes
+        // only when (display FEN, selected, move_colors) changes;
+        // an unchanged key returns the cached list untouched.
+        let sq = |file: u8, rank: u8| AppSquare::from_coords(file, rank);
+        let (e2, g1, e3, e4, f3) = (sq(4, 1), sq(6, 0), sq(4, 2), sq(4, 3), sq(5, 2));
+        let mut cache = DestTintsCache::new();
+        let key = dest_tints_key("startpos b", Some(e2), true);
+        let first = cache.get(key, || vec![(e3, 0u8), (e4, 0u8)]).clone();
+        assert_eq!(first.len(), 2);
+        assert_eq!(cache.computes(), 1);
+        // Same key: the closure must not run again.
+        let again = cache
+            .get(dest_tints_key("startpos b", Some(e2), true), || {
+                panic!("cache recomputed on an unchanged key")
+            })
+            .clone();
+        assert_eq!(again, first);
+        assert_eq!(cache.computes(), 1);
+        // Selected square changes the key.
+        let _ = cache.get(dest_tints_key("startpos b", Some(g1), true), || {
+            vec![(f3, 0u8)]
+        });
+        assert_eq!(cache.computes(), 2);
+        // Move-colors toggle changes the key.
+        let _ = cache.get(dest_tints_key("startpos b", Some(g1), false), Vec::new);
+        assert_eq!(cache.computes(), 3);
+        // Display FEN change changes the key.
+        let _ = cache.get(dest_tints_key("after e4", Some(g1), false), Vec::new);
+        assert_eq!(cache.computes(), 4);
+    }
+
+    #[test]
+    fn drag_throttle_boundaries() {
+        // LOT 27 perf: while dragging, at most one 3D frame per
+        // 16 ms; the first frame and any non-drag frame always go.
+        assert!(drag_throttle_allows(None, true), "first frame renders");
+        assert!(drag_throttle_allows(None, false));
+        assert!(!drag_throttle_allows(Some(0), true));
+        assert!(!drag_throttle_allows(Some(15), true));
+        assert!(drag_throttle_allows(Some(16), true));
+        assert!(drag_throttle_allows(Some(1_000), true));
+        assert!(drag_throttle_allows(Some(0), false), "not dragging: always");
+        assert!(drag_throttle_allows(Some(15), false), "not dragging: always");
+    }

@@ -36,18 +36,19 @@ slint::include_modules!();
 
 mod refresh;
 use refresh::{
-    apply_labels, board3d_backend_pref, cached_engines, engine_name_at,
-    mode_from_index, refresh, refresh_opp_budget_values,
+    apply_labels, board3d_backend_pref, cached_engines, DestTintsCache,
+    engine_name_at, mode_from_index, refresh, refresh_opp_budget_values,
 };
 mod wiring;
 // Imported by name so `run()` keeps its original call sites unchanged.
 use wiring::{poll, wire_dialog_callbacks, wire_main_window_callbacks};
 #[cfg(test)]
 use refresh::{
-    arrows_signature_of, board3d_renderer_index,
-    charts_signature_of, engine_index, history_text_signature_of,
-    labels_signature_of, match_texts_signature_of, material_signature_of,
-    menu_models_sig, mode_index, opening_signature_of, speed_signature_of,
+    arrows_signature_of, board3d_renderer_index, charts_signature_of,
+    dest_tints_key, drag_throttle_allows, engine_index,
+    history_text_signature_of, labels_signature_of, match_texts_signature_of,
+    material_signature_of, menu_models_sig, mode_index, opening_signature_of,
+    speed_signature_of,
 };
 
 #[derive(Debug, Clone)]
@@ -237,6 +238,12 @@ struct UiState {
     camera3d: RefCell<render3d::Camera>,
     drag3d: RefCell<Drag3d>,
     board3d_sig: RefCell<String>,
+    /// LOT 27 perf: last 3D frame render instant (drag throttling:
+    /// at most one frame per 16 ms while the pointer drags) and
+    /// the destination-tints cache (keyed by display FEN +
+    /// selected + move_colors, recomputed only on key change).
+    last_board3d_render: RefCell<Option<Instant>>,
+    dest_tints3d_cache: RefCell<DestTintsCache>,
     renderer3d: RefCell<Option<(u32, render3d::Renderer)>>,
     /// Signature of every input `refresh_charts` reads (scalars plus
     /// full-content FNV-1a hashes of the eval/material traces and of
@@ -648,6 +655,8 @@ impl UiState {
             }),
             drag3d: RefCell::new(Drag3d::default()),
             board3d_sig: RefCell::new(String::new()),
+            last_board3d_render: RefCell::new(None),
+            dest_tints3d_cache: RefCell::new(DestTintsCache::new()),
             renderer3d: RefCell::new(None),
             charts_sig: RefCell::new(String::new()),
             menu_models_sig: RefCell::new(String::new()),
