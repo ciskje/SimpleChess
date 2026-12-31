@@ -718,6 +718,17 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
     });
     let ui_weak = ui.as_weak();
     let st = state.clone();
+    ui.on_toggle_arrows(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.settings.show_arrows = !s.settings.show_arrows;
+            s.save_settings();
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
     ui.on_toggle_move_colors(move || {
         if let Some(ui) = ui_weak.upgrade() {
             let mut s = st.borrow_mut();

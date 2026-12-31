@@ -5,6 +5,28 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
+## v0.17.0.0 — 2026-12-31
+
+- **Dedicated View → Arrows toggle** (owner decision 2026-12-31):
+  a new checkable, persisted `ShowArrows` setting (default on)
+  hides both the green hint arrow and the dashed yellow thinking
+  arrow in 2D and 3D, independently of *Visual hints* — arrows
+  show only when `show_hints && show_arrows`, while the other
+  Visual hints aids (hanging dots etc.) keep following
+  `ShowHints` alone. The single gating point is
+  `arrow_move()`/`thinking_arrow_move()` (empty 3D arrow list when
+  off; `render3d.rs` untouched). Verified: `cargo test` 326 passed,
+  0 failed, 1 ignored; release build 0 warnings; `--selfcheck` PASS;
+  `tools/check_release.py` ALL CHECKS OK (`version=0.17.0.416`).
+  GUI screenshot 2026-12-31 (debug port 8766, isolated profile
+  `C:/Temp/opencode/arrows-off-appdata` with `ShowArrows=false` and
+  `Board3D=true`, software 3D renderer):
+  `C:/Temp/opencode/arrows-off-3d.png` (1416x939). At capture the
+  state snapshot reported `hint_move=b1c3`, thinking best `b1c3`
+  with `thinking.arrow=null`, `show_hints=true`, `show_arrows=false`.
+  No visual PASS is claimed here; visual review is left to the
+  orchestrator.
+
 ## v0.16.0.0 — 2026-12-31
 
 - **Bottom statistics strip restored** (owner decision 2026-12-31,

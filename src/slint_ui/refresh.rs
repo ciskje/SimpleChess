@@ -335,8 +335,8 @@ pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
             None
         };
         // Arrows: hint/match arrow + thinking arrow, with the same
-        // internal gating as the 2D paths (visual hints on, not
-        // browsing history).
+        // internal gating as the 2D paths (visual hints and arrows
+        // on, not browsing history); an empty list when off.
         let mut arrows: Vec<render3d::Arrow> = Vec::new();
         if let Some((from, to)) = state.arrow_move() {
             arrows.push(render3d::Arrow {
@@ -591,6 +591,7 @@ fn refresh_mode_and_indices(ui: &AppWindow, state: &UiState) {
     ui.set_analysis_on(state.settings.analysis_on);
     ui.set_coach_on(state.settings.coach_on);
     ui.set_show_hints(state.settings.show_hints);
+    ui.set_show_arrows(state.settings.show_arrows);
     ui.set_move_colors(state.settings.move_colors);
     ui.set_board_3d(state.settings.board3d);
     ui.set_board_3d_shadows(state.settings.board3d_shadows);
@@ -1545,6 +1546,7 @@ pub(super) fn apply_labels(ui: &AppWindow, state: &UiState) {
     ui.set_view_analysis_label(state.tr("view.auto_analysis", &[]).into());
     ui.set_view_coach_label(state.tr("view.coach", &[]).into());
     ui.set_view_hints_label(state.tr("view.visual_hints", &[]).into());
+    ui.set_view_arrows_label(state.tr("view.arrows", &[]).into());
     ui.set_view_move_colors_label(state.tr("view.move_colors", &[]).into());
     ui.set_view_board_3d_label(state.tr("view.board_3d", &[]).into());
     ui.set_view_board_3d_shadows_label(state.tr("view.board_3d_shadows", &[]).into());

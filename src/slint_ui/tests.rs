@@ -652,6 +652,20 @@
         st.settings.show_hints = false;
         assert_eq!(st.thinking_arrow_move(), None, "hidden with visual hints off");
         st.settings.show_hints = true;
+        // The dedicated Arrows toggle hides BOTH arrows even with
+        // Visual hints on (the hint arrow included); restoring it
+        // brings both back.
+        st.hint_move = Some("e2e4".to_string());
+        assert_eq!(
+            st.arrow_move(),
+            Some((AppSquare::from_uci("e2").unwrap(), AppSquare::from_uci("e4").unwrap())),
+            "hint arrow shows with hints and arrows on"
+        );
+        st.settings.show_arrows = false;
+        assert_eq!(st.thinking_arrow_move(), None, "thinking arrow hidden with arrows off");
+        assert_eq!(st.arrow_move(), None, "hint arrow hidden with arrows off");
+        st.settings.show_arrows = true;
+        st.hint_move = None;
         // Just-played opponent move persists while no current
         // ranking exists (fast think never sampled); a current
         // legal ranking supersedes it.

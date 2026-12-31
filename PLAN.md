@@ -459,6 +459,7 @@ struct App {
     analysis_on: bool,            // engine analyzes every position (default: on)
     coach_on: bool,               // move comments (default: on)
     show_hints: bool,             // hanging pieces etc. (default: on)
+    show_arrows: bool,            // hint/thinking arrows (default: on)
     coach_message: Option<String>,
     pending_promotion: Option<(Square, Square)>, // piece-choice popup
     engine_tx: Sender<EngineCmd>,
@@ -1052,7 +1053,12 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
      corner of the square;
   6. hint arrow: line with arrowhead from the start square to the
      destination square, translucent green. In matches the same
-     green arrow marks the last played move instead.
+     green arrow marks the last played move instead. Both arrows
+     (6 and 7) are gated by the dedicated `View -> Arrows` toggle
+     (persisted `ShowArrows`, default on, owner decision 2026-12-31):
+     they show only when `show_hints && show_arrows`, so hiding the
+     arrows leaves the other Visual hints aids (hanging dots etc.)
+     untouched.
   7. thinking arrow (owner request, 2026-12-14): a dashed yellow
      arrow on the thinking engine's rank-1 candidate for the
      shown position (live opponent progress in VsEngine, the
@@ -1065,7 +1071,9 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
      opponent's move is played, its dashed arrow stays on the
      just-played move until the next ranking supersedes it
      (in matches it sits under the green last-move arrow);
-     gated by the Visual hints toggle, hidden while browsing
+     gated by the Visual hints toggle and the dedicated
+     `View -> Arrows` toggle (visible only when
+     `show_hints && show_arrows`), hidden while browsing
      history or when the candidate is not legal in the shown
      position.
 - Interaction: **click→click**. Click a piece of the side to move
@@ -1406,7 +1414,9 @@ the 2D sprites, rendered from the same state the 2D view uses:
 displayed position, selection, destination tints, last move, check
 square, hint/thinking arrows drawn on the board plane — the green
 hint arrow solid and the yellow thinking arrow dashed exactly as in
-2D (solid dashes alternating with gaps along the shaft, anchored to
+2D, both gated upstream by `View -> Arrows` (`show_hints &&
+show_arrows`, empty arrow list when off; §6.1 items 6-7)
+(solid dashes alternating with gaps along the shaft, anchored to
 the board plane and not to the camera, head solid), both as an
 overlay without a scene depth test as in LOT 20A). Mouse drag
 orbits the camera (azimuth + elevation); a click without drag selects
@@ -1575,7 +1585,11 @@ is set by the header *Budget*. The internal 5-level opponent contract
 remains an engine mechanism only (§5.2/§5.7), not user-visible UI.
 
 Toggles (checkboxes): *Automatic analysis*, *Coach*,
-*Visual hints* and *Destination colors* are `View` menu items, all
+*Visual hints*, *Arrows* (dedicated gate for both the green hint
+arrow and the dashed yellow thinking arrow in 2D and 3D, on top of
+*Visual hints*: visible only when `show_hints && show_arrows`;
+persisted `ShowArrows`, default on, owner decision 2026-12-31) and
+*Destination colors* are `View` menu items, all
 default on (persisted in settings, destination colors as `MoveColors`).
 A *Multi-core* checkbox in the panel (default off, persisted in
 settings) filters every engine selector/menu

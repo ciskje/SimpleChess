@@ -204,6 +204,7 @@ fn row(key: &str) -> Option<[&'static str; 5]> {
             "Visuelle Hinweise",
             "Sugerencias visuales",
         ],
+        "view.arrows" => ["Arrows", "Flèches", "Frecce", "Pfeile", "Flechas"],
         "view.move_colors" => [
             "Destination colors",
             "Couleurs de destination",
@@ -817,6 +818,7 @@ pub const KEYS: &[&str] = &[
     "view.auto_analysis",
     "view.coach",
     "view.visual_hints",
+    "view.arrows",
     "view.move_colors",
     "view.board_3d",
     "view.board_3d_shadows",

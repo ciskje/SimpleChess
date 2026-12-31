@@ -260,7 +260,7 @@ Contents: [Interface tour](#interface-tour) ·
 |---|---|---|
 | **File** | New game as White (`Cmd+N`), as Black, random colour; Load position… (`Cmd+O`); Save game… (`Cmd+Shift+S`); Load game…; Copy FEN; Copy PGN… (`Cmd+S`); Exit (`Cmd+Q`) | Load position focuses the FEN field. Copy PGN opens the export dialog. |
 | **Game** | Hint (`H`); Undo move (`Cmd+Z`); Flip board; the five mode radios; engine submenus (*Opponent*, *White*/*Black*, *Analysis*) | The engine submenus shown depend on the mode and mirror the panel selectors. |
-| **View** | Automatic analysis, Coach, Visual hints, Destination colors, 3D board, Shadows, Reflections (all checkable); 3D renderer radio (Auto / GPU / CPU); Language; Theme (System / Light / Dark) | Checkable and radio states are persisted and apply immediately, no restart. |
+| **View** | Automatic analysis, Coach, Visual hints, Arrows, Destination colors, 3D board, Shadows, Reflections (all checkable); 3D renderer radio (Auto / GPU / CPU); Language; Theme (System / Light / Dark) | Checkable and radio states are persisted and apply immediately, no restart. *Arrows* hides both the green hint arrow and the dashed yellow thinking arrow (2D and 3D) independently of *Visual hints*, which keeps its other aids. |
 | **Help** | About SimpleChess… (`F1`); Show log / diagnostics… | About lists every engine with the techniques it implements. |
 
 The *Language* submenu lists the five interface languages by their own

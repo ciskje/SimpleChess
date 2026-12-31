@@ -2583,9 +2583,10 @@ impl UiState {
 
     /// Arrow to draw on the board: the Hint move
     /// when present; during engine-vs-engine matches the last
-    /// played move. Gated by the Visual hints toggle.
+    /// played move. Gated by the Visual hints toggle and the
+    /// dedicated Arrows toggle (both must be on).
     fn arrow_move(&self) -> Option<(AppSquare, AppSquare)> {
-        if !self.settings.show_hints {
+        if !self.settings.show_hints || !self.settings.show_arrows {
             return None;
         }
         if self.view_ply.is_some() {
@@ -2614,9 +2615,10 @@ impl UiState {
     /// out; candidates are cleared on position changes and the
     /// legality guard below hides any stale leftover). Drawn
     /// under the green arrow so both show together. Gated by the
-    /// Visual hints toggle and history browsing.
+    /// Visual hints toggle, the dedicated Arrows toggle (both must
+    /// be on) and history browsing.
     fn thinking_arrow_move(&self) -> Option<(AppSquare, AppSquare)> {
-        if !self.settings.show_hints || self.view_ply.is_some() {
+        if !self.settings.show_hints || !self.settings.show_arrows || self.view_ply.is_some() {
             return None;
         }
         let uci: &str = if self.mode.is_match_like() {
@@ -2924,6 +2926,7 @@ impl UiState {
             analysis_on: self.settings.analysis_on,
             coach_on: self.settings.coach_on,
             show_hints: self.settings.show_hints,
+            show_arrows: self.settings.show_arrows,
             match_white: &self.settings.match_white,
             match_black: &self.settings.match_black,
             match_running: self.match_running,

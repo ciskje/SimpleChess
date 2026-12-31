@@ -174,7 +174,7 @@ Game:       Hint (H)
             Analysis engine ▸ ✓Auto / ✓<each registered engine> (every mode; radio;
                                                                mirrored by the pinned-header
                                                                combo in Analysis mode, LOT 24)
-View:       ✓ Automatic analysis | ✓ Coach | ✓ Visual hints |
+View:       ✓ Automatic analysis | ✓ Coach | ✓ Visual hints | ✓ Arrows |
             ✓ Destination colors | ✓ 3D board | ✓ Shadows | ✓ Reflections
                                                                (checkable, persisted)
             — | 3D renderer ▸ ✓Auto / GPU / CPU                 (radio, persisted;
@@ -286,9 +286,9 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.16.0.0`** (released 2026-12-31; tag
-  `simplechess-v0.16.0.414`, build `0.16.0.414`; previous release
-  0.15.0.0, tag `simplechess-v0.15.0.349`). Update this line in
+- **Current: `0.17.0.0`** (released 2026-12-31; tag
+  `simplechess-v0.17.0.416`, build `0.17.0.416`; previous release
+  0.16.0.0, tag `simplechess-v0.16.0.414`). Update this line in
   the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's
@@ -407,7 +407,7 @@ appears in the file):
 - Fields (defaults): `Language` (`"auto"`), `Theme`
   (`"system"|"light"|"dark"`, default `"dark"` → Slint
   `ColorScheme`), `Mode` (`"engine"|"match"|"tournament"|"analysis"|"two"`), `AnalysisOn`/`CoachOn`/
-  `ShowHints` (true), `MoveColors` (true), `Board3D` (false),
+  `ShowHints` (true), `ShowArrows` (true), `MoveColors` (true), `Board3D` (false),
   `Board3DRenderer` (`"auto"`|`"gpu"`|`"software"`, default
   `"auto"`), `Board3DShadows` (true), `Board3DReflections` (true),
   `Flipped` (false),
@@ -706,8 +706,8 @@ decisions live in `QUESTIONS.md`.
   tick countdown (always wait both ticks, even if the selection signature
   changed) so Muda first observes the activation toggle and then applies
   the fresh model's checked state, while non-menu signature changes
-  rebuild immediately when the countdown is zero. Only the seven direct
-  View toggles (Automatic analysis, Coach, Visual hints, Destination
+  rebuild immediately when the countdown is zero. Only the eight direct
+  View toggles (Automatic analysis, Coach, Visual hints, Arrows, Destination
   colors, 3D board, Shadows, Reflections) use a two-way `checked <=> root.<flag>` binding with the root
   bool flag declared `in-out` (Slint rejects two-way links to `in`
   properties). Never use title-prefix checkmark hacks or

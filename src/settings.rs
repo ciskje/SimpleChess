@@ -23,6 +23,10 @@ pub struct Settings {
     pub analysis_on: bool,
     pub coach_on: bool,
     pub show_hints: bool,
+    /// Dedicated arrow gate (View -> Arrows): hides both the green
+    /// hint arrow and the dashed yellow thinking arrow (2D and 3D)
+    /// on top of `show_hints`; the other Visual hints aids stay.
+    pub show_arrows: bool,
     pub move_colors: bool,
     /// Optional software-rendered 3D board view (View → 3D board).
     pub board3d: bool,
@@ -66,6 +70,7 @@ impl Default for Settings {
             analysis_on: true,
             coach_on: true,
             show_hints: true,
+            show_arrows: true,
             move_colors: true,
             board3d: false,
             board3d_renderer: "auto".into(),
@@ -108,13 +113,14 @@ impl Settings {
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Board3D\": {},\n  \"Board3DRenderer\": \"{}\",\n  \"Board3DShadows\": {},\n  \"Board3DReflections\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"PanelWidth\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
+            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"ShowArrows\": {},\n  \"MoveColors\": {},\n  \"Board3D\": {},\n  \"Board3DRenderer\": \"{}\",\n  \"Board3DShadows\": {},\n  \"Board3DReflections\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"PanelWidth\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
             self.language,
             self.theme,
             self.mode,
             self.analysis_on,
             self.coach_on,
             self.show_hints,
+            self.show_arrows,
             self.move_colors,
             self.board3d,
             self.board3d_renderer,
@@ -164,6 +170,9 @@ impl Settings {
         }
         if let Some(v) = get_bool(text, "ShowHints") {
             s.show_hints = v;
+        }
+        if let Some(v) = get_bool(text, "ShowArrows") {
+            s.show_arrows = v;
         }
         if let Some(v) = get_bool(text, "MoveColors") {
             s.move_colors = v;
@@ -401,6 +410,7 @@ mod tests {
         s.opp_depth = 8;
         s.opp_time_ms = 4000;
         s.move_colors = false;
+        s.show_arrows = false;
         s.board3d = true;
         s.board3d_renderer = "gpu".into();
         s.board3d_shadows = false;
@@ -408,6 +418,11 @@ mod tests {
         let back = Settings::from_json(&s.to_json());
         assert!(back.flipped);
         assert!(!back.move_colors, "MoveColors false round-trips");
+        assert!(!back.show_arrows, "ShowArrows false round-trips");
+        assert!(
+            s.to_json().contains("\"ShowArrows\""),
+            "ShowArrows key is always written on save"
+        );
         assert!(back.board3d, "Board3D true round-trips");
         assert_eq!(back.board3d_renderer, "gpu", "Board3DRenderer round-trips");
         assert!(!back.board3d_shadows, "Board3DShadows false round-trips");
@@ -439,6 +454,7 @@ mod tests {
         let fallback = Settings::default();
         assert_eq!(fallback.theme, "dark");
         assert!(fallback.move_colors, "destination colors on by default");
+        assert!(fallback.show_arrows, "arrows on by default");
         assert!(!fallback.board3d, "3D board off by default");
         assert_eq!(fallback.board3d_renderer, "auto", "3D renderer auto by default");
         assert!(fallback.board3d_shadows, "3D shadows on by default");
@@ -481,6 +497,11 @@ mod tests {
         assert_eq!(legacy.mode, "engine", "legacy Level key is ignored, defaults kept");
         assert_eq!(back.theme, "dark");
         assert!(back.move_colors, "missing MoveColors keeps the true default");
+        assert!(back.show_arrows, "missing ShowArrows keeps the true default");
+        let arrows_off = Settings::from_json("{\"ShowArrows\": false}");
+        assert!(!arrows_off.show_arrows, "explicit ShowArrows false is honored");
+        let arrows_bogus = Settings::from_json("{\"ShowArrows\": \"bogus\"}");
+        assert!(arrows_bogus.show_arrows, "corrupt ShowArrows falls back to true");
         let off = Settings::from_json("{\"MoveColors\": false}");
         assert!(!off.move_colors, "explicit false is honored");
         assert!(!back.board3d, "missing Board3D keeps the false default");

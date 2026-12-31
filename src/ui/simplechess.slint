@@ -448,6 +448,7 @@ export component AppWindow inherits Window {
     in property <string> view-analysis-label;
     in property <string> view-coach-label;
     in property <string> view-hints-label;
+    in property <string> view-arrows-label;
     in property <string> view-move-colors-label;
     in property <string> view-board-3d-label;
     in property <string> view-board-3d-shadows-label;
@@ -459,13 +460,14 @@ export component AppWindow inherits Window {
     in property <string> tip-board-3d-renderer;
     in property <string> help-about-label;
     in property <string> help-log-label;
-    // These seven flags are written by Rust in refresh() and linked
+    // These eight flags are written by Rust in refresh() and linked
     // two-way from native checkable menu items, so the Slint 1.19
     // activate toggle updates the property without killing the binding
     // (two-way links require an in-out property target).
     in-out property <bool> analysis-on;
     in-out property <bool> coach-on;
     in-out property <bool> show-hints;
+    in-out property <bool> show-arrows;
     in-out property <bool> move-colors;
     in-out property <bool> board-3d;
     in-out property <bool> board-3d-shadows;
@@ -522,6 +524,7 @@ export component AppWindow inherits Window {
     callback toggle-analysis();
     callback toggle-coach();
     callback toggle-hints();
+    callback toggle-arrows();
     callback toggle-move-colors();
     callback toggle-board-3d();
     callback toggle-board-3d-shadows();
@@ -736,6 +739,14 @@ export component AppWindow inherits Window {
                 checked <=> root.show-hints;
                 activated => {
                     root.toggle-hints();
+                }
+            }
+            MenuItem {
+                title: root.view-arrows-label;
+                checkable: true;
+                checked <=> root.show-arrows;
+                activated => {
+                    root.toggle-arrows();
                 }
             }
             MenuItem {
