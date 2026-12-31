@@ -143,12 +143,12 @@ SimpleChess/
     │   ├── mod.rs            ← REGISTRY: EngineInfo of every engine +
     │   │                           create_engine(id) (§5.9)
     │   ├── multicore/        ← parallel engines (multicore: true):
-    │   │   │                     qwen4.rs glimmer.rs mistral5nano.rs
-    │   │   │                     mistral5nanopyroclast.rs museember11.rs
+    │   │   │                     qwen4.rs glimmer.rs mistral5nanopyroclast.rs
+    │   │   │                     museember11.rs
     │   │   │                     deepseekv41flash1214.rs qwen4basalt.rs
     │   └── singlecore/       ← sequential engines (multicore: false):
     │       │                     qwen4.rs argon.rs qwen4mxfp8.rs
-    │       │                     mistral5nanosc.rs mistral5nanopyroclastsc.rs
+    │       │                     mistral5nanopyroclastsc.rs
     │       │                     museember11sc.rs deepseekv41flash1214sc.rs
     │       │                     qwen4basaltsc.rs
     │       └── random.rs     ← Random engine (match/CLI smoke tests only)

@@ -12,6 +12,43 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [ ] `engines`: LOT 28 scope A similar-engine removal (owner
+      2026-12-30): similarity table over 9 base engines (feature-key
+      Jaccard from the registry + `--diag` moves/scores) picks
+      `mistral5nano` vs `mistral5nanopyroclast` (J=0.9000, 9/10,
+      agreement 2/2, mean |dScore| 0.655 pawns) as the too-similar
+      pair; remove the less advanced base `mistral5nano` (9 tags,
+      strict subset of pyroclast's 10) — 2 files, 2 registry ids,
+      2 l10n desc rows; `mistral5nanopyroclast` stays; defaults
+      unchanged (removed id was not the default); X.Y bump to 0.16.
+      — done in 0.16.0: Verified: similarity script in
+      C:/Temp/opencode/lot28a-work (feature Jaccard + --diag moves/
+      scores/nodes): top pair mistral5nano/mistral5nanopyroclast
+      J=0.9000 (9/10) agreement 2/2 mean |dScore| 0.655, sole pair
+      within 0.05 of the top (next glimmer/pyroclast J=0.8333);
+      mistral5nano 9 tags strict subset of pyroclast 10, nodes
+      423772 vs 188148 (ratio 2.252) — less advanced removed, pyro
+      stays. Registry 17 -> 15 ids; 2 files deleted via git rm by
+      path (never opened); defaults unchanged (qwen4/qwen4sc);
+      normalization fallback for the removed ids asserted in
+      engines/mod.rs tests (degrades to first of pool: qwen4sc /
+      qwen4); l10n 2 desc rows + 2 KEYS entries removed. Gates:
+      cargo test --release (forced rebuild) 368 passed, 0 failed,
+      1 ignored, 0 warnings (369 running vs 380 baseline: delta =
+      test functions inside the two deleted files; one About
+      fixture in slint_ui/tests.rs now checks the pyroclast entry);
+      --selfcheck PASS (15 engines); --diag 14 non-random x2
+      positions, removed id absent; check_release ALL CHECKS OK
+      (version=0.16.0.404); GUI smoke 2026-12-30 (debug port 8766,
+      APPDATA=C:/Temp/opencode/lot28a-profile isolated, never ESC:
+      profile preloaded with mistral5nanosc in Opponent/Analysis/
+      MatchWhite normalized on startup to qwen4sc/auto/qwen4sc,
+      single-core dropdown 9 entries and multi-core dropdown 6
+      entries with no plain Mistral 5 Nano, quit clean; real
+      settings md5 a262c932... unchanged); remaining engine
+      implementations untouched (only the three registry mod.rs,
+      l10n rows and the About fixture changed); build-counter.txt
+      advanced by the compilations (expected, not reverted).
 - [x] `build`: run.bat MSVC build fails on missing rustversion OUT_DIR output in the shared target dir — owner report 2026-12-30: run.bat detects MSVC, recompiles deps, then `error: couldn't find file C:\temp\opencode\simplechess-target\release\build\rustversion/1acf4b359034df6c\out\version.expr` (rustversion-1.0.23 lib.rs:219 include!), exit 101 — done in 0.15.0: Verified: root cause PROVEN on disk (mixed toolchains in the one shared target dir): the 2026-12-31 11:29-11:31 deps in C:/Temp/opencode/simplechess-target are a GNU build (`windows-gnu` x369 in deps/simplechess-*.exe, x27 in the rustversion proc-macro dll, `.dll.a` import libs, hyphen build dirs + single-rustc-hash .fingerprint set), the root release/simplechess.exe (12:02, + .pdb) is MSVC (`windows-msvc` x249), and the MSVC units the failing compile selects are the legacy slash-layout ones of 2026-12-22 (build/rustversion/1671d9f4… lib + 1acf4b35… build-script run) whose `1acf…\out` is EMPTY while its fingerprint still reads fresh, so cargo never reruns the build script and the lib compile hits the missing version.expr (real dirs on disk: `rustversion-a7a770e0…\out\version.expr` present = the healthy GNU unit; `rustversion/1acf…\out` empty = the selected MSVC unit); a GNU build-script run also touched the shared dir at 12:34 (winapi-x86_64-pc-windows-gnu build output). Reproduced exactly before fixing (`CI=1`, CARGO_TARGET_DIR unset: `cmd //c run.bat --selfcheck` -> MSVC detected, same error, exit 101, 4s). Minimal clean sufficed (no error migration to other packages): `cargo clean -p rustversion --release` with the explicit shared CARGO_TARGET_DIR under the default MSVC toolchain (Removed 12 files, 630.1KiB - the stale slash MSVC units; the GNU hyphen units untouched). Then run.bat x2: (1) `cmd //c run.bat --selfcheck` full downstream rebuild, Finished in 50.03s, SelfCheck passed (all engines ok), exit 0, 51s wall; (2) consecutive rerun incremental, Finished in 0.87s, no Compiling lines, SelfCheck passed, exit 0, 2s wall. Structural fix in run.bat: the default CARGO_TARGET_DIR is now toolchain-dependent, set at :have_toolchain only when the user has not set it (MSVC -> %TEMP%\opencode\simplechess-target unchanged; gnu fallback -> %TEMP%\opencode\simplechess-target-gnu), TOOLCHAIN_ARGS-defined selects the gnu dir; find_msvc/find_gnu untouched; comment documents why the two toolchains never share a target dir. Edited run.bat MSVC branch re-verified (incremental, Finished 0.55s, same default dir in the Running line, exit 0). GNU path verified separately without forcing run.bat's gnu branch: `CARGO_TARGET_DIR=C:/Temp/opencode/simplechess-target-gnu cargo +stable-x86_64-pc-windows-gnu run --release -- --selfcheck` -> full build Finished in 1m12s, SelfCheck passed, exit 0 (73s wall). GUI smoke via run.bat (no args, APPDATA=C:/Temp/opencode/runbat-smoke-profile isolated, never ESC): feedback port 8765 banner received, `ping` -> pong, `state` -> JSON (version 0.15.0.401, startpos FEN, mode engine), `quit` -> bye, RUNBAT_EXIT=0, no residual process, isolated profile settings written, real settings md5 a262c932… unchanged. Gates: git diff --check clean, CRLF run.bat intact (94 CRLF, 0 lone LF; diff limited to the default-target lines), check_release ALL CHECKS OK (version=0.15.0.402); engines untouched (no src/engines diff); build-counter.txt advanced by the compilations (expected, not reverted). 2026-12-30
 - [x] `ui`: LOT 30 draggable splitter to resize the right panel
       against the board — owner request 2026-12-30 ("vorrei poter

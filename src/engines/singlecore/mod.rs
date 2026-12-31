@@ -8,7 +8,6 @@
 pub mod argon;
 pub mod deepseekv41flash1214sc;
 pub mod glimmer;
-pub mod mistral5nanosc;
 pub mod mistral5nanopyroclastsc;
 pub mod museember11sc;
 pub mod qwen4;

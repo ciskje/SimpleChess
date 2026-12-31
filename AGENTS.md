@@ -67,9 +67,9 @@ SimpleChess/
     engines/                 // one module per AI author + mod.rs registry;
                              //   split by core mode (owner request 2026-12-18)
       mod.rs                 // registry (single registration point)
-      multicore/             // multicore:true — qwen4 glimmer mistral5nano mistral5nanopyroclast museember11 deepseekv41flash1214 qwen4basalt
+      multicore/             // multicore:true — qwen4 glimmer mistral5nanopyroclast museember11 deepseekv41flash1214 qwen4basalt
       singlecore/            // multicore:false — qwen4 argon qwen4mxfp8
-                             //   mistral5nanosc mistral5nanopyroclastsc museember11sc deepseekv41flash1214sc qwen4basaltsc random (file
+                             //   mistral5nanopyroclastsc museember11sc deepseekv41flash1214sc qwen4basaltsc random (file
                              //   names match their multicore twins)
     match.rs                 // engine-vs-engine runner (pure, §6.6)
     feedback.rs              // TCP feedback command port (§Feedback port)
@@ -283,9 +283,8 @@ MandelF lockstep semantics, single environment:
 - **Display rule**: window title and short labels show
   `SimpleChess v{DISPLAY}` (`X.Y` when Z=0, else `X.Y.Z`; build never
   shown). About dialog, log/diagnostics and `--diag` show `FULL`.
-- **Current: `0.15.0.0`** (released 2026-12-30; tag
-  `simplechess-v0.15.0.349`, build `0.15.0.349`; previous release
-  0.13.0.0, tag `simplechess-v0.13.0.303`). Update this line in
+- **Current: `0.16.0.0`** (in development; previous release
+  0.15.0.0, tag `simplechess-v0.15.0.349`, build `0.15.0.349`). Update this line in
   the same commit as any bump; `tools/check_release.py` fails the
   release if it disagrees with `src/version.rs` or the newest tag.
 - **Milestone-close rule (no silent accumulation)**: when a milestone's

@@ -23,9 +23,9 @@
         let basalt = text.find("• Qwen4 Basalt ⚡").expect("basalt entry");
         assert!(text[basalt..].contains("PVS"), "basalt tags must list PVS: {text}");
         assert!(text[basalt..].contains("transposition table"), "basalt tags must list the TT: {text}");
-        let mistral = text.find("• Mistral 5 Nano ⚡").expect("mistral entry");
-        assert!(text[mistral..single].contains("alpha-beta"), "mistral tags must list alpha-beta: {text}");
-        assert!(!text[mistral..single].contains("PVS"), "mistral has no PVS: {text}");
+        let pyroclast = text.find("• Mistral 5 Nano Pyroclast ⚡").expect("pyroclast entry");
+        assert!(text[pyroclast..single].contains("alpha-beta"), "pyroclast tags must list alpha-beta: {text}");
+        assert!(!text[pyroclast..single].contains("PVS"), "pyroclast has no PVS: {text}");
     }
 
     #[test]

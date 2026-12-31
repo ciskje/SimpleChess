@@ -180,8 +180,6 @@ Rows in UI selector order:
 | `argon` | Argon | Single-core PVS negamax + quiescence + killer/history ordering, tapered pawn-structure eval |
 | `glimmer` | Glimmer | Multi-core alpha-beta + quiescence + tapered positional eval (pawn structure, passers, outposts, rook files, king shelter) |
 | `glimmersc` | Glimmer | Single-core twin of `glimmer` |
-| `mistral5nano` | Mistral 5 Nano | Multi-core alpha-beta + quiescence + tapered positional eval |
-| `mistral5nanosc` | Mistral 5 Nano | Single-core twin of `mistral5nano` |
 | `mistral5nanopyroclast` | Mistral 5 Nano Pyroclast | Multi-core alpha-beta + quiescence + pawn structure/mobility/king-safety eval |
 | `mistral5nanopyroclastsc` | Mistral 5 Nano Pyroclast | Single-core twin of `mistral5nanopyroclast` |
 | `museember11` | Muse Ember 1.1 | Multi-core alpha-beta + quiescence + tapered positional eval |

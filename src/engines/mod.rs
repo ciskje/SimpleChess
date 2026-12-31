@@ -27,8 +27,6 @@ pub fn all_engines() -> Vec<EngineInfo> {
         singlecore::argon::create().info(),
         multicore::glimmer::create().info(),
         singlecore::glimmer::create().info(),
-        multicore::mistral5nano::create().info(),
-        singlecore::mistral5nanosc::create().info(),
         multicore::mistral5nanopyroclast::create().info(),
         singlecore::mistral5nanopyroclastsc::create().info(),
         multicore::museember11::create().info(),
@@ -55,8 +53,6 @@ pub fn create_engine(id: EngineId) -> Option<Box<dyn ChessEngine>> {
         "argon" => Some(Box::new(singlecore::argon::create())),
         "glimmer" => Some(Box::new(multicore::glimmer::create())),
         "glimmersc" => Some(Box::new(singlecore::glimmer::create())),
-        "mistral5nano" => Some(Box::new(multicore::mistral5nano::create())),
-        "mistral5nanosc" => Some(Box::new(singlecore::mistral5nanosc::create())),
         "mistral5nanopyroclast" => {
             Some(Box::new(multicore::mistral5nanopyroclast::create()))
         }
@@ -153,10 +149,6 @@ pub fn feature_keys(info: &EngineInfo) -> Vec<&'static str> {
             "feat.id", "feat.ab", "feat.qs", "feat.checkq", "feat.mvv", "feat.order",
             "feat.lmr", "feat.tapered", "feat.pst", "feat.pawn", "feat.mobility", "feat.king",
         ],
-        "mistral5nano" => vec![
-            "feat.id", "feat.ab", "feat.qs", "feat.checkq", "feat.mvv", "feat.tapered",
-            "feat.pst", "feat.mobility", "feat.king",
-        ],
         "mistral5nanopyroclast" => vec![
             "feat.id", "feat.ab", "feat.qs", "feat.checkq", "feat.mvv", "feat.tapered",
             "feat.pst", "feat.pawn", "feat.mobility", "feat.king",
@@ -213,7 +205,12 @@ mod tests {
         assert_eq!(normalize_engine_id("qwen4sc", true), "qwen4");
         assert_eq!(normalize_engine_id("glimmer", false), "glimmersc");
         assert_eq!(normalize_engine_id("glimmersc", true), "glimmer");
-        assert_eq!(normalize_engine_id("mistral5nano", false), "mistral5nanosc");
+        // Removed in LOT 28 (scope A): the id now degrades to the
+        // first engine of the target pool (qwen4 / qwen4sc).
+        assert_eq!(normalize_engine_id("mistral5nano", false), single[0].id);
+        assert_eq!(normalize_engine_id("mistral5nanosc", true), multi[0].id);
+        assert_eq!(normalize_engine_id("mistral5nano", false), "qwen4sc");
+        assert_eq!(normalize_engine_id("mistral5nanosc", true), "qwen4");
         assert_eq!(normalize_engine_id("museember11sc", true), "museember11");
         assert_eq!(normalize_engine_id("mistral5nanopyroclast", false), "mistral5nanopyroclastsc");
         assert_eq!(normalize_engine_id("mistral5nanopyroclastsc", true), "mistral5nanopyroclast");
@@ -258,7 +255,7 @@ mod tests {
         }
         // Single-core twins show the plain base name; ⚡ alone tells
         // them apart from their multi-core counterparts.
-        for (multi, single) in [("qwen4", "qwen4sc"), ("glimmer", "glimmersc"), ("mistral5nano", "mistral5nanosc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("qwen4basalt", "qwen4basaltsc")] {
+        for (multi, single) in [("qwen4", "qwen4sc"), ("glimmer", "glimmersc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("qwen4basalt", "qwen4basaltsc")] {
             assert!(by_id(multi).multicore && !by_id(single).multicore);
             assert_eq!(by_id(multi).name, by_id(single).name, "{multi}/{single} base names differ");
             assert_eq!(display_name(&by_id(single)), by_id(single).name);
@@ -278,7 +275,7 @@ mod tests {
                 );
             }
         }
-        for (multi, single) in [("qwen4", "qwen4sc"), ("qwen4basalt", "qwen4basaltsc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("glimmer", "glimmersc"), ("mistral5nano", "mistral5nanosc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc")] {
+        for (multi, single) in [("qwen4", "qwen4sc"), ("qwen4basalt", "qwen4basaltsc"), ("deepseekv41flash1214", "deepseekv41flash1214sc"), ("glimmer", "glimmersc"), ("mistral5nanopyroclast", "mistral5nanopyroclastsc"), ("museember11", "museember11sc")] {
             let m = feature_keys(&by_id(multi));
             let s = feature_keys(&by_id(single));
             assert_eq!(&m[..m.len() - 1], s.as_slice(), "{multi}/{single} base features differ");
@@ -286,8 +283,6 @@ mod tests {
         }
         assert!(feature_keys(&by_id("qwen4basalt")).contains(&"feat.pvs"));
         assert!(feature_keys(&by_id("qwen4basalt")).contains(&"feat.tt"));
-        assert!(!feature_keys(&by_id("mistral5nano")).contains(&"feat.pvs"));
-        assert!(feature_keys(&by_id("mistral5nano")).contains(&"feat.checkq"));
         assert!(!feature_keys(&by_id("mistral5nanopyroclast")).contains(&"feat.pvs"));
         assert!(feature_keys(&by_id("mistral5nanopyroclast")).contains(&"feat.pawn"));
         assert!(!feature_keys(&by_id("qwen4")).contains(&"feat.tt"));

@@ -5,6 +5,42 @@ entry ends with a `Verified:` line (build warnings, test counts,
 SelfCheck, GUI check date, `--diag` numbers when performance-relevant).
 Release notes on GitHub mirror these sections in English.
 
+## Unreleased — v0.16.0.0 in development
+
+- **Similar-engine removal: `mistral5nano` removed** (owner request
+  2026-12-30, LOT 28 scope A — remove the one engine too similar to
+  another, keeping the more advanced member of the pair): similarity
+  analysis over the 9 base engines (feature-key Jaccard from the
+  registry + release `--diag` best moves/scores/nodes on startpos and
+  Kiwipete) picks `mistral5nano` vs `mistral5nanopyroclast` as the
+  too-similar pair — Jaccard 0.9000 (9/10 tags, mistral5nano's set is
+  a strict subset of pyroclast's), best-move agreement 2/2, mean
+  |Δscore| 0.655 pawns, total nodes 423772 vs 188148 (ratio 2.252);
+  the next pair (`glimmer` vs `mistral5nanopyroclast`, J=0.8333) is
+  outside the 0.05 window. The less advanced base is removed
+  (`mistral5nano` multicore + `mistral5nanosc` singlecore: 2 files,
+  2 registry ids, 2 l10n desc rows); `mistral5nanopyroclast` stays
+  (superset: +`feat.pawn`). Defaults unchanged (the removed id was
+  not `DEFAULT_ENGINE`); saved settings citing the removed ids
+  degrade to the pool default. Registry 17 -> 15 ids; app X.Y bump
+  0.15.0 -> 0.16.0 (registry removal changes the function set).
+  Verified: release `cargo test` 368 passed, 0 failed, 1 ignored
+  (369 running; the delta vs the 380 baseline is the test functions
+  that lived inside the two deleted engine files — no test function
+  was removed elsewhere, one About fixture now checks the pyroclast
+  entry), 0 warnings (forced rebuild via `cargo clean -p
+  simplechess --release`); `--selfcheck` PASS on the 15-engine
+  registry; `--diag` prints 14 non-random engines x 2 positions with
+  `mistral5nano` absent and `mistral5nanopyroclast` present; gate
+  ALL CHECKS OK (`version=0.16.0.404`); GUI smoke 2026-12-30 (debug
+  build, debug port, isolated APPDATA profile preloaded with
+  `OpponentEngine`/`MatchWhite`/`AnalysisEngine` = `mistral5nanosc`:
+  startup clean, opponent normalized to `qwen4sc`, both engine
+  dropdowns show no plain Mistral 5 Nano entry — single-core 9
+  entries ending Glimmer -> Mistral 5 Nano Pyroclast -> Muse Ember
+  -> Random, multi-core 6 entries with Pyroclast present; real
+  settings md5 unchanged).
+
 ## v0.15.0.0 — 2026-12-30
 
 - **UI revision: slint_ui split, signature-guarded refresh, audit
