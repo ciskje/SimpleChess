@@ -357,6 +357,26 @@ export component AppWindow inherits Window {
     // size in Rust (`board_size_for` — a binding on root.height
     // here would loop into the window's implicit size).
     in property <length> board-size: 512px;
+    // LOT 30: right-panel width in logical px, published by Rust
+    // from the splitter drag state (default 372px, clamped
+    // 344..520 in Rust; the column binding keeps a 344px floor).
+    in property <length> panel-width: 372px;
+    // LOT 30: board-column width, also computed in Rust
+    // (client width - panel-width - 36px of padding/gap). Giving
+    // the board column this explicit width — instead of letting
+    // layout stretch distribute the leftover of a height-capped
+    // board to the panel — keeps the splitter glued to the
+    // panel's left edge at every window height, so a drag always
+    // moves the panel edge 1:1 (in the height-capped regime the
+    // board column absorbs the leftover, the board itself stays
+    // height-sized and centered inside it).
+    in property <length> board-column-width: 832px;
+    // LOT 30: when the board is height-capped, the board column
+    // has leftover width; half of it leads the board rows so the
+    // board group stays centered in the column instead of leaving
+    // the whole leftover as a blank between board and splitter
+    // (zero whenever the board is width-capped, the usual case).
+    property <length> board-center-offset: root.board-column-width > root.board-size + 81px ? (root.board-column-width - root.board-size - 81px) / 2 : 0px;
     property <length> board-cell: root.board-size / 8;
     // Software-rendered 3D board frame (Rust refresh_board, cached by
     // signature); empty/transparent while the 2D board is shown.
@@ -501,6 +521,15 @@ export component AppWindow inherits Window {
     // kind 0 = press down, 1 = move (while pressed), 2 = release up,
     // 3 = cancel (pointer left the window mid-drag; close the drag).
     callback board-drag(length, length, int);
+    // LOT 30 panel splitter stream: (absolute window x in logical
+    // px, kind) with the board-drag kind semantics (0 down / 1 move
+    // / 2 up / 3 cancel). Absolute x, not TouchArea-local x: the
+    // splitter moves with the drag, so a local coordinate would
+    // stay near-constant while the pointer travels.
+    callback panel-drag(length, int);
+    // LOT 30: double-click on the splitter resets the panel width
+    // to the 372px default.
+    callback panel-reset();
     // 3D board mouse wheel (LOT 18): vertical scroll delta in logical
     // px (one wheel notch = 60); Rust turns it into a multiplicative
     // zoom of the orbit camera.
@@ -1119,9 +1148,20 @@ export component AppWindow inherits Window {
             }
         }
         HorizontalLayout {
-            spacing: 12px;
+            // LOT 30: the former 12px column gap now hosts the
+            // panel splitter (1px + 10px grabber + 1px), so the
+            // board-size horizontal budget is unchanged.
+            spacing: 1px;
             vertical-stretch: 1;
             VerticalLayout {
+                // LOT 30: explicit width from Rust (see
+                // board-column-width): the board column absorbs
+                // the width a height-capped board cannot use, so
+                // the right panel keeps exactly its `panel-width`
+                // (the splitter drag must move the panel edge at
+                // every window height, not only when width-capped).
+                horizontal-stretch: 1;
+                width: root.board-column-width;
                 spacing: 4px;
                 alignment: center;
                 HorizontalLayout {
@@ -1130,8 +1170,10 @@ export component AppWindow inherits Window {
                     // label stays centred on the board (the board
                     // now starts after 18px tick labels + 3px gap
                     // + 22px eval strip + 12px spacing below).
+                    // LOT 30: plus the centering offset when the
+                    // board is height-capped (see the property).
                     Rectangle {
-                        width: 55px;
+                        width: 55px + root.board-center-offset;
                         height: 0px;
                     }
                     Rectangle {
@@ -1162,6 +1204,18 @@ export component AppWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 12px;
+                    // LOT 30: centering offset when height-capped
+                    // (the same leading shift as the label-row
+                    // spacers, so board, labels and eval strip
+                    // stay aligned; zero when width-capped). The
+                    // 12px row spacing after this zero-height
+                    // spacer is part of the shift only at offset
+                    // 0 — the offset is reduced by that 12px in
+                    // the width binding below to compensate.
+                    Rectangle {
+                        width: root.board-center-offset > 12px ? root.board-center-offset - 12px : 0px;
+                        height: 0px;
+                    }
                     // Evaluation strip (owner request 2026-12-16)
                     // with graduated ticks (LOT 25, owner request
                     // 2026-12-30): pawn-unit labels in an 18px
@@ -1377,8 +1431,9 @@ export component AppWindow inherits Window {
                     spacing: 0px;
                     // LOT 25: 34→55px like the top row (centred on
                     // the shifted board, see the eval strip).
+                    // LOT 30: plus the centering offset, as above.
                     Rectangle {
-                        width: 55px;
+                        width: 55px + root.board-center-offset;
                         height: 0px;
                     }
                     Rectangle {
@@ -1441,24 +1496,98 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            // LOT 30 panel splitter (owner request 2026-12-30):
+            // a 10px vertical grabber filling the board row height
+            // inside the former 12px column gap (1px layout spacing
+            // on each side). Discrete centered marks (a 2px rule +
+            // three dots) in Palette colors; the TouchArea carries
+            // the ew-resize cursor and streams absolute window x
+            // coordinates, because a TouchArea-local x would stay
+            // near-constant while the splitter moves under the
+            // pointer. Active in 2D and 3D alike (layout, not board
+            // rendering); a double-click resets the width to 372px.
+            Rectangle {
+                width: 10px;
+                vertical-stretch: 1;
+                background: transparent;
+                Rectangle {
+                    x: 4px;
+                    width: 2px;
+                    height: 100%;
+                    background: Palette.border;
+                }
+                Rectangle {
+                    x: 3px;
+                    y: parent.height / 2 - 10px;
+                    width: 4px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Palette.foreground;
+                    opacity: 0.6;
+                }
+                Rectangle {
+                    x: 3px;
+                    y: parent.height / 2 - 2px;
+                    width: 4px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Palette.foreground;
+                    opacity: 0.6;
+                }
+                Rectangle {
+                    x: 3px;
+                    y: parent.height / 2 + 6px;
+                    width: 4px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Palette.foreground;
+                    opacity: 0.6;
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: ew-resize;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            root.panel-drag(self.absolute-position.x + self.mouse-x, 0);
+                        } else if (event.kind == PointerEventKind.move) {
+                            root.panel-drag(self.absolute-position.x + self.mouse-x, 1);
+                        } else if (event.kind == PointerEventKind.up) {
+                            root.panel-drag(self.absolute-position.x + self.mouse-x, 2);
+                        } else if (event.kind == PointerEventKind.cancel) {
+                            root.panel-drag(self.absolute-position.x + self.mouse-x, 3);
+                        }
+                    }
+                    double-clicked => {
+                        root.panel-reset();
+                    }
+                }
+            }
             VerticalLayout {
                 // LOT 22 (PLAN §6.3): pinned column spacing 8px -> 6px
                 // and the pinned header group below is compacted, so
                 // the scroll viewport gains height at equal window size.
                 spacing: 6px;
-                horizontal-stretch: 1;
+                // LOT 30: no stretch — the column is exactly
+                // `panel-width` wide (the board column stretches
+                // instead), with 344px kept as a safety floor
+                // below the draggable 344..520 range (Slint
+                // rejects width+min-width on one element, so the
+                // floor lives in the width binding itself).
+                horizontal-stretch: 0;
+                width: root.panel-width < 344px ? 344px : root.panel-width;
                 padding-left: 6px;
                 padding-right: 6px;
-                // Minimum reserved width in the board-size formula
-                // (root.width - 489px with the LOT 25 tick labels;
-                // 468px before them): 372 panel + 12 gap + 24
-                // padding + 81 label-row overhang. Panel minimum
-                // (owner decision 2026-12-30, LOT 25): 12 column
+                // Panel width in the board-size formula
+                // (root.width - (panel-width + 117px): 12 gap/
+                // splitter + 24 padding + 81 label-row overhang;
+                // at the 372px default this is the historical
+                // root.width - 489px). The 372px default (owner
+                // decision 2026-12-30, LOT 25): 12 column
                 // padding + 360 content (the single header row:
                 // 54+68+74 per-label chips + 5x4 spacing + 144
                 // values); the scroll body keeps the 88px chips,
-                // leaving 250 usable value width at this minimum.
-                min-width: 372px;
+                // leaving 250 usable value width at the default.
                 // LOT 25 single-line pinned header row (owner
                 // decision 2026-12-30, superseding the LOT 23 Turn
                 // row + LOT 22 Score/Depth row): Turn, Score and

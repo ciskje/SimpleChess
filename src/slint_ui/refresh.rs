@@ -128,10 +128,22 @@ pub(super) fn refresh_board(ui: &AppWindow, state: &UiState) {
         let size = win.size();
         (size.width as f32 / scale, size.height as f32 / scale)
     };
+    // LOT 30: publish the live splitter width alongside the board
+    // size (the right column binds its width to `panel-width`), so
+    // every refresh — including a splitter drag move's board-only
+    // refresh — keeps column and board in step.
+    ui.set_panel_width(state.panel_width);
+    // LOT 30: the board column takes the rest of the client width
+    // (padding 24 + gap/splitter 12), so panel + splitter +
+    // board column always fill the window exactly and the panel
+    // edge tracks the splitter at every height (see the
+    // board-column-width property in the .slint).
+    ui.set_board_column_width((client_w - state.panel_width - 36.0).max(0.0));
     ui.set_board_size(board_size_for(
         client_w,
         client_h,
         state.pending_promotion.is_some(),
+        state.panel_width,
     ));
     // Squares in display order (row 0 = top of the window). The
     // signature covers every input of `squares`, and the square model

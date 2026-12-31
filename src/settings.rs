@@ -7,6 +7,14 @@ use std::path::PathBuf;
 
 use crate::engines;
 
+/// Right-panel width range and default in logical px (LOT 30):
+/// the draggable splitter clamps drags to [344, 520], persisted
+/// values outside the range fall back to the 372 default (the
+/// same tolerance pattern as `WindowWidth`).
+pub const PANEL_WIDTH_MIN: i32 = 344;
+pub const PANEL_WIDTH_DEFAULT: i32 = 372;
+pub const PANEL_WIDTH_MAX: i32 = 520;
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub language: String,
@@ -40,6 +48,9 @@ pub struct Settings {
     pub opp_budget_time: bool,
     pub opp_depth: u32,
     pub opp_time_ms: u64,
+    /// Right-panel width in logical px (LOT 30 draggable splitter):
+    /// default 372, persisted range 344..=520.
+    pub panel_width: i32,
     pub window_width: i32,
     pub window_height: i32,
     pub window_x: i32,
@@ -72,6 +83,7 @@ impl Default for Settings {
             opp_budget_time: false,
             opp_depth: 2,
             opp_time_ms: 1000,
+            panel_width: PANEL_WIDTH_DEFAULT,
             window_width: 0,
             window_height: 0,
             window_x: 0,
@@ -96,7 +108,7 @@ impl Settings {
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Board3D\": {},\n  \"Board3DRenderer\": \"{}\",\n  \"Board3DShadows\": {},\n  \"Board3DReflections\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
+            "{{\n  \"Language\": \"{}\",\n  \"Theme\": \"{}\",\n  \"Mode\": \"{}\",\n  \"AnalysisOn\": {},\n  \"CoachOn\": {},\n  \"ShowHints\": {},\n  \"MoveColors\": {},\n  \"Board3D\": {},\n  \"Board3DRenderer\": \"{}\",\n  \"Board3DShadows\": {},\n  \"Board3DReflections\": {},\n  \"Flipped\": {},\n  \"Multicore\": {},\n  \"PlayerColor\": \"{}\",\n  \"OpponentEngine\": \"{}\",\n  \"AnalysisEngine\": \"{}\",\n  \"MatchWhite\": \"{}\",\n  \"MatchBlack\": \"{}\",\n  \"MatchGames\": {},\n  \"MatchDelayMs\": {},\n  \"BudgetTime\": {},\n  \"BudgetDepth\": {},\n  \"BudgetTimeMs\": {},\n  \"PanelWidth\": {},\n  \"WindowWidth\": {},\n  \"WindowHeight\": {},\n  \"WindowX\": {},\n  \"WindowY\": {}\n}}\n",
             self.language,
             self.theme,
             self.mode,
@@ -120,6 +132,7 @@ impl Settings {
             self.opp_budget_time,
             self.opp_depth,
             self.opp_time_ms,
+            self.panel_width,
             self.window_width,
             self.window_height,
             self.window_x,
@@ -216,6 +229,11 @@ impl Settings {
                 {
                     *slot = v;
                 }
+            }
+        }
+        if let Some(v) = get_int(text, "PanelWidth") {
+            if (PANEL_WIDTH_MIN as i64..=PANEL_WIDTH_MAX as i64).contains(&v) {
+                s.panel_width = v as i32;
             }
         }
         if let Some(v) = get_int(text, "WindowWidth") {
@@ -372,6 +390,7 @@ mod tests {
         s.language = "it".into();
         s.theme = "dark".into();
         s.opponent_engine = "random".into();
+        s.panel_width = 450;
         s.window_width = 1400;
         s.window_height = 900;
         s.window_x = -50;
@@ -437,6 +456,11 @@ mod tests {
         assert_eq!(mismatched.analysis_engine, "auto");
         let explicit = Settings::from_json("{\"AnalysisEngine\": \"qwen4\"}");
         assert_eq!(explicit.analysis_engine, "qwen4");
+        assert_eq!(back.panel_width, 450, "PanelWidth round-trips");
+        assert!(
+            s.to_json().contains("\"PanelWidth\""),
+            "panel width key is always written on save"
+        );
         assert_eq!(back.window_width, 1400);
         assert_eq!(back.window_height, 900);
         assert_eq!(back.window_x, -50);
@@ -481,6 +505,47 @@ mod tests {
             Settings::from_json("{\"MatchWhite\": \"qwen4\", \"MatchBlack\": \"qwen4\"}");
         assert_eq!(same_pair.match_white, "qwen4");
         assert_eq!(same_pair.match_black, "qwen4", "same-engine pair is preserved");
+    }
+
+    #[test]
+    fn panel_width_default_roundtrip_and_range() {
+        assert_eq!(
+            Settings::default().panel_width,
+            PANEL_WIDTH_DEFAULT,
+            "panel width defaults to 372"
+        );
+        assert_eq!(
+            Settings::from_json("{}").panel_width,
+            372,
+            "missing PanelWidth keeps the default"
+        );
+        assert_eq!(
+            Settings::from_json("{\"PanelWidth\": 450}").panel_width,
+            450,
+            "in-range PanelWidth is honored"
+        );
+        assert_eq!(
+            Settings::from_json("{\"PanelWidth\": 344}").panel_width,
+            344,
+            "lower bound is kept"
+        );
+        assert_eq!(
+            Settings::from_json("{\"PanelWidth\": 520}").panel_width,
+            520,
+            "upper bound is kept"
+        );
+        // Out-of-range values keep the default, the same tolerance
+        // as WindowWidth (the drag itself only writes in-range).
+        assert_eq!(
+            Settings::from_json("{\"PanelWidth\": 100}").panel_width,
+            372,
+            "below-range PanelWidth falls back to the default"
+        );
+        assert_eq!(
+            Settings::from_json("{\"PanelWidth\": 999}").panel_width,
+            372,
+            "above-range PanelWidth falls back to the default"
+        );
     }
 
     #[test]

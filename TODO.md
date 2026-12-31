@@ -12,6 +12,76 @@ version + `Verified:` evidence and are deleted at each release
 
 ## Pending
 
+- [x] `ui`: LOT 30 draggable splitter to resize the right panel
+      against the board — owner request 2026-12-30 ("vorrei poter
+      ridimensionare la barra destra rispetto alla scacchiera"): the
+      right column is fixed at 372px; add a vertical splitter in the
+      horizontal layout between the board column and the right
+      column (10px grabber inside the former 12px gap, Palette
+      colors, ew-resize cursor) dragging `panel_width` in
+      [344, 520]px (default 372, safety layout floor 344px), the
+      board budget becoming `by_width = width - (panel_width + 117)`
+      (117 = 12 gap + 24 padding + 81 label/eval overhang; at the
+      372 default every existing width-cap result is unchanged),
+      double-click resets to 372px, the width persists as
+      `PanelWidth` (logical px int, WindowWidth pattern, saved once
+      on drag release/reset) and applies in both 2D and 3D. Intent
+      in PLAN.md §6.1/§6.3 before code. Evidence/repro: GUI drag
+      left (+100px panel, board shrink measured in px), drag right
+      clamped at 344, double-click reset to 372, persistence after
+      quit/restart on an isolated profile (~450px restored, key in
+      JSON), 900px minimum window with panel 520 (board >=250, no
+      pathological clipping), regressions: 3D orbit drag and
+      click-to-move in 2D and 3D. — done in 0.15.0: Verified:
+      cargo test --release 380 passed (377 baseline + 3 new:
+      `panel_width_default_roundtrip_and_range`,
+      `board_size_tracks_panel_width`,
+      `panel_drag_clamps_and_signs`; the existing width-cap test
+      now passes the 372 default and its assertions are unchanged),
+      0 failed, 1 ignored, 0 warnings (forced rebuild via
+      `cargo clean -p simplechess --release`); --selfcheck PASS;
+      check_release ALL CHECKS OK (version=0.15.0.400);
+      git diff --check clean; engines untouched (no src/engines
+      diff). Mechanism: 10px Rectangle grabber (2px Palette.border
+      rule + three Palette.foreground dots, ew-resize TouchArea)
+      inside the former 12px gap (1px spacing each side, budget
+      unchanged), `panel-drag(abs_x, kind)` with absolute window x
+      (a TouchArea-local x stays constant while the splitter moves
+      under the pointer) + Slint `double-clicked` -> `panel-reset`;
+      moves publish `panel-width` at once and refresh the board
+      branch alone, release/cancel persist the rounded width once.
+      GUI check 2026-12-30 (debug port 8766, APPDATA isolated in
+      C:/Temp/opencode/lot30-profile, never ESC; shots in
+      C:/Temp/opencode/lot30-shots), tall 1240px client:
+      (a) drag left 100px -> panel 472, board 751->651 exactly,
+      header/combo values intact; (b) drag right 300px -> stops
+      at the 344 floor, board 779 = 1240-(344+117);
+      (c) double-click reset -> 372, board back to 751 (log
+      `panel width -> 372 (reset)`; triggered by real SendInput
+      clicks via the debug port — a synthetic mouse_event
+      double-click did not fire Slint's double-clicked);
+      (d) drag to 450 (board 673, `PanelWidth: 450` in the profile
+      JSON), clean quit (exit 0), relaunch on the same profile ->
+      board 673 restored; (e) minimum 900px window, panel 520 ->
+      board 263 (>=250 floor), header crop shows Score/Depth
+      values whole, no clipping/overlap; (f) regressions: 2D
+      click-to-move e2e4 + engine reply, 3D button on, 3D
+      click-to-move e2 selected then e4 played, orbital board
+      drag diff 217901 px with history unchanged (splitter does
+      not steal board drags), splitter drag in 3D +40px saved
+      exactly 412 (active in both views). Measured layout fix
+      found in GUI: with stretch alone, a height-capped board
+      left the leftover to the panel (visual width 488 at
+      panel_width 344 on the 900px window) and the splitter froze;
+      the board column now takes an explicit Rust-computed width
+      (client - panel - 36) and centers the board group in the
+      leftover (default 1240x820: board 476 centered, drag left
+      100px -> panel 472 saved with the board height-capped at
+      476). Slint rejects width+min-width on one element, so the
+      344px floor lives in the panel width binding (ternary).
+      Settings parse follows WindowWidth: out-of-range PanelWidth
+      keeps the 372 default, boundaries 344/520 kept. Real
+      settings md5 a262c932... unchanged, no residual process
 - [x] `ui`: LOT 29 white halo around 3D pieces — owner report
       2026-12-30 ("c'è uno strano alone bianco intorno ai pezzi, come
       se l'ambiente fosse bianco e non tenesse conto del colore

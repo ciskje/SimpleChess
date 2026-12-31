@@ -418,7 +418,8 @@ appears in the file):
   `MatchWhite`/`MatchBlack` (`"qwen4sc"`/`"glimmersc"`),
   `MatchGames` (2, presets 2–128), `MatchDelayMs` (0/500/1500),
   `BudgetTime` (false), `BudgetDepth` (2: 1/2/4/8), `BudgetTimeMs`
-  (1000: 250..16000 presets), `WindowWidth`/`WindowHeight`/`WindowX`/
+  (1000: 250..16000 presets), `PanelWidth` (372: 344..520 logical px,
+  right-panel width, LOT 30), `WindowWidth`/`WindowHeight`/`WindowX`/
   `WindowY` (0 = unset; logical px, written by the Slint UI only).
   Every settings change is saved immediately.
   Engine ids unknown to the registry (engine removed/renamed) →

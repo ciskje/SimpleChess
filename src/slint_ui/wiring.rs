@@ -313,6 +313,91 @@ pub(super) fn wire_main_window_callbacks(ui: &AppWindow, state: &Rc<RefCell<UiSt
             refresh(&ui, &st.borrow());
         }
     });
+    // LOT 30 — panel splitter (owner request 2026-12-30): the
+    // .slint TouchArea streams (absolute window x, kind) with the
+    // board-drag kind semantics. Down records the x; each move
+    // applies its own delta through `panel_width_after_drag`
+    // (drag right narrows the panel and widens the board — the
+    // window's right edge is fixed), publishes `panel-width` at
+    // once and refreshes the board branch alone (the panel texts
+    // are pure width bindings; the board size changes). Release
+    // (up, or cancel when the pointer leaves the window mid-drag)
+    // persists the rounded width once and does a full refresh.
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_panel_drag(move |x, kind| {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        let mut moved_width: Option<f32> = None;
+        {
+            let mut s = st.borrow_mut();
+            // The drag fields update in their own scope first (the
+            // RefCell borrow would otherwise conflict with the
+            // `panel_width`/settings writes below).
+            let (delta, persist) = {
+                let mut d = s.panel_drag.borrow_mut();
+                match kind {
+                    0 => {
+                        d.pressed = true;
+                        d.last_x = x;
+                        (None, false)
+                    }
+                    1 if d.pressed => {
+                        let delta = x - d.last_x;
+                        d.last_x = x;
+                        (Some(delta), false)
+                    }
+                    2 | 3 if d.pressed => {
+                        d.pressed = false;
+                        (None, true)
+                    }
+                    _ => {
+                        d.pressed = false;
+                        (None, false)
+                    }
+                }
+            };
+            if let Some(delta) = delta {
+                s.panel_width = panel_width_after_drag(s.panel_width, delta);
+                moved_width = Some(s.panel_width);
+            }
+            if persist {
+                s.settings.panel_width = s.panel_width.round().clamp(
+                    crate::settings::PANEL_WIDTH_MIN as f32,
+                    crate::settings::PANEL_WIDTH_MAX as f32,
+                ) as i32;
+                s.save_settings();
+                log::add(&format!("panel width -> {}", s.settings.panel_width));
+            }
+        }
+        if let Some(w) = moved_width {
+            ui.set_panel_width(w);
+        }
+        if kind == 0 || kind == 1 {
+            refresh_board(&ui, &st.borrow());
+        } else {
+            refresh(&ui, &st.borrow());
+        }
+    });
+    // LOT 30: double-click on the splitter resets the panel to
+    // the 372px default and persists it.
+    let ui_weak = ui.as_weak();
+    let st = state.clone();
+    ui.on_panel_reset(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut s = st.borrow_mut();
+            s.panel_width = crate::settings::PANEL_WIDTH_DEFAULT as f32;
+            s.settings.panel_width = crate::settings::PANEL_WIDTH_DEFAULT;
+            s.save_settings();
+            log::add(&format!(
+                "panel width -> {} (reset)",
+                s.settings.panel_width
+            ));
+            drop(s);
+            refresh(&ui, &st.borrow());
+        }
+    });
     let ui_weak = ui.as_weak();
     let st = state.clone();
     ui.on_toggle_board_3d(move || {

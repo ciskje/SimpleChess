@@ -1105,17 +1105,25 @@ Slint's `ColorScheme`, explicit choices override it; applied immediately.
   charts strip has a fixed height (20px titles + 4px + 110px plots)
   and the board row is the resizable band — the board scales square
   to the board row's height, clamped (250px minimum) by the window
-  width less the right panel's minimum width (372px: 12px column
+  width less the right panel's width (372px by default: 12px column
   padding + 360px content — the single-line header row of LOT 25
   §6.3: 54+68+74px per-label chips + 5×4px spacing + 144px values;
   in the scroll body the same 372px leaves 250px usable value
   width beside the unchanged 88px chips once the 14px scrollbar
-  gutter is reserved). The horizontal budget of `board_size_for`
-  is padding 24 + column gap 12 + label/evaluation overhang 81
+  gutter is reserved). The panel width is user-draggable between
+  344px and 520px since LOT 30 (§6.3, persisted `PanelWidth`).
+  The horizontal budget of `board_size_for` is
+  `by_width = width - (panel_width + 117)`, where 117 = padding 24
+  + column gap/splitter 12 + label/evaluation overhang 81
   (55px left of the board — 18px tick-label column + 3px gap +
   22px evaluation strip + 12px board spacing — plus the 26px
-  spinner column of the side-label rows) + panel minimum 372 =
-  489px. Labels,
+  spinner column of the side-label rows); at the 372px default
+  this is the historical 489px budget, so every width-cap result
+  at the default panel is unchanged (e.g. a tall 1240px-wide
+  window caps the board at 751px; at panel 520 it caps at 603px,
+  at panel 344 at 779px; at the 900px minimum window with panel
+  520 the width allowance is 263px, above the 250px floor).
+  Labels,
   evaluation bar, squares, arrows and click mapping scale with the
   board. The right panel fills the remaining width and scrolls.
 
@@ -1187,6 +1195,34 @@ history browsing, engine errors) keep a composed localized sentence
 in a soft full-width message panel, while opening, standings
 (Tournament only), coach and match progress/colors stay wrapped
 paragraphs under their section titles.
+
+**Draggable panel splitter (owner request 2026-12-30, LOT 30)**:
+a vertical splitter sits in the horizontal board row between the
+board column and the right column, at the full height of that row
+and active in both the 2D and the 3D views (it is layout, not board
+rendering, so it never steals board drags). It occupies the former
+12px column gap (a 10px grabber with 1px layout spacing on each
+side, so the §6.1 horizontal budget is unchanged: the grabber is
+drawn as discrete centered marks in Palette colors with an
+ew-resize cursor). The board column takes the rest of the client
+width explicitly (horizontal stretch alone would hand the
+leftover of a height-capped board to the panel, freezing the
+splitter), so the panel edge tracks the drag 1:1 at every window
+height — when height-capped the board stays its height size,
+centered in the wider board column (half the leftover leads the
+board rows), and only the panel moves.
+Dragging it resizes the right panel between
+344px and 520px (372px default; the column keeps a 344px
+layout safety floor); the window's right edge is fixed, so
+dragging right narrows the panel and widens the board by the same
+amount and dragging left does the reverse — during the drag the
+board refreshes at its new size (in 3D the renderer is recreated
+at the new pixel size, as for any size change), and the width is
+persisted once on release as `PanelWidth` (logical px, §Persistence
+in AGENTS.md). A double-click on the splitter resets the panel to
+the 372px default and saves it. No menu entry is added: the
+splitter is a direct-manipulation layout control, like the
+resizable window edge itself.
 
 **Section order**: the scroll body lists the sections in one logical
 order: **Standings** (Tournament only), **Match** (Engine vs engine

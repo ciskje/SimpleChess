@@ -238,6 +238,12 @@ struct UiState {
     /// every same-size frame).
     camera3d: RefCell<render3d::Camera>,
     drag3d: RefCell<Drag3d>,
+    /// LOT 30: current right-panel width in logical px (the live
+    /// drag value; `settings.panel_width` is synced from it, rounded,
+    /// once on drag release/reset). Published to the `panel-width`
+    /// root property by `refresh_board`.
+    panel_width: f32,
+    panel_drag: RefCell<PanelDrag>,
     board3d_sig: RefCell<String>,
     /// LOT 27 perf: last 3D frame render instant (drag throttling:
     /// at most one frame per 16 ms while the pointer drags) and
@@ -396,21 +402,46 @@ fn board_after_ply(
     (board, last)
 }
 
+/// LOT 30 panel-splitter drag state: whether the splitter is
+/// pressed and the last absolute window x (logical px) of the
+/// pointer, so each move applies its own delta. Absolute window
+/// coordinates (not TouchArea-local ones) are essential: the
+/// splitter itself moves with the drag, so a local x would stay
+/// almost constant while the cursor travels.
+#[derive(Default)]
+struct PanelDrag {
+    pressed: bool,
+    last_x: f32,
+}
+
+/// Panel width after one splitter move (pure, LOT 30): the window's
+/// right edge is fixed, so dragging right (+delta) narrows the
+/// panel and widens the board, dragging left widens the panel;
+/// the result is clamped to the persisted range [344, 520].
+fn panel_width_after_drag(panel_width: f32, delta_x: f32) -> f32 {
+    let min = crate::settings::PANEL_WIDTH_MIN as f32;
+    let max = crate::settings::PANEL_WIDTH_MAX as f32;
+    (panel_width - delta_x).clamp(min, max)
+}
+
 /// Board side in logical px for a Slint client area (owner request
 /// 2026-12-16): the bottom charts bar is fixed height and the
 /// board row takes the remaining height, so the board scales square
 /// to the row. Vertical budget outside the board: root padding 24
 /// + root spacing 30 + command row 38 + mode row 36 + charts bar
 /// 134 (20 title + 4 + 110 plot) + board label rows and gaps 60 =
-/// 322; the promotion picker adds 60. Horizontal budget: padding
-/// 24 + column gap 12 + label-row overhang 81 (LOT 25: 55px left
-/// of the board — 18px eval-tick labels + 3px gap + 22px eval
-/// strip + 12px board spacing — plus the 26px spinner column) +
-/// right panel minimum 372 (LOT 25) = 489. Minimum 250px.
-fn board_size_for(width: f32, height: f32, show_promotion: bool) -> f32 {
+/// 322; the promotion picker adds 60. Horizontal budget:
+/// `width - (panel_width + 117)` — 117 = root padding 24 + column
+/// gap/splitter 12 + label-row overhang 81 (LOT 25: 55px left of
+/// the board — 18px eval-tick labels + 3px gap + 22px eval strip +
+/// 12px board spacing — plus the 26px spinner column), and
+/// `panel_width` is the LOT 30 splitter width (372 default, so at
+/// the default the historical 489px budget is unchanged).
+/// Minimum 250px.
+fn board_size_for(width: f32, height: f32, show_promotion: bool, panel_width: f32) -> f32 {
     let promotion = if show_promotion { 60.0 } else { 0.0 };
     let by_height = height - 322.0 - promotion;
-    let by_width = width - 489.0;
+    let by_width = width - (panel_width + 117.0);
     by_height.min(by_width).max(250.0)
 }
 
@@ -585,6 +616,7 @@ impl UiState {
         let opp_budget_time = settings.opp_budget_time;
         let opp_depth = settings.opp_depth;
         let opp_time_ms = settings.opp_time_ms;
+        let panel_width = settings.panel_width as f32;
         let match_white_id = crate::app::static_engine_id(&settings.match_white);
         let match_black_id = crate::app::static_engine_id(&settings.match_black);
         // Captured before `settings` moves into the state (LOT 17B):
@@ -661,6 +693,8 @@ impl UiState {
                 zoom: 1.0,
             }),
             drag3d: RefCell::new(Drag3d::default()),
+            panel_width,
+            panel_drag: RefCell::new(PanelDrag::default()),
             board3d_sig: RefCell::new(String::new()),
             last_board3d_render: RefCell::new(None),
             dest_tints3d_cache: RefCell::new(DestTintsCache::new()),

@@ -748,24 +748,61 @@
 
     #[test]
     fn board_size_tracks_window_and_fixed_charts() {
+        // LOT 30: every assertion below passes the 372px default
+        // panel width, so each result is identical to the pre-LOT-30
+        // constant-489 budget (751 = 1240 - (372 + 117)).
         // Default 1240x820 client: height-limited 498px board.
-        assert_eq!(board_size_for(1240.0, 820.0, false), 498.0);
+        assert_eq!(board_size_for(1240.0, 820.0, false, 372.0), 498.0);
         // +100px of window height all goes to the board row (the
         // charts bar is fixed), never to the bottom charts.
-        assert_eq!(board_size_for(1240.0, 920.0, false), 598.0);
+        assert_eq!(board_size_for(1240.0, 920.0, false, 372.0), 598.0);
         // Tall owner window 1240x1238: height allows 916 but the
-        // 372px panel minimum (width budget 751 = 1240-489, LOT 25:
+        // 372px panel (width budget 751 = 1240-489, LOT 25:
         // 372 panel + 81 overhang) caps it.
-        assert_eq!(board_size_for(1240.0, 1238.0, false), 751.0);
+        assert_eq!(board_size_for(1240.0, 1238.0, false, 372.0), 751.0);
         // Width-capped: the promotion row reservation does not
         // shrink it further.
-        assert_eq!(board_size_for(1240.0, 1238.0, true), 751.0);
+        assert_eq!(board_size_for(1240.0, 1238.0, true, 372.0), 751.0);
         // Width-capped at 1400 too (911 < 916 height allowance);
         // the promotion picker reserves its 60px when height-capped.
-        assert_eq!(board_size_for(1400.0, 1238.0, false), 911.0);
-        assert_eq!(board_size_for(1400.0, 1238.0, true), 856.0);
+        assert_eq!(board_size_for(1400.0, 1238.0, false, 372.0), 911.0);
+        assert_eq!(board_size_for(1400.0, 1238.0, true, 372.0), 856.0);
         // Minimum clamp in a tiny client area.
-        assert_eq!(board_size_for(500.0, 500.0, false), 250.0);
+        assert_eq!(board_size_for(500.0, 500.0, false, 372.0), 250.0);
+    }
+
+    #[test]
+    fn board_size_tracks_panel_width() {
+        // LOT 30: by_width = width - (panel_width + 117); +100px of
+        // panel costs exactly 100px of board when width-capped.
+        assert_eq!(board_size_for(1240.0, 1238.0, false, 472.0), 651.0);
+        // Widest panel on a tall window.
+        assert_eq!(board_size_for(1240.0, 1238.0, false, 520.0), 603.0);
+        // Narrowest panel gives the board the most room.
+        assert_eq!(board_size_for(1240.0, 1238.0, false, 344.0), 779.0);
+        // Persisted mid-range example (450px).
+        assert_eq!(board_size_for(1240.0, 1238.0, false, 450.0), 673.0);
+        // Minimum 900px window at the widest panel: width allowance
+        // 900 - 637 = 263 (above the 250 floor, below the 318
+        // height allowance at 640px height).
+        assert_eq!(board_size_for(900.0, 640.0, false, 520.0), 263.0);
+        // At the default panel the same window stays height-capped.
+        assert_eq!(board_size_for(900.0, 640.0, false, 372.0), 318.0);
+        // Floor still applies when the width allowance goes negative.
+        assert_eq!(board_size_for(500.0, 500.0, false, 520.0), 250.0);
+    }
+
+    #[test]
+    fn panel_drag_clamps_and_signs() {
+        // Drag left (-100): the panel widens by 100.
+        assert_eq!(panel_width_after_drag(372.0, -100.0), 472.0);
+        // Drag right (+28): the panel narrows to the 344 floor.
+        assert_eq!(panel_width_after_drag(372.0, 28.0), 344.0);
+        // Dragging past either end stops at the clamp.
+        assert_eq!(panel_width_after_drag(372.0, 1000.0), 344.0);
+        assert_eq!(panel_width_after_drag(372.0, -1000.0), 520.0);
+        assert_eq!(panel_width_after_drag(520.0, -10.0), 520.0);
+        assert_eq!(panel_width_after_drag(344.0, 10.0), 344.0);
     }
 
     #[test]
