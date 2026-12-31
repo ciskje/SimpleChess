@@ -17,3 +17,17 @@ version + `Verified:` evidence and are deleted at each release
       (network physically off; selfcheck+match), first real Windows
       build/run. Tag `simplechess-v0.3.0.0` + `dist/` artifact already
       cut; gate script green.
+- [x] `release`: macOS DMG for v0.17.0.416 uploaded to the existing
+      GitHub release (was Windows exe only) — done 2026-12-31:
+      Verified: `packaging/make_dist.sh` DMG
+      `SimpleChess-0.17.0.416-macos-arm64.dmg` (11,581,181 bytes),
+      binary FULL=0.17.0.416 and `--selfcheck` PASS run from inside
+      the DMG, `hdiutil verify` VALID, `tools/check_release.py`
+      ALL CHECKS OK (`version=0.17.0.416`); macOS `cargo test`
+      324 passed, 2 failed (see audit row below).
+- [ ] `audit`: macOS `cargo test` failures (suite verified green on
+      Windows) — `height_capped_board_group_is_left_aligned` panics
+      in winit (`EventLoop` off the main thread, test harness only)
+      and `live_budget_update_applies_from_next_ply_after_resume`
+      fails in debug only (passes `--release`) — repro 2026-12-31:
+      macos-arm64 `cargo test` 324 passed, 2 failed, 1 ignored.
